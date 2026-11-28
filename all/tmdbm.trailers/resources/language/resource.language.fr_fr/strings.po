@@ -824,3 +824,91 @@ msgstr "Préchargement au démarrage"
 msgctxt "#32533"
 msgid "Off removes this folder from the add-on root menu. It is then also skipped by the background prefetch when Kodi starts, so it costs no request."
 msgstr "Désactivé retire ce dossier du menu principal de l'extension. Il est aussi ignoré par le préchargement au démarrage de Kodi, il ne coûte donc aucune requête."
+
+msgctxt "#32534"
+msgid "Subscriptions"
+msgstr "Abonnements"
+
+msgctxt "#32535"
+msgid "Home"
+msgstr "Accueil"
+
+msgctxt "#32536"
+msgid "Shorts"
+msgstr "Shorts"
+
+msgctxt "#32537"
+msgid "Library"
+msgstr "Bibliothèque"
+
+msgctxt "#32538"
+msgid "YouTube topics"
+msgstr "Thèmes YouTube"
+
+msgctxt "#32539"
+msgid "Sports"
+msgstr "Sport"
+
+msgctxt "#32540"
+msgid "Music"
+msgstr "Musique"
+
+msgctxt "#32541"
+msgid "Podcasts"
+msgstr "Podcasts"
+
+msgctxt "#32542"
+msgid "News"
+msgstr "Actualités"
+
+msgctxt "#32543"
+msgid "Gaming"
+msgstr "Jeux vidéo"
+
+msgctxt "#32544"
+msgid "Movies & TV"
+msgstr "Films et TV"
+
+msgctxt "#32545"
+msgid "No videos found"
+msgstr "Aucune vidéo trouvée"
+
+msgctxt "#32546"
+msgid "More videos"
+msgstr "Plus de vidéos"
+
+msgctxt "#32547"
+msgid "Channels"
+msgstr "Chaînes"
+
+msgctxt "#32548"
+msgid "Latest"
+msgstr "Récentes"
+
+msgctxt "#32549"
+msgid "Featured"
+msgstr "En vedette"
+
+msgctxt "#32550"
+msgid "Only available with a YouTube purchase"
+msgstr "Disponible uniquement avec un achat YouTube"
+
+msgctxt "#32551"
+msgid "YouTube history"
+msgstr "Historique YouTube"
+
+msgctxt "#32552"
+msgid "Local history"
+msgstr "Historique local"
+
+msgctxt "#32553"
+msgid "Your videos"
+msgstr "Vos vidéos"
+
+msgctxt "#32554"
+msgid "Playlists"
+msgstr "Playlists"
+
+msgctxt "#32555"
+msgid "YouTube settings"
+msgstr "Paramètres YouTube"

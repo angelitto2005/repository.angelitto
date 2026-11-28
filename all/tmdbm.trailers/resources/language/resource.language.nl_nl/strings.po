@@ -824,3 +824,91 @@ msgstr "Vooraf laden bij start"
 msgctxt "#32533"
 msgid "Off removes this folder from the add-on root menu. It is then also skipped by the background prefetch when Kodi starts, so it costs no request."
 msgstr "Uit verwijdert deze map uit het hoofdmenu van de add-on. Hij wordt dan ook overgeslagen bij het vooraf laden na de start van Kodi, dus kost geen verzoek."
+
+msgctxt "#32534"
+msgid "Subscriptions"
+msgstr "Abonnementen"
+
+msgctxt "#32535"
+msgid "Home"
+msgstr "Startpagina"
+
+msgctxt "#32536"
+msgid "Shorts"
+msgstr "Shorts"
+
+msgctxt "#32537"
+msgid "Library"
+msgstr "Bibliotheek"
+
+msgctxt "#32538"
+msgid "YouTube topics"
+msgstr "YouTube-onderwerpen"
+
+msgctxt "#32539"
+msgid "Sports"
+msgstr "Sport"
+
+msgctxt "#32540"
+msgid "Music"
+msgstr "Muziek"
+
+msgctxt "#32541"
+msgid "Podcasts"
+msgstr "Podcasts"
+
+msgctxt "#32542"
+msgid "News"
+msgstr "Nieuws"
+
+msgctxt "#32543"
+msgid "Gaming"
+msgstr "Gamen"
+
+msgctxt "#32544"
+msgid "Movies & TV"
+msgstr "Films & tv"
+
+msgctxt "#32545"
+msgid "No videos found"
+msgstr "Geen video's gevonden"
+
+msgctxt "#32546"
+msgid "More videos"
+msgstr "Meer video's"
+
+msgctxt "#32547"
+msgid "Channels"
+msgstr "Kanalen"
+
+msgctxt "#32548"
+msgid "Latest"
+msgstr "Nieuwste"
+
+msgctxt "#32549"
+msgid "Featured"
+msgstr "Uitgelicht"
+
+msgctxt "#32550"
+msgid "Only available with a YouTube purchase"
+msgstr "Alleen beschikbaar met een YouTube-aankoop"
+
+msgctxt "#32551"
+msgid "YouTube history"
+msgstr "YouTube-geschiedenis"
+
+msgctxt "#32552"
+msgid "Local history"
+msgstr "Lokale geschiedenis"
+
+msgctxt "#32553"
+msgid "Your videos"
+msgstr "Jouw video's"
+
+msgctxt "#32554"
+msgid "Playlists"
+msgstr "Afspeellijsten"
+
+msgctxt "#32555"
+msgid "YouTube settings"
+msgstr "YouTube-instellingen"

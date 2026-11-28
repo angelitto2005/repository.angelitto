@@ -384,7 +384,7 @@ def _year_only(value):
     return text.isdigit() and len(text) == 4
 
 
-def fill_missing_meta(entries, timeout=5.0, return_healed=False):
+def fill_missing_meta(entries, timeout=5.0, return_healed=False, workers=8):
     from browse import meta
     from concurrent.futures import ThreadPoolExecutor, wait
     import store as _store
@@ -475,7 +475,7 @@ def fill_missing_meta(entries, timeout=5.0, return_healed=False):
                 for entry in entries]
         return (_out, healed_count[0]) if return_healed else _out
     try:
-        pool = ThreadPoolExecutor(max_workers=8)
+        pool = ThreadPoolExecutor(max_workers=max(1, int(workers or 8)))
     except Exception:
         return list(entries or [])
     try:
@@ -782,6 +782,19 @@ def video_item(entry, mode='play', cm=None, in_watch_later=False):
     if not entry.get('channel') and entry.get('channel_id'):
         entry['channel'] = _sub_channel_name(entry['channel_id'])
     vid = video_id(entry.get('video_id'))
+    if vid and not entry.get('snippet'):
+        # TV shelves often carry no description; use the one already stored
+        # from an earlier listing/playback instead of leaving the info empty.
+        known = store.get_yt_meta(vid) or {}
+        entry['snippet'] = known.get('description') or ''
+        entry['channel'] = entry.get('channel') or known.get('channel') or ''
+        entry['channel_id'] = (entry.get('channel_id')
+                               or known.get('channel_id') or '')
+        entry['views'] = entry.get('views') or known.get('views') or ''
+        entry['vdate'] = (entry.get('vdate') or known.get('published')
+                          or '')
+        if not entry.get('duration'):
+            entry['duration'] = known.get('duration') or 0
     title = clean_title(entry.get('title')) or vid
     if entry.get('is_live'):
         title = '[COLOR FFFF4500][LIVE][/COLOR] {}'.format(title)
@@ -836,17 +849,36 @@ def _set_video_info(li, title, plot='', duration=0):
 
 
 def _set_folder_info(li, label, description=''):
-    _set_video_info(li, _CLEAN_RE.sub('', label), description)
+    # Deliberately no media type: Estuary shows its small folder overlay only
+    # while ListItem.IsFolder is true and dbtype is empty. Setting 'video' here
+    # turned every folder into an unwatched video badge.
+    try:
+        tag = li.getVideoInfoTag()
+        tag.setTitle(_CLEAN_RE.sub('', label))
+        if description:
+            tag.setPlot(description)
+    except Exception:
+        pass
 
 
 def folder_item(label, mode, image, params=None, description='', cm=None,
-                folder=True):
+                folder=True, folder_icon=False):
     query = {'mode': mode}
     query.update(params or {})
     url = router.BASE_URL + '?' + urlencode(query)
     li = xbmcgui.ListItem(label=label, path=url)
     art = image or config.icon('search')
-    if art:
+    if folder_icon:
+        # Estuary's list row takes the folder glyph from Icon/Thumb, while its
+        # info panel takes poster first. That lets a folder keep the folder
+        # glyph in the list and still show the first item's image in info.
+        thumb = 'DefaultFolder.png'
+        art_map = {'icon': 'DefaultFolder.png', 'thumb': thumb,
+                   'fanart': image or ''}
+        if image:
+            art_map.update({'poster': image, 'landscape': image})
+        li.setArt(art_map)
+    elif art:
         li.setArt({'icon': art, 'thumb': art, 'poster': art, 'landscape': art,
                    'banner': art, 'fanart': ''})
     li.setProperty('IsFolder', 'true' if folder else 'false')
@@ -1040,7 +1072,8 @@ def _paged_number(value):
 
 
 def paged(fetch, builder, mode, params=None, page=1, content='videos',
-          blocked=False, total=None, next_extra=''):
+          blocked=False, total=None, next_extra='', fill=False,
+          fill_timeout=8.0):
     """Build one page of a listing.
 
     `total` is the length of the whole list when it is known, as a number or as
@@ -1095,8 +1128,11 @@ def paged(fetch, builder, mode, params=None, page=1, content='videos',
         want = ceiling
     set_context(source)
     set_listing(mode, params, page)
+    rows = source[start:end]
+    if fill:
+        rows = fill_missing_meta(rows, timeout=fill_timeout, workers=16)
     items = [built for built in
-             (builder(entry) for entry in source[start:end]) if built]
+             (builder(entry) for entry in rows) if built]
     more = len(source) > end
     if known is not None and known <= end:
         more = False

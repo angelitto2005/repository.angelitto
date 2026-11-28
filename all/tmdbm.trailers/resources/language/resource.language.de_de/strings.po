@@ -824,3 +824,91 @@ msgstr "Vorabladen beim Start"
 msgctxt "#32533"
 msgid "Off removes this folder from the add-on root menu. It is then also skipped by the background prefetch when Kodi starts, so it costs no request."
 msgstr "Aus blendet diesen Ordner aus dem Hauptmenü des Add-ons aus. Er wird dann beim Vorabladen nach dem Kodi-Start ebenfalls übersprungen und kostet keine Anfrage."
+
+msgctxt "#32534"
+msgid "Subscriptions"
+msgstr "Abos"
+
+msgctxt "#32535"
+msgid "Home"
+msgstr "Startseite"
+
+msgctxt "#32536"
+msgid "Shorts"
+msgstr "Shorts"
+
+msgctxt "#32537"
+msgid "Library"
+msgstr "Bibliothek"
+
+msgctxt "#32538"
+msgid "YouTube topics"
+msgstr "YouTube-Themen"
+
+msgctxt "#32539"
+msgid "Sports"
+msgstr "Sport"
+
+msgctxt "#32540"
+msgid "Music"
+msgstr "Musik"
+
+msgctxt "#32541"
+msgid "Podcasts"
+msgstr "Podcasts"
+
+msgctxt "#32542"
+msgid "News"
+msgstr "Nachrichten"
+
+msgctxt "#32543"
+msgid "Gaming"
+msgstr "Gaming"
+
+msgctxt "#32544"
+msgid "Movies & TV"
+msgstr "Filme & TV"
+
+msgctxt "#32545"
+msgid "No videos found"
+msgstr "Keine Videos gefunden"
+
+msgctxt "#32546"
+msgid "More videos"
+msgstr "Weitere Videos"
+
+msgctxt "#32547"
+msgid "Channels"
+msgstr "Kanäle"
+
+msgctxt "#32548"
+msgid "Latest"
+msgstr "Neueste"
+
+msgctxt "#32549"
+msgid "Featured"
+msgstr "Empfohlen"
+
+msgctxt "#32550"
+msgid "Only available with a YouTube purchase"
+msgstr "Nur mit einem YouTube-Kauf verfügbar"
+
+msgctxt "#32551"
+msgid "YouTube history"
+msgstr "YouTube-Verlauf"
+
+msgctxt "#32552"
+msgid "Local history"
+msgstr "Lokaler Verlauf"
+
+msgctxt "#32553"
+msgid "Your videos"
+msgstr "Deine Videos"
+
+msgctxt "#32554"
+msgid "Playlists"
+msgstr "Playlists"
+
+msgctxt "#32555"
+msgid "YouTube settings"
+msgstr "YouTube-Einstellungen"

@@ -94,8 +94,8 @@ msgid "Results per page"
 msgstr "Results per page"
 
 msgctxt "#32023"
-msgid "Feed items per channel"
-msgstr "Feed items per channel"
+msgid "Fallback items per channel"
+msgstr "Fallback items per channel"
 
 msgctxt "#32024"
 msgid "Debug logging (disables cache)"
@@ -166,8 +166,8 @@ msgid "How many videos a list page shows. Larger pages build longer playlists."
 msgstr "How many videos a list page shows. Larger pages build longer playlists."
 
 msgctxt "#32053"
-msgid "How many videos each subscribed channel contributes to the feed."
-msgstr "How many videos each subscribed channel contributes to the feed."
+msgid "Used only by the local fallback list when YouTube's subscriptions page cannot be loaded."
+msgstr "Used only by the local fallback list when YouTube's subscriptions page cannot be loaded."
 
 msgctxt "#32054"
 msgid "Writes detailed extraction and playback lines to kodi.log and bypasses the listing cache."
@@ -814,13 +814,101 @@ msgid "Menu"
 msgstr "Menu"
 
 msgctxt "#32531"
-msgid "Show in root menu"
-msgstr "Show in root menu"
+msgid "Show in menu"
+msgstr "Show in menu"
 
 msgctxt "#32532"
 msgid "Startup prefetch"
 msgstr "Startup prefetch"
 
 msgctxt "#32533"
-msgid "Off removes this folder from the add-on root menu. It is then also skipped by the background prefetch when Kodi starts, so it costs no request."
-msgstr "Off removes this folder from the add-on root menu. It is then also skipped by the background prefetch when Kodi starts, so it costs no request."
+msgid "Off hides this folder from the menu. Topic folders leave the main screen together, and a hidden folder is skipped by the background prefetch when Kodi starts."
+msgstr "Off hides this folder from the menu. Topic folders leave the main screen together, and a hidden folder is skipped by the background prefetch when Kodi starts."
+
+msgctxt "#32534"
+msgid "Subscriptions"
+msgstr "Subscriptions"
+
+msgctxt "#32535"
+msgid "Home"
+msgstr "Home"
+
+msgctxt "#32536"
+msgid "Shorts"
+msgstr "Shorts"
+
+msgctxt "#32537"
+msgid "Library"
+msgstr "Library"
+
+msgctxt "#32538"
+msgid "YouTube topics"
+msgstr "YouTube topics"
+
+msgctxt "#32539"
+msgid "Sports"
+msgstr "Sports"
+
+msgctxt "#32540"
+msgid "Music"
+msgstr "Music"
+
+msgctxt "#32541"
+msgid "Podcasts"
+msgstr "Podcasts"
+
+msgctxt "#32542"
+msgid "News"
+msgstr "News"
+
+msgctxt "#32543"
+msgid "Gaming"
+msgstr "Gaming"
+
+msgctxt "#32544"
+msgid "Movies & TV"
+msgstr "Movies & TV"
+
+msgctxt "#32545"
+msgid "No videos found"
+msgstr "No videos found"
+
+msgctxt "#32546"
+msgid "More videos"
+msgstr "More videos"
+
+msgctxt "#32547"
+msgid "Channels"
+msgstr "Channels"
+
+msgctxt "#32548"
+msgid "Latest"
+msgstr "Latest"
+
+msgctxt "#32549"
+msgid "Featured"
+msgstr "Featured"
+
+msgctxt "#32550"
+msgid "Only available with a YouTube purchase"
+msgstr "Only available with a YouTube purchase"
+
+msgctxt "#32551"
+msgid "YouTube history"
+msgstr "YouTube history"
+
+msgctxt "#32552"
+msgid "Local history"
+msgstr "Local history"
+
+msgctxt "#32553"
+msgid "Your videos"
+msgstr "Your videos"
+
+msgctxt "#32554"
+msgid "Playlists"
+msgstr "Playlists"
+
+msgctxt "#32555"
+msgid "YouTube settings"
+msgstr "YouTube settings"

@@ -515,6 +515,22 @@ def _channel_details(renderer):
     return channel_id, _text(renderer.get('channelTitle')) or channel_id
 
 
+def _video_snippet(renderer):
+    for key in ('detailedMetadataSnippets', 'descriptionSnippet'):
+        value = renderer.get(key)
+        if isinstance(value, list):
+            for item in value:
+                text = _text((item or {}).get('snippetText')) if isinstance(
+                    item, dict) else ''
+                if text:
+                    return text
+        else:
+            text = _text(value)
+            if text:
+                return text
+    return ''
+
+
 def _tile_lines(tile):
     metadata = _nested(tile, 'metadata', 'tileMetadataRenderer')
     rows = []
@@ -531,6 +547,16 @@ def _tile_lines(tile):
 
 
 def _tile_video(tile):
+    content_type = str(tile.get('contentType') or '').upper()
+    content_id = str(tile.get('contentId') or '')
+    # A playlist/album tile can still carry a watchEndpoint for its preview.
+    # Reading that as a video put the same release twice in the list: once as
+    # a playable phantom row and once as the real playlist folder.
+    if any(word in content_type for word in
+           ('PLAYLIST', 'ALBUM', 'PODCAST', 'SHOW', 'MOVIE')):
+        return {}
+    if content_id.startswith(('PL', 'OL', 'RD', 'UU', 'FL', 'LL', 'SC')):
+        return {}
     video_id = ''
     for node in _walk(tile):
         watch = node.get('watchEndpoint') if isinstance(node, dict) else None
@@ -612,6 +638,7 @@ def _videos(payload):
                                 if str(channel_id).startswith('UC') else ''),
                 'views': _text(renderer.get('viewCountText')) or _text(renderer.get('shortViewCountText')),
                 'vdate': _text(renderer.get('publishedTimeText')),
+                'snippet': _video_snippet(renderer),
             }
         tile = parent.get('tileRenderer')
         if isinstance(tile, dict):
@@ -632,7 +659,9 @@ def _channels(payload):
             return
         title = (_text(renderer.get('title')) or
                  _text(renderer.get('formattedTitle')) or
-                 _text(renderer.get('displayName')) or channel_id)
+                 _text(renderer.get('displayName')) or
+                 _text(_nested(renderer, 'metadata', 'tileMetadataRenderer',
+                               'title')) or channel_id)
         image = _thumbnail(renderer)
         if isinstance(renderer.get('header'), dict):
             header = renderer['header'].get('tileHeaderRenderer') or {}
@@ -713,28 +742,33 @@ def _playlists(payload):
     return list(found.values())
 
 
-def _browse_context(browse_id='', params='', extra=None):
+def _browse_context(browse_id='', params='', extra=None, lang='', country=''):
     provider = store.get_auth_provider()
     if not provider.get('visitor_data'):
         provider = tv_provider(force_refresh=True)
     version = provider.get('tv_client_version') or _TV_CLIENT_VERSION_FALLBACK
     visitor_data = provider.get('visitor_data') or ''
+    client = {
+        'clientName': _TV_CLIENT_NAME,
+        'clientVersion': version,
+        'clientScreen': 'WATCH',
+        'userAgent': _TV_USER_AGENT,
+        'browserName': _TV_BROWSER_NAME,
+        'browserVersion': _TV_BROWSER_VERSION,
+        'tvAppInfo': {'appQuality': 'TV_APP_QUALITY_FULL_ANIMATION',
+                      'zylonLeftNav': True},
+        'webpSupport': False,
+        'animatedWebpSupport': True,
+        'utcOffsetMinutes': str(int(-time.timezone / 60)),
+        'visitorData': visitor_data,
+    }
+    if lang:
+        client['hl'] = lang
+    if country:
+        client['gl'] = country
     body = {
         'context': {
-            'client': {
-                'clientName': _TV_CLIENT_NAME,
-                'clientVersion': version,
-                'clientScreen': 'WATCH',
-                'userAgent': _TV_USER_AGENT,
-                'browserName': _TV_BROWSER_NAME,
-                'browserVersion': _TV_BROWSER_VERSION,
-                'tvAppInfo': {'appQuality': 'TV_APP_QUALITY_FULL_ANIMATION',
-                              'zylonLeftNav': True},
-                'webpSupport': False,
-                'animatedWebpSupport': True,
-                'utcOffsetMinutes': str(int(-time.timezone / 60)),
-                'visitorData': visitor_data,
-            },
+            'client': client,
             'user': {'enableSafetyMode': False, 'lockedSafetyMode': False},
         },
         'racyCheckOk': True,
@@ -761,8 +795,10 @@ def _headers(token, version, visitor_data, page_id=''):
     return headers
 
 
-def _tv_request(token, url, browse_id='', params='', extra=None, page_id=''):
-    version, visitor_data, body = _browse_context(browse_id, params, extra)
+def _tv_request(token, url, browse_id='', params='', extra=None, page_id='',
+                lang='', country=''):
+    version, visitor_data, body = _browse_context(browse_id, params, extra,
+                                                  lang=lang, country=country)
     status_code, payload = _request(url, json_body=body,
                                     headers=_headers(token, version,
                                                       visitor_data, page_id))
@@ -820,9 +856,10 @@ def _update_identity(token):
     return page_id
 
 
-def _browse(token, browse_id, params=''):
+def _browse(token, browse_id, params='', lang='', country=''):
     page_id = store.get_oauth_token().get('page_id') or ''
-    return _tv_request(token, _TV_BROWSE_URL, browse_id, params, page_id=page_id)
+    return _tv_request(token, _TV_BROWSE_URL, browse_id, params, page_id=page_id,
+                       lang=lang, country=country)
 
 
 def _contains(payload, renderer_name):

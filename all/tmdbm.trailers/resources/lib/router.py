@@ -30,8 +30,8 @@ def route(name):
     return decorator
 
 
-def add_root(label, mode, image='', folder=True):
-    _ROOT_ITEMS.append((label, mode, image, folder))
+def add_root(label, mode, image='', folder=True, params=None):
+    _ROOT_ITEMS.append((label, mode, image, folder, dict(params or {})))
 
 
 def build(handle, items, content='videos', cache=False):
@@ -114,9 +114,9 @@ def root(handle, params):
     import lists
     _build_roots()
     items = []
-    for label, mode, image, folder in _ROOT_ITEMS:
+    for label, mode, image, folder, params in _ROOT_ITEMS:
         url, li, is_folder = lists.folder_item(label, mode, image,
-                                               folder=folder)
+                                               params=params, folder=folder)
         items.append((url, li, is_folder))
     build(handle, items, content=None, cache=False)
 
@@ -124,6 +124,673 @@ def root(handle, params):
 @route('open_settings')
 def open_settings(handle, params):
     config.ADDON.openSettings()
+
+
+# --------------------------------------------------------------- YouTube TV
+_EXPLORE = (
+    ('sports', 32539, 'sport', ('SPORT', 'TROPHY'), 'FEtopics_sports'),
+    ('music', 32540, 'music', ('MUSIC',), 'FEtopics_music'),
+    ('podcasts', 32541, 'podcast', ('PODCAST', 'BROADCAST'),
+     'FEtopics_podcasts'),
+    ('news', 32542, 'news', ('NEWS',), 'FEtopics_news'),
+    ('gaming', 32543, 'games', ('GAME',), 'FEtopics_gaming'),
+    ('movies', 32544, 'trailers', ('MOVIE', 'CLAPPERBOARD'),
+     'FEtopics_movies'),
+    ('live', 32103, 'live', ('LIVE',), 'FEtopics_live'),
+)
+
+
+def _tile_folder(entry):
+    """A TV tile, opened through the route that fits it."""
+    import lists
+    title = (lists.clean_title(entry.get('title') or '')
+             or entry.get('title') or '')
+    browse_id = entry.get('browse_id') or ''
+    content_id = entry.get('content_id') or ''
+    browse_params = entry.get('browse_params') or ''
+    if entry.get('kind') == 'show':
+        mode, params = 'tv_show', {
+            'browse_id': browse_id or content_id,
+            'params': browse_params, 'title': title}
+    elif browse_id == 'FEhistory':
+        mode, params = 'history', {}
+    elif (browse_id == 'FEmy_youtube'
+          or content_id == 'FEmy_youtube'):
+        mode, params = 'watch_later', {}
+    elif browse_id == 'FEplaylist_aggregation':
+        mode, params = 'saved_playlists', {}
+    elif browse_id.startswith('VL'):
+        playlist_id = browse_id[2:]
+        if playlist_id.startswith('RD'):
+            mode, params = 'tv_mix', {'playlist_id': playlist_id}
+        else:
+            mode, params = 'playlist', {'url': playlist_id}
+    elif entry.get('query'):
+        mode, params = 'search_results', {'q': entry['query']}
+    elif browse_id or content_id.startswith('SC'):
+        mode, params = 'tv_show', {
+            'browse_id': browse_id or content_id,
+            'params': browse_params, 'title': title}
+    else:
+        return None
+    return lists.folder_item(title, mode, entry.get('image'), params,
+                             folder_icon=True)
+
+
+_MORE_TILE_TITLES = frozenset((
+    'mai multe', 'more', 'show more', 'see more', 'vezi mai multe',
+    'arată mai multe', 'arata mai multe'))
+
+
+def _is_more_tile(entry):
+    if entry.get('kind') != 'tile':
+        return False
+    title = str(entry.get('title') or '').strip().casefold()
+    return title in _MORE_TILE_TITLES
+
+
+def _tv_items(entries):
+    """A TV page's rows as list items, with the videos kept for autoplay."""
+    import lists
+    entries = [entry for entry in lists.filter_blocked(entries or [])
+               if not _is_more_tile(entry)]
+    # The YouTube plugin reads the watch pages of the listed videos before it
+    # draws them, so every info panel has the description. Do the same here;
+    # the answers are cached, so this only costs on the first visit.
+    missing = [entry for entry in entries
+               if entry.get('kind') == 'video' and entry.get('video_id')
+               and not entry.get('is_paid') and not entry.get('is_shorts')
+               and not entry.get('snippet')]
+    if missing:
+        filled = lists.fill_missing_meta(missing, timeout=8.0, workers=16)
+        by_id = {entry.get('video_id'): entry for entry in filled}
+        entries = [by_id.get(entry.get('video_id'), entry)
+                   if entry.get('kind') == 'video' else entry
+                   for entry in entries]
+    items = []
+    videos = []
+    for entry in entries:
+        kind = entry.get('kind')
+        if kind == 'video':
+            if not entry.get('video_id') or entry.get('is_paid'):
+                continue
+            videos.append(entry)
+            items.append(lists.video_item(entry, 'play'))
+        elif kind == 'playlist' and entry.get('playlist_id'):
+            title = (lists.clean_title(entry.get('title') or '')
+                     or entry.get('title') or entry['playlist_id'])
+            playlist_id = entry['playlist_id']
+            if playlist_id.startswith('RD'):
+                # Mixes are generated on the fly and have no VL page; they
+                # are listed from the watch-next panel instead.
+                mode, params = 'tv_mix', {'playlist_id': playlist_id}
+            else:
+                mode, params = 'playlist', {'url': playlist_id}
+            items.append(lists.folder_item(
+                title, mode, entry.get('image'), params,
+                description=str(entry.get('count') or ''),
+                folder_icon=True))
+        elif kind == 'channel' and entry.get('url'):
+            title = (lists.clean_title(entry.get('title') or '')
+                     or entry.get('title') or entry['url'])
+            channel_id = (entry.get('channel_id') or entry['url'].rstrip('/')
+                          .rsplit('/', 1)[-1])
+            if str(channel_id).startswith('UC'):
+                items.append(lists.folder_item(
+                    title, 'tv_channel', entry.get('image'),
+                    {'browse_id': channel_id, 'url': entry['url'],
+                     'title': title},
+                    description=(entry.get('views') or entry.get('subs') or ''),
+                    folder_icon=True))
+            else:
+                items.append(lists.folder_item(
+                    title, 'channel', entry.get('image'),
+                    {'url': entry['url'], 'title': entry.get('title') or ''},
+                    description=(entry.get('views') or entry.get('subs') or ''),
+                    folder_icon=True))
+        elif kind in ('tile', 'show'):
+            item = _tile_folder(entry)
+            if item:
+                items.append(item)
+    if videos:
+        lists.set_context(videos)
+    return items
+
+
+_TV_ROWS_PER_PAGE = 12
+_TV_SHELF_ITEMS_PER_PAGE = 10
+
+
+def _shelf_folders(shelves, source, browse_id, offset=0, indices=None,
+                   labels=None):
+    """One folder per YouTube shelf, with a short preview as its plot."""
+    import lists
+    items = []
+    for position, shelf in enumerate(shelves or []):
+        index = offset + position if indices is None else indices[position]
+        raw_title = shelf.get('title') or config.T(32549) or 'Featured'
+        title = ((labels or {}).get(index)
+                 or lists.clean_title(raw_title) or raw_title)
+        preview = []
+        for entry in (shelf.get('items') or [])[:8]:
+            name = lists.clean_title(entry.get('title') or '')
+            if name:
+                preview.append('[B]{}[/B]'.format(name))
+        items.append(lists.folder_item(
+            title, 'tv_shelf', shelf.get('image') or config.icon('videos'),
+            {'source': source, 'browse_id': browse_id or '',
+             'index': str(index), 'title': raw_title},
+            description='\n'.join(preview), folder_icon=True))
+    return items
+
+
+def _looks_like_library_playlists(title):
+    title = str(title or '').casefold()
+    return any(word in title for word in (
+        'playlist', 'liste', 'redare', 'lista', 'wiedergabeliste'))
+
+
+def _looks_like_library_history(title):
+    title = str(title or '').casefold()
+    return any(word in title for word in (
+        'history', 'istoric', 'histor', 'historial', 'verlauf',
+        'cronologia'))
+
+
+def _looks_like_watch_later(title):
+    title = str(title or '').casefold()
+    return any(word in title for word in (
+        'watch later', 'later', 'mai tarziu', 'mai târziu', 'ulterior',
+        'mas tarde', 'a plus tard', 'spater', 'guarda piu tardi',
+        'vizioneaza', 'vizionează', 'tarziu', 'târziu'))
+
+
+def _looks_like_liked(title):
+    title = str(title or '').casefold()
+    return any(word in title for word in (
+        'liked', 'apreciate', 'appreciated', 'me gusta', 'gefällt',
+        'mi piace', 'positively'))
+
+
+def _show_tv_shelves(handle, shelves, source, browse_id, listing_mode, page=1,
+                     page_params=None):
+    """List the shelves as folders; a single untitled shelf is shown flat."""
+    import lists
+    if not shelves:
+        return False
+    if page == 1 and len(shelves) == 1 and shelves[0].get('untitled'):
+        entries = shelves[0].get('items') or []
+        items = _tv_items(entries)
+        if not items:
+            return False
+        lists.set_listing(listing_mode,
+                          {'browse_id': browse_id} if browse_id else {}, 1)
+        token = shelves[0].get('continuation') or ''
+        if token:
+            items.append(lists.folder_item(
+                '[B]{}  [COLOR FFFF4500]>>>[/COLOR][/B]'.format(
+                    config.T(32160).format(2)),
+                'tv_shelf', config.icon('nextpage'),
+                {'source': source, 'browse_id': browse_id or '',
+                 'index': '0', 'title': shelves[0].get('title') or '',
+                 'token': token, 'page': 2}, folder_icon=True))
+        build(handle, items, content='videos')
+        return True
+    start = (page - 1) * _TV_ROWS_PER_PAGE
+    visible = shelves[start:start + _TV_ROWS_PER_PAGE]
+    if not visible:
+        finish(handle)
+        return True
+    items = _shelf_folders(visible, source, browse_id, offset=start)
+    if len(shelves) > start + _TV_ROWS_PER_PAGE:
+        next_params = dict(page_params or {})
+        next_params['page'] = page + 1
+        items.append(lists.folder_item(
+            '[B]{}  [COLOR FFFF4500]>>>[/COLOR][/B]'.format(
+                config.T(32160).format(page + 1)),
+            listing_mode, config.icon('nextpage'), next_params,
+            folder_icon=True))
+    build(handle, items, content='videos')
+    return True
+
+
+@route('home')
+def home(handle, params):
+    """Personalized YouTube TV home, or a local/public fallback signed out."""
+    import lists
+    from browse import tv as ytv
+    if _show_tv_shelves(handle, ytv.shelves('home'), 'home', '', 'home',
+                        page=_page(params)):
+        return
+    items = []
+    for mode, label_id, image in (
+            ('feed', 32534, 'feed'),
+            ('explore', 32538, 'charts')):
+        if config.menu_enabled(mode):
+            items.append(lists.folder_item(
+                config.T(label_id), mode, config.icon(image)))
+    try:
+        from account import youtube_sync
+        if not youtube_sync.status().get('connected'):
+            items.append(lists.action_item(
+                '[B][COLOR FF00CED1]{}[/COLOR][/B]'.format(config.T(32128)),
+                'login', config.icon('subscribe'),
+                description=config.T(32195), folder=False))
+    except Exception:
+        pass
+    build(handle, items, content=None)
+
+
+@route('shorts')
+def shorts(handle, params):
+    import lists
+    from browse import tv as ytv
+    entries = ytv.shorts(limit=30)
+    items = _tv_items(entries)
+    if not items:
+        _notify(config.T(32545))
+        finish(handle)
+        return
+    lists.set_listing('shorts', {}, 1)
+    build(handle, items, content='videos')
+
+
+@route('explore')
+def explore(handle, params):
+    """The topic folders from YouTube's own guide, with local fallbacks."""
+    import lists
+    from browse import tv as ytv
+    entries = ytv.guide()
+    items = []
+    for key, label_id, image, icon_words, fallback_id in _EXPLORE:
+        if key == 'live' and not config.menu_enabled('live'):
+            continue
+        entry = {}
+        for candidate in entries:
+            icon = str(candidate.get('icon') or '').upper()
+            if candidate.get('browse_id') == fallback_id or any(
+                    word in icon for word in icon_words):
+                entry = candidate
+                break
+        title = entry.get('title') or config.T(label_id)
+        browse_id = entry.get('browse_id') or fallback_id
+        if not browse_id:
+            continue
+        title = lists.clean_title(title) or title
+        items.append(lists.folder_item(
+            title, 'tv_topic', config.icon(image),
+            {'browse_id': browse_id, 'title': title}))
+    for mode, label_id, image in (
+            ('trending', 32101, 'trending'),
+            ('charts', 32105, 'charts'),
+            ('random_music', 32102, 'random')):
+        if config.menu_enabled(mode):
+            items.append(lists.folder_item(
+                config.T(label_id), mode, config.icon(image)))
+    build(handle, items, content=None)
+
+
+@route('tv_topic')
+def tv_topic(handle, params):
+    import lists
+    from browse import tv as ytv
+    browse_id = params.get('browse_id') or ''
+    title = params.get('title') or ''
+    if browse_id and _show_tv_shelves(
+            handle, ytv.shelves('topic', browse_id), 'topic', browse_id,
+            'tv_topic', page=_page(params),
+            page_params={'browse_id': browse_id, 'title': title}):
+        return
+    entries = ytv.topic_entries(browse_id) if browse_id else []
+    items = _tv_items(entries)
+    if not items:
+        _notify(config.T(32545))
+        finish(handle)
+        return
+    lists.set_listing('tv_topic', {'browse_id': browse_id, 'title': title}, 1)
+    build(handle, items, content='videos' if any(
+        entry.get('kind') == 'video' for entry in entries) else None)
+
+
+@route('tv_channel')
+def tv_channel(handle, params):
+    """A channel as YouTube TV shows it: its own shelves, not the classic tabs."""
+    import lists
+    from browse import tv as ytv
+    browse_id = params.get('browse_id') or ''
+    title = params.get('title') or ''
+    url = params.get('url') or ''
+    if browse_id and _show_tv_shelves(
+            handle, ytv.shelves('topic', browse_id), 'topic', browse_id,
+            'tv_channel', page=_page(params),
+            page_params={'browse_id': browse_id, 'url': url, 'title': title}):
+        return
+    channel(handle, {'url': url or (
+        'https://www.youtube.com/channel/' + browse_id if browse_id else ''),
+        'title': title})
+
+
+@route('tv_show')
+def tv_show(handle, params):
+    """A show or film page: season folders, or its episodes when it has none."""
+    import lists
+    from browse import tv as ytv
+    browse_id = params.get('browse_id') or ''
+    browse_params = params.get('params') or ''
+    title = params.get('title') or ''
+    page = _page(params)
+    if not browse_id:
+        _notify(config.T(32545))
+        finish(handle)
+        return
+    show = ytv.show_page(browse_id, browse_params)
+    seasons = (show or {}).get('seasons') or []
+    if seasons:
+        image = (show or {}).get('image') or config.icon('videos')
+        items = []
+        for season in seasons:
+            label = (lists.clean_title(season.get('title') or '')
+                     or season.get('title') or '')
+            if not label or not season.get('token'):
+                continue
+            items.append(lists.folder_item(
+                label, 'tv_season', image,
+                {'token': season['token'], 'browse_id': browse_id,
+                 'title': label},
+                description=(show or {}).get('description') or '',
+                folder_icon=True))
+        if items:
+            lists.set_listing('tv_show', {'browse_id': browse_id,
+                                          'title': title}, 1)
+            build(handle, items, content='videos')
+            return
+    entries = (show or {}).get('episodes') or []
+    paid = (show or {}).get('paid') or 0
+    if entries:
+        items = _tv_items(entries)
+        if items:
+            lists.set_listing('tv_show', {'browse_id': browse_id,
+                                          'title': title}, 1)
+            token = (show or {}).get('token') or ''
+            if token:
+                items.append(lists.folder_item(
+                    '[B]{}  [COLOR FFFF4500]>>>[/COLOR][/B]'.format(
+                        config.T(32160).format(page + 1)),
+                    'tv_season', config.icon('nextpage'),
+                    {'token': token, 'browse_id': browse_id, 'title': title},
+                    folder_icon=True))
+            build(handle, items, content='videos')
+            return
+    if paid:
+        _notify(config.T(32550))
+        finish(handle)
+        return
+    if _show_tv_shelves(handle, ytv.shelves('topic', browse_id), 'topic',
+                        browse_id, 'tv_topic', page=page,
+                        page_params={'browse_id': browse_id,
+                                     'title': title}):
+        return
+    entries = ytv.topic_entries(browse_id) if browse_id else []
+    items = _tv_items(entries)
+    if not items:
+        _notify(config.T(32545))
+        finish(handle)
+        return
+    lists.set_listing('tv_topic', {'browse_id': browse_id, 'title': title}, 1)
+    build(handle, items, content='videos' if any(
+        entry.get('kind') == 'video' for entry in entries) else None)
+
+
+@route('tv_season')
+def tv_season(handle, params):
+    """The episodes behind one season button."""
+    import lists
+    from browse import tv as ytv
+    token = params.get('token') or ''
+    title = params.get('title') or ''
+    page = _page(params)
+    if not token:
+        _notify(config.T(32545))
+        finish(handle)
+        return
+    entries, next_token, paid = ytv.season_page(token)
+    items = _tv_items(entries)
+    if not items and not next_token:
+        _notify(config.T(32550) if paid else config.T(32545))
+        finish(handle)
+        return
+    lists.set_listing('tv_season', {'token': token, 'title': title}, page)
+    if next_token:
+        items.append(lists.folder_item(
+            '[B]{}  [COLOR FFFF4500]>>>[/COLOR][/B]'.format(
+                config.T(32160).format(page + 1)),
+            'tv_season', config.icon('nextpage'),
+            {'token': next_token, 'title': title, 'page': page + 1},
+            folder_icon=True))
+    build(handle, items, content='videos')
+
+
+@route('tv_mix')
+def tv_mix(handle, params):
+    """A Mix (RD...) listing, read from YouTube's watch-next panel."""
+    import lists
+    from browse import tv as ytv
+    playlist_id = params.get('playlist_id') or ''
+    token = params.get('token') or ''
+    page = _page(params)
+    if not playlist_id:
+        _notify(config.T(32545))
+        finish(handle)
+        return
+    entries, next_token = ytv.mix_page(playlist_id, token)
+    items = _tv_items(entries)
+    if not items and not next_token:
+        _notify(config.T(32545))
+        finish(handle)
+        return
+    lists.set_listing('tv_mix', {'playlist_id': playlist_id}, page)
+    if next_token:
+        items.append(lists.folder_item(
+            '[B]{}  [COLOR FFFF4500]>>>[/COLOR][/B]'.format(
+                config.T(32160).format(page + 1)),
+            'tv_mix', config.icon('nextpage'),
+            {'playlist_id': playlist_id, 'token': next_token,
+             'page': page + 1}, folder_icon=True))
+    build(handle, items, content='videos')
+
+
+def _collect_shelf_page(ytv, source, browse_id, index, title, token):
+    """One shelf page of ten clips, following its continuation when needed."""
+    if token:
+        shelf = {'title': title, 'items': [], 'continuation': token}
+    else:
+        shelf = ytv.select_shelf(source, browse_id, index, title) or {}
+    entries = []
+    seen = set()
+
+    def add(rows):
+        for entry in rows or []:
+            key = (entry.get('video_id') or entry.get('playlist_id')
+                   or entry.get('url'))
+            if key and key in seen:
+                continue
+            if key:
+                seen.add(key)
+            entries.append(entry)
+
+    add(shelf.get('items'))
+    next_token = shelf.get('continuation') or ''
+    while next_token and len(entries) < _TV_SHELF_ITEMS_PER_PAGE:
+        rows, after = ytv.more_shelf(source, browse_id, next_token)
+        if not rows:
+            next_token = ''
+            break
+        before = len(entries)
+        add(rows)
+        next_token = after if after and after != next_token else ''
+        if len(entries) == before:
+            next_token = ''
+    return entries, next_token
+
+
+@route('tv_shelf')
+def tv_shelf(handle, params):
+    """One shelf: a ten clip page, and the next page inside the same shelf."""
+    import lists
+    from browse import tv as ytv
+    source = params.get('source') or 'topic'
+    browse_id = params.get('browse_id') or ''
+    title = params.get('title') or ''
+    index = params.get('index') or ''
+    token = params.get('token') or ''
+    page = _page(params)
+    entries, next_token = _collect_shelf_page(
+        ytv, source, browse_id, index, title, token)
+    items = _tv_items(entries)
+    if not items and not next_token:
+        _notify(config.T(32545))
+        finish(handle)
+        return
+    lists.set_listing('tv_shelf', {
+        'source': source, 'browse_id': browse_id, 'index': str(index),
+        'title': title}, page)
+    if next_token:
+        items.append(lists.folder_item(
+            '[B]{}  [COLOR FFFF4500]>>>[/COLOR][/B]'.format(
+                config.T(32160).format(page + 1)),
+            'tv_shelf', config.icon('nextpage'),
+            {'source': source, 'browse_id': browse_id, 'index': str(index),
+             'title': title, 'token': next_token,
+             'page': page + 1}, folder_icon=True))
+    build(handle, items, content='videos')
+
+
+@route('library')
+def library(handle, params):
+    """The account library, with the YouTube shelves and the local extras."""
+    import lists
+    import store
+    connected = False
+    try:
+        from account import youtube_sync
+        connected = bool(youtube_sync.status().get('connected'))
+    except Exception:
+        connected = False
+    if connected:
+        from browse import tv as ytv
+        shelves = ytv.shelves('library')
+        liked = watch = history = other = None
+        for index, shelf in enumerate(shelves):
+            # The untitled Featured shelf is only a shortcut grid; its useful
+            # entries are listed explicitly below, so it is not shown as is.
+            if shelf.get('untitled'):
+                continue
+            title = shelf.get('title') or ''
+            if _looks_like_library_playlists(title):
+                continue
+            if _looks_like_watch_later(title):
+                watch = (index, shelf)
+            elif _looks_like_library_history(title):
+                history = (index, shelf)
+            elif _looks_like_liked(title):
+                liked = (index, shelf)
+            elif other is None:
+                other = (index, shelf)
+        if liked is None:
+            liked = other
+        def preview_description(entries):
+            lines = []
+            for entry in entries:
+                name = lists.clean_title(entry.get('title') or '')
+                line = '[B]{}[/B]'.format(name) if name else ''
+                if line and line not in lines:
+                    lines.append(line)
+                if len(lines) >= 8:
+                    break
+            return '\n'.join(lines)
+
+        history_image = ''
+        history_preview = []
+        try:
+            for entry in store.get_history():
+                if not history_image:
+                    history_image = (
+                        entry.get('image')
+                        or lists.thumbnail(entry.get('video_id') or ''))
+                history_preview.append(entry)
+                if history_image and len(history_preview) >= 8:
+                    break
+        except Exception:
+            pass
+        your_image = ''
+        your_preview = []
+        try:
+            for shelf in ytv.shelves('topic', 'FEmy_videos'):
+                for entry in shelf.get('items') or []:
+                    if entry.get('kind') != 'video':
+                        continue
+                    if not your_image:
+                        your_image = (
+                            entry.get('image')
+                            or lists.thumbnail(entry.get('video_id') or ''))
+                    your_preview.append(entry)
+                if your_image and len(your_preview) >= 8:
+                    break
+        except Exception:
+            pass
+        items = [lists.folder_item(
+            config.T(32554), 'saved_playlists',
+            config.icon('playlists'), folder_icon=True)]
+        if liked:
+            index, shelf = liked
+            items.extend(_shelf_folders(
+                [shelf], 'library', '', indices=[index]))
+        if watch:
+            index, shelf = watch
+            items.extend(_shelf_folders(
+                [shelf], 'library', '', indices=[index]))
+        else:
+            items.append(lists.folder_item(
+                config.T(32108), 'watch_later',
+                config.icon('watchlater'), folder_icon=True))
+        items.append(lists.folder_item(
+            config.T(32553), 'tv_topic',
+            your_image or config.icon('videos'),
+            {'browse_id': 'FEmy_videos', 'title': config.T(32553)},
+            description=preview_description(your_preview),
+            folder_icon=True))
+        items.append(lists.folder_item(
+            config.T(32552), 'history',
+            history_image or config.icon('history'),
+            {'local': '1'},
+            description=preview_description(history_preview),
+            folder_icon=True))
+        if history:
+            index, shelf = history
+            items.extend(_shelf_folders(
+                [shelf], 'library', '', indices=[index],
+                labels={index: config.T(32551)}))
+        else:
+            items.append(lists.folder_item(
+                config.T(32551), 'tv_topic', config.icon('history'),
+                {'browse_id': 'FEhistory', 'title': config.T(32551)},
+                folder_icon=True))
+        items.append(lists.folder_item(
+            config.T(32555), 'my_youtube',
+            config.icon('settings_white'), folder_icon=True))
+        build(handle, items, content='videos')
+        return
+    items = [
+        lists.folder_item(config.T(32108), 'watch_later',
+                          config.icon('watchlater')),
+        lists.folder_item(config.T(32109), 'history',
+                          config.icon('history'), folder_icon=True),
+        lists.action_item(
+            '[B][COLOR FF00CED1]{}[/COLOR][/B]'.format(config.T(32128)),
+            'login', config.icon('subscribe'),
+            description=config.T(32195), folder=False),
+    ]
+    build(handle, items, content='videos')
 
 
 # ----------------------------------------------------------------- diagnostics
@@ -383,7 +1050,6 @@ def warm_first_pages():
     targets = [target for target in (
         ('trending', 'trending', _trending_query(),
          yt.trending_videos, trending_one),
-        ('live', 'live', _live_query(), yt.live_videos, blocked_one),
         ('trailers', 'trailers', _trailer_query(),
          yt.trailer_videos, blocked_one),
         ('random music', 'random_music', _music_query(),
@@ -438,8 +1104,12 @@ def trending(handle, params):
         mode = 'music_play' if (music_folder and detect.looks_like_music(entry)) else 'play'
         return lists.video_item(entry, mode)
     items, content = lists.paged(lambda limit: entries, builder, 'trending',
-                                 {}, page=page, blocked=True)
+                                 {}, page=page, blocked=True, fill=True,
+                                 fill_timeout=2.0)
     build(handle, items, content=content)
+    # The rest of the metadata continues behind the listing; the next open
+    # reads it from the store instead of waiting on the network again.
+    _fill_dates_bg(entries)
 
 
 @route('live')
@@ -462,7 +1132,7 @@ def trailers(handle, params):
     items, content = lists.paged(
         lambda limit: yt.trailer_videos(_trailer_query(), limit=limit),
         lambda entry: lists.video_item(entry, 'play'),
-        'trailers', {}, page=page, blocked=True)
+        'trailers', {}, page=page, blocked=True, fill=True)
     build(handle, items, content=content)
 
 
@@ -646,6 +1316,29 @@ def _split_chart_rank(text):
     return match.group(1), value[match.end():]
 
 
+_CHART_DATE_RE = re.compile(
+    r'(?i)(ago|acum|s[aă]pt|zile|ore|minute|ani|luni|week|day|hour|month|'
+    r'year|premier|streamed|transmis)')
+
+
+def _split_chart_stats(views, vdate):
+    """Keep the date out of the yellow view count of a chart row."""
+    views = str(views or '').strip()
+    vdate = str(vdate or '').strip()
+    if views and vdate and vdate in views:
+        views = views.replace(vdate, '').strip(' \u2022\u00b7-|')
+    if not vdate:
+        parts = [part.strip() for part in
+                 re.split(r'\s*[\u2022\u00b7]\s*', views) if part.strip()]
+        if len(parts) > 1 and _CHART_DATE_RE.search(parts[-1]):
+            vdate = parts[-1]
+            views = ' '.join(parts[:-1]).strip(' \u2022\u00b7-|')
+        elif views and _CHART_DATE_RE.search(views) and not re.search(
+                r'(?i)(view|vizion|watching)', views):
+            vdate, views = views, ''
+    return views, vdate
+
+
 @route('chart_artists')
 def chart_artists(handle, params):
     import lists
@@ -673,18 +1366,19 @@ def chart_artists(handle, params):
 @route('chart_videos')
 def chart_videos(handle, params):
     import lists
-    from browse import constants, yt
+    from browse import constants, tv as ytv, yt
     from music import detect
     url = params.get('url') or ''
     title = params.get('title') or ''
     page = _page(params)
     per_page = constants.results_per_page()
     # Charts are short and fixed, so the whole one is fetched once and every
-    # page is cut out of it. The fetch is cached, so page 2 costs no request,
-    # and the page length comes from the chart itself rather than from what
-    # survived the block filter.
+    # page is cut out of it. The YouTube TV client supplies channel, views,
+    # date and length for every row; the music chart page only had the title.
     try:
-        source = yt.chart_tracks(url, limit=_CHART_FULL_FETCH)
+        source = ytv.playlist_entries(url, limit=_CHART_FULL_FETCH)
+        if not source:
+            source = yt.chart_tracks(url, limit=_CHART_FULL_FETCH)
     except Exception as exc:
         config.log('chart_videos page {} failed: {}'.format(page, exc))
         source = []
@@ -705,6 +1399,10 @@ def chart_videos(handle, params):
         real_rank, plain = _split_chart_rank(entry.get('title'))
         row = dict(entry)
         row['title'] = '%d. %s' % (_number[0], plain)
+        row['views'], row['vdate'] = _split_chart_stats(
+            row.get('views'), row.get('vdate') or row.get('published'))
+        if row['vdate']:
+            row['published'] = row['vdate']
         if real_rank and real_rank != str(_number[0]):
             row['snippet'] = config.T(32520).format(real_rank,
                                                     title or '')
@@ -712,7 +1410,7 @@ def chart_videos(handle, params):
         return lists.video_item(row, mode)
     items, content = lists.paged(fetch, builder, 'chart_videos',
                                  {'url': url, 'title': title}, page=page,
-                                 blocked=True, total=total)
+                                 blocked=True, total=total, fill=True)
     build(handle, items, content=content)
     if undated:
         _fill_dates_bg(undated)
@@ -1444,14 +2142,16 @@ def history(handle, params):
     import lists
     import store
     from browse import constants
-    entries = _merge_remote(store.get_history(),
-                            store.get_library('remote_history'))
+    entries = store.get_history()
+    local = bool(params.get('local'))
+    if not local:
+        entries = _merge_remote(entries, store.get_library('remote_history'))
     _fill_dates_bg(entries, refresh=True)
     page = _page(params)
     per_page = constants.results_per_page()
     start = (page - 1) * per_page
     end = start + per_page
-    lists.set_listing('history', {}, page)
+    lists.set_listing('history', {'local': '1'} if local else {}, page)
     lists.set_context(entries)
     items = [lists.video_item(entry, 'play', cm=[
         ('[B][COLOR FFFF5555]{}[/COLOR][/B]'.format(config.T(32186)),
@@ -1459,9 +2159,12 @@ def history(handle, params):
                           {'video_id': entry.get('video_id')}))])
         for entry in entries[start:end]]
     if len(entries) > end:
+        page_params = {'page': page + 1}
+        if local:
+            page_params['local'] = '1'
         items.append(lists.folder_item('[B]{}  [COLOR FFFF4500]>>>[/COLOR][/B]'.format(config.T(32160).format(page + 1)),
                                        'history', config.icon('nextpage'),
-                                       {'page': page + 1}))
+                                       page_params))
     build(handle, items, content='videos', cache=False)
 
 
@@ -1653,17 +2356,6 @@ def my_youtube(handle, params):
     account = youtube_sync.status()
     items = []
     if account.get('connected'):
-        items.append(lists.folder_item(
-            config.T(32121), 'subscription_feed', config.icon('mysubscriptions')))
-        items.append(lists.folder_item(
-            config.T(32122), 'subscribed_channels',
-            config.icon('subscribedch')))
-        items.append(lists.folder_item(
-            config.T(32108), 'watch_later', config.icon('watchlater')))
-        items.append(lists.folder_item(
-            config.T(32123), 'saved_playlists', config.icon('playlists')))
-        items.append(lists.folder_item(
-            config.T(32124), 'history', config.icon('history')))
         items.append(lists.action_item(
             '[B][COLOR FFFF5555]{}[/COLOR][/B]'.format(config.T(32513)),
             'blocked_artists', config.icon('unsubscribe')))
@@ -1678,11 +2370,6 @@ def my_youtube(handle, params):
             '[B][COLOR FFFF4500]{}[/COLOR][/B]'.format(config.T(32127)), 'login',
             config.icon('subscribe')))
     else:
-        items.append(lists.folder_item(
-            config.T(32121), 'subscription_feed', config.icon('mysubscriptions')))
-        items.append(lists.folder_item(
-            config.T(32122), 'subscribed_channels',
-            config.icon('subscribedch')))
         items.append(lists.action_item(
             '[B][COLOR FF00CED1]{}[/COLOR][/B]'.format(config.T(32128)),
             'login', config.icon('subscribe'),
@@ -1868,8 +2555,74 @@ def _refresh_feed_in_background(need, per_channel):
     thread.start()
 
 
+def _channels_folder():
+    import lists
+    import store
+    try:
+        channels = [entry for entry in store.get_subscriptions()
+                    if isinstance(entry, dict) and entry.get('url')]
+    except Exception:
+        return None
+    if not channels:
+        return None
+    return lists.folder_item(
+        '{} ({})'.format(config.T(32547), len(channels)),
+        'subscribed_channels', config.icon('subscribedch'),
+        folder_icon=True)
+
+
+def _subscription_page(handle, videos, page, next_token=''):
+    import lists
+    items = []
+    if page == 1:
+        folder = _channels_folder()
+        if folder:
+            items.append(folder)
+    items.extend(_tv_items(videos))
+    if next_token:
+        items.append(lists.folder_item(
+            '[B]{}  [COLOR FFFF4500]>>>[/COLOR][/B]'.format(
+                config.T(32160).format(page + 1)),
+            'feed', config.icon('nextpage'),
+            {'page': page + 1, 'token': next_token}, folder_icon=True))
+    build(handle, items, content='videos', cache=False)
+
+
 @route('feed')
 def feed(handle, params):
+    import lists
+    page = _page(params)
+    token = params.get('token') or ''
+    videos = []
+    next_token = ''
+    try:
+        from account import youtube_sync
+        if youtube_sync.status().get('connected'):
+            from browse import tv as ytv
+            shelves, next_token = ytv.subscription_page(token)
+            seen = set()
+            for shelf in shelves:
+                for entry in shelf.get('items') or []:
+                    if entry.get('kind') != 'video':
+                        continue
+                    video_id = entry.get('video_id')
+                    if not video_id or video_id in seen:
+                        continue
+                    seen.add(video_id)
+                    videos.append(entry)
+            videos = lists.filter_blocked(videos)
+    except Exception as exc:
+        config.log('tv subscriptions failed: {}'.format(str(exc)[:140]))
+    if videos:
+        _subscription_page(handle, videos, page, next_token)
+        return
+    if page > 1 or token:
+        finish(handle)
+        return
+    _local_feed(handle, params)
+
+
+def _local_feed(handle, params):
     import lists
     import store
     from browse import constants
@@ -1907,13 +2660,20 @@ def feed(handle, params):
     lists.set_context(collected)
     start = (page - 1) * per_page
     end = start + per_page
-    items = [lists.video_item(
+    items = []
+    if page == 1:
+        folder = _channels_folder()
+        if folder:
+            items.append(folder)
+    items.extend(lists.video_item(
         entry, 'music_play' if detect.looks_like_music(entry) else 'play')
-        for entry in collected[start:end]]
+        for entry in collected[start:end])
     if not exhausted or len(collected) > end:
         items.append(lists.folder_item(
-            '[B]{}  [COLOR FFFF4500]>>>[/COLOR][/B]'.format(config.T(32160).format(page + 1)),
-            'feed', config.icon('nextpage'), {'page': page + 1}))
+            '[B]{}  [COLOR FFFF4500]>>>[/COLOR][/B]'.format(
+                config.T(32160).format(page + 1)),
+            'feed', config.icon('nextpage'), {'page': page + 1},
+            folder_icon=True))
     build(handle, items, content='videos', cache=False)
 
 
@@ -1959,12 +2719,13 @@ def subscribed_channels(handle, params):
         items.append(lists.folder_item(_label, 'channel',
                                        entry.get('image'),
                                        {'url': entry.get('url'),
-                                        'title': _title}))
+                                        'title': _title},
+                                       folder_icon=True))
     if len(entries) > end:
         items.append(lists.folder_item(
             '[B]{}  [COLOR FFFF4500]>>>[/COLOR][/B]'.format(config.T(32160).format(page + 1)),
             'subscribed_channels', config.icon('nextpage'), {'page': page + 1}))
-    build(handle, items, content=None)
+    build(handle, items, content='videos')
 
 
 @route('saved_playlists')
@@ -1974,6 +2735,9 @@ def saved_playlists(handle, params):
     from browse import yt
     from browse.constants import results_per_page
     entries = store.get_library('saved_playlists')
+    # Watch Later has its own Library folder; the aggregation also lists it.
+    entries = [entry for entry in entries
+               if str(entry.get('playlist_id') or '').upper() != 'WL']
     page = _page(params)
     per_page = results_per_page()
     start = (page - 1) * per_page
@@ -1995,38 +2759,15 @@ def saved_playlists(handle, params):
 
     items = [lists.folder_item(_label(entry), 'playlist',
                                entry.get('image'),
-                               {'url': entry.get('playlist_id')})
+                               {'url': entry.get('playlist_id')},
+                               folder_icon=True)
              for entry in entries[start:end]]
     if len(entries) > end:
         items.append(lists.folder_item(
             '[B]{}  [COLOR FFFF4500]>>>[/COLOR][/B]'.format(
                 config.T(32160).format(page + 1)),
             'saved_playlists', config.icon('nextpage'), {'page': page + 1}))
-    build(handle, items, content=None)
-
-def _label(entry):
-    # the skin fonts have no glyph for emoji, and a playlist name that is
-    # nothing but emoji is left empty rather than shown as empty boxes
-    title = lists.clean_title(entry.get('title') or '') or config.T(32194)
-    try:
-        count = int(entry.get('count') or 0)
-    except (TypeError, ValueError):
-        count = 0
-        if count > 0:
-            title += ' [B][COLOR FFFFA500]({})[/COLOR][/B]'.format(count)
-        if yt.is_private_playlist(entry.get('playlist_id')):
-            title += ' [B][COLOR FFFF5555](Privat)[/COLOR][/B]'
-        return title
-
-    items = [lists.folder_item(_label(entry), 'playlist',
-                               entry.get('image'),
-                               {'url': entry.get('playlist_id')})
-             for entry in entries[start:end]]
-    if len(entries) > end:
-        items.append(lists.folder_item(
-            '[B]{}  [COLOR FFFF4500]>>>[/COLOR][/B]'.format(config.T(32160).format(page + 1)),
-            'saved_playlists', config.icon('nextpage'), {'page': page + 1}))
-    build(handle, items, content=None)
+    build(handle, items, content='videos')
 
 
 @route('login')
@@ -2387,24 +3128,46 @@ def logout(handle, params):
 
 def _build_roots():
     del _ROOT_ITEMS[:]
-    # Search and Settings are always there: they are the way back into the
-    # add-on, so they get no switch in Settings > Menu. Every other root folder
-    # can be turned off there (config.menu_enabled), which also removes it from
-    # the start-up prefetch.
+    # Search and Settings are always there. Home is followed by the add-on's
+    # own trending, random music and trailer listings, then the YouTube
+    # folders and topics. Local playlists live here now, not inside Library.
     add_root(config.T(32100), 'search', config.icon('search'))
+    if config.menu_enabled('home'):
+        add_root(config.T(32535), 'home', config.icon('home'))
     for mode, label_id, image in (
             ('trending', 32101, 'trending'),
             ('random_music', 32102, 'random'),
-            ('live', 32103, 'live'),
-            ('trailers', 32104, 'trailers'),
-            ('charts', 32105, 'charts'),
-            ('my_youtube', 32106, 'myyoutube'),
-            ('feed', 32107, 'feed'),
-            ('watch_later', 32108, 'watchlater'),
-            ('history', 32109, 'history'),
-            ('local_playlists', 32110, 'playlists')):
+            ('trailers', 32104, 'trailers')):
         if config.menu_enabled(mode):
             add_root(config.T(label_id), mode, config.icon(image))
+    for mode, label_id, image in (
+            ('shorts', 32536, 'shorts'),
+            ('feed', 32534, 'subscribedch'),
+            ('library', 32537, 'library')):
+        if config.menu_enabled(mode):
+            add_root(config.T(label_id), mode, config.icon(image))
+    add_root(config.T(32110), 'local_playlists', config.icon('playlists'))
+    charts_added = False
+    if config.menu_enabled('explore'):
+        music = next((row for row in _EXPLORE if row[0] == 'music'), None)
+        if music:
+            _key, label_id, image, _icon_words, browse_id = music
+            label = config.T(label_id)
+            add_root(label, 'tv_topic', config.icon(image),
+                     params={'browse_id': browse_id, 'title': label})
+        if config.menu_enabled('charts'):
+            add_root(config.T(32105), 'charts', config.icon('charts'))
+            charts_added = True
+        for key, label_id, image, _icon_words, browse_id in _EXPLORE:
+            if key == 'music':
+                continue
+            if key == 'live' and not config.menu_enabled('live'):
+                continue
+            label = config.T(label_id)
+            add_root(label, 'tv_topic', config.icon(image),
+                     params={'browse_id': browse_id, 'title': label})
+    if not charts_added and config.menu_enabled('charts'):
+        add_root(config.T(32105), 'charts', config.icon('charts'))
     add_root(config.T(32111), 'open_settings', config.icon('settings'),
              folder=False)
 

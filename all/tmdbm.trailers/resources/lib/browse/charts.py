@@ -89,6 +89,10 @@ def _thumb(node):
     thumbs = ((((node.get('thumbnailRenderer') or {}).get(
         'musicThumbnailRenderer') or {}).get('thumbnail') or {}).get(
             'thumbnails') or [])
+    if not thumbs:
+        thumbs = ((((node.get('thumbnail') or {}).get(
+            'musicThumbnailRenderer') or {}).get('thumbnail') or {}).get(
+                'thumbnails') or [])
     for thumb in reversed(thumbs):
         url = (thumb or {}).get('url')
         if url:
@@ -164,11 +168,14 @@ def _chart_sections(country):
 
 
 def chart_artists(country):
-    return _chart_artists(country or '')
+    return _chart_artists(country or '', _ARTIST_CACHE_VERSION)
+
+
+_ARTIST_CACHE_VERSION = 2
 
 
 @cache_function(cache_duration(120))
-def _chart_artists(country):
+def _chart_artists(country, version):
     body = {'browseId': 'FEmusic_charts'}
     if country:
         body['formData'] = {'selectedValues': [country]}

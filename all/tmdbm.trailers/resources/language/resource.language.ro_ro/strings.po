@@ -94,8 +94,8 @@ msgid "Results per page"
 msgstr "Rezultate pe pagina"
 
 msgctxt "#32023"
-msgid "Feed items per channel"
-msgstr "Elemente pe canal in flux"
+msgid "Fallback items per channel"
+msgstr "Elemente pe canal (lista locala)"
 
 msgctxt "#32024"
 msgid "Debug logging (disables cache)"
@@ -166,8 +166,8 @@ msgid "How many videos a list page shows. Larger pages build longer playlists."
 msgstr "Cate clipuri arata o pagina de lista. Pagini mai mari construiesc liste de redare mai lungi."
 
 msgctxt "#32053"
-msgid "How many videos each subscribed channel contributes to the feed."
-msgstr "Cate clipuri contribuie fiecare canal abonat la flux."
+msgid "Used only by the local fallback list when YouTube's subscriptions page cannot be loaded."
+msgstr "Folosit doar de lista locala de rezerva cand pagina Abonamente YouTube nu poate fi incarcata."
 
 msgctxt "#32054"
 msgid "Writes detailed extraction and playback lines to kodi.log and bypasses the listing cache."
@@ -814,13 +814,101 @@ msgid "Menu"
 msgstr "Meniu"
 
 msgctxt "#32531"
-msgid "Show in root menu"
-msgstr "Afiseaza in meniul principal"
+msgid "Show in menu"
+msgstr "Afiseaza in meniu"
 
 msgctxt "#32532"
 msgid "Startup prefetch"
 msgstr "Preincarcare la pornire"
 
 msgctxt "#32533"
-msgid "Off removes this folder from the add-on root menu. It is then also skipped by the background prefetch when Kodi starts, so it costs no request."
-msgstr "Oprit scoate acest folder din meniul principal al addon-ului. Este sarit si de prefetch-ul de la pornirea Kodi, deci nu consuma nicio cerere."
+msgid "Off hides this folder from the menu. Topic folders leave the main screen together, and a hidden folder is skipped by the background prefetch when Kodi starts."
+msgstr "Oprit ascunde acest folder din meniu. Folderele de tip topic dispar impreuna de pe ecranul principal, iar un folder ascuns este sarit si de prefetch-ul de la pornirea Kodi."
+
+msgctxt "#32534"
+msgid "Subscriptions"
+msgstr "Abonamente"
+
+msgctxt "#32535"
+msgid "Home"
+msgstr "Acasa"
+
+msgctxt "#32536"
+msgid "Shorts"
+msgstr "Shorts"
+
+msgctxt "#32537"
+msgid "Library"
+msgstr "Biblioteca"
+
+msgctxt "#32538"
+msgid "YouTube topics"
+msgstr "Subiecte YouTube"
+
+msgctxt "#32539"
+msgid "Sports"
+msgstr "Sport"
+
+msgctxt "#32540"
+msgid "Music"
+msgstr "Muzica"
+
+msgctxt "#32541"
+msgid "Podcasts"
+msgstr "Podcasturi"
+
+msgctxt "#32542"
+msgid "News"
+msgstr "Stiri"
+
+msgctxt "#32543"
+msgid "Gaming"
+msgstr "Jocuri"
+
+msgctxt "#32544"
+msgid "Movies & TV"
+msgstr "Filme si TV"
+
+msgctxt "#32545"
+msgid "No videos found"
+msgstr "Nu s-au gasit videoclipuri"
+
+msgctxt "#32546"
+msgid "More videos"
+msgstr "Mai multe videoclipuri"
+
+msgctxt "#32547"
+msgid "Channels"
+msgstr "Canale"
+
+msgctxt "#32548"
+msgid "Latest"
+msgstr "Cele mai noi"
+
+msgctxt "#32549"
+msgid "Featured"
+msgstr "Featured"
+
+msgctxt "#32550"
+msgid "Only available with a YouTube purchase"
+msgstr "Disponibil doar cu plata prin YouTube"
+
+msgctxt "#32551"
+msgid "YouTube history"
+msgstr "Istoric Youtube"
+
+msgctxt "#32552"
+msgid "Local history"
+msgstr "Istoric local"
+
+msgctxt "#32553"
+msgid "Your videos"
+msgstr "Videoclipurile tale"
+
+msgctxt "#32554"
+msgid "Playlists"
+msgstr "Playlisturi"
+
+msgctxt "#32555"
+msgid "YouTube settings"
+msgstr "Setari YouTube"

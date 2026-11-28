@@ -824,3 +824,91 @@ msgstr "Előtöltés indításkor"
 msgctxt "#32533"
 msgid "Off removes this folder from the add-on root menu. It is then also skipped by the background prefetch when Kodi starts, so it costs no request."
 msgstr "Kikapcsolva ez a mappa eltűnik a kiegészítő főmenüjéből. A Kodi indításakor futó előtöltés is kihagyja, így nem küld kérést."
+
+msgctxt "#32534"
+msgid "Subscriptions"
+msgstr "Feliratkozások"
+
+msgctxt "#32535"
+msgid "Home"
+msgstr "Kezdőlap"
+
+msgctxt "#32536"
+msgid "Shorts"
+msgstr "Shorts"
+
+msgctxt "#32537"
+msgid "Library"
+msgstr "Könyvtár"
+
+msgctxt "#32538"
+msgid "YouTube topics"
+msgstr "YouTube-témák"
+
+msgctxt "#32539"
+msgid "Sports"
+msgstr "Sport"
+
+msgctxt "#32540"
+msgid "Music"
+msgstr "Zene"
+
+msgctxt "#32541"
+msgid "Podcasts"
+msgstr "Podcastok"
+
+msgctxt "#32542"
+msgid "News"
+msgstr "Hírek"
+
+msgctxt "#32543"
+msgid "Gaming"
+msgstr "Játék"
+
+msgctxt "#32544"
+msgid "Movies & TV"
+msgstr "Filmek és TV"
+
+msgctxt "#32545"
+msgid "No videos found"
+msgstr "Nem találhatók videók"
+
+msgctxt "#32546"
+msgid "More videos"
+msgstr "További videók"
+
+msgctxt "#32547"
+msgid "Channels"
+msgstr "Csatornák"
+
+msgctxt "#32548"
+msgid "Latest"
+msgstr "Legújabb"
+
+msgctxt "#32549"
+msgid "Featured"
+msgstr "Kiemelt"
+
+msgctxt "#32550"
+msgid "Only available with a YouTube purchase"
+msgstr "Csak YouTube-vásárlással érhető el"
+
+msgctxt "#32551"
+msgid "YouTube history"
+msgstr "YouTube-előzmények"
+
+msgctxt "#32552"
+msgid "Local history"
+msgstr "Helyi előzmények"
+
+msgctxt "#32553"
+msgid "Your videos"
+msgstr "Saját videók"
+
+msgctxt "#32554"
+msgid "Playlists"
+msgstr "Lejátszási listák"
+
+msgctxt "#32555"
+msgid "YouTube settings"
+msgstr "YouTube-beállítások"

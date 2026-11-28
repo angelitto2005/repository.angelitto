@@ -824,3 +824,91 @@ msgstr "Pramuat saat mulai"
 msgctxt "#32533"
 msgid "Off removes this folder from the add-on root menu. It is then also skipped by the background prefetch when Kodi starts, so it costs no request."
 msgstr "Jika dimatikan, folder ini dihapus dari menu utama add-on. Folder ini juga dilewati oleh pramuat saat Kodi mulai, jadi tidak memakai permintaan."
+
+msgctxt "#32534"
+msgid "Subscriptions"
+msgstr "Langganan"
+
+msgctxt "#32535"
+msgid "Home"
+msgstr "Beranda"
+
+msgctxt "#32536"
+msgid "Shorts"
+msgstr "Shorts"
+
+msgctxt "#32537"
+msgid "Library"
+msgstr "Perpustakaan"
+
+msgctxt "#32538"
+msgid "YouTube topics"
+msgstr "Topik YouTube"
+
+msgctxt "#32539"
+msgid "Sports"
+msgstr "Olahraga"
+
+msgctxt "#32540"
+msgid "Music"
+msgstr "Musik"
+
+msgctxt "#32541"
+msgid "Podcasts"
+msgstr "Podcast"
+
+msgctxt "#32542"
+msgid "News"
+msgstr "Berita"
+
+msgctxt "#32543"
+msgid "Gaming"
+msgstr "Game"
+
+msgctxt "#32544"
+msgid "Movies & TV"
+msgstr "Film & TV"
+
+msgctxt "#32545"
+msgid "No videos found"
+msgstr "Tidak ada video ditemukan"
+
+msgctxt "#32546"
+msgid "More videos"
+msgstr "Video lainnya"
+
+msgctxt "#32547"
+msgid "Channels"
+msgstr "Channel"
+
+msgctxt "#32548"
+msgid "Latest"
+msgstr "Terbaru"
+
+msgctxt "#32549"
+msgid "Featured"
+msgstr "Unggulan"
+
+msgctxt "#32550"
+msgid "Only available with a YouTube purchase"
+msgstr "Hanya tersedia dengan pembelian YouTube"
+
+msgctxt "#32551"
+msgid "YouTube history"
+msgstr "Riwayat YouTube"
+
+msgctxt "#32552"
+msgid "Local history"
+msgstr "Riwayat lokal"
+
+msgctxt "#32553"
+msgid "Your videos"
+msgstr "Video Anda"
+
+msgctxt "#32554"
+msgid "Playlists"
+msgstr "Daftar putar"
+
+msgctxt "#32555"
+msgid "YouTube settings"
+msgstr "Setelan YouTube"

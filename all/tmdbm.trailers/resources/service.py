@@ -1076,24 +1076,18 @@ def _prefetch_lists_bg(delay):
         config.log('prefetch failed: {}'.format(str(exc)[:160]))
         return
     try:
-        import store
-        from browse import constants
-        # Feed off in Settings > Menu: it is not reachable from the root any
-        # more, so do not spend a request per subscription on warming it.
+        # The Subscriptions listing now comes from YouTube's own TV page, so
+        # warm that instead of fanning out one request per subscribed channel.
         if not config.menu_enabled('feed'):
-            config.log('prefetch: Feed is off in Settings > Menu, skipped')
+            config.log('prefetch: Subscriptions is off in Settings > Menu, '
+                       'skipped')
             return
-        subscriptions = store.get_subscriptions()
-        if not subscriptions:
-            config.log('prefetch: no subscriptions, feed skipped')
-            return
-        need = 2 * constants.results_per_page() + 1
-        entries, _exhausted = router._collect_feed(
-            need, constants.feed_per_channel())
-        config.log('prefetch: feed warmed ({} entries)'.format(len(entries)),
-                   always=True)
+        from browse import tv as ytv
+        shelves, _token = ytv.subscription_page()
+        config.log('prefetch: TV subscriptions warmed ({} shelves)'.format(
+            len(shelves)), always=True)
     except Exception as exc:
-        config.log('prefetch feed failed: {}'.format(str(exc)[:160]),
+        config.log('prefetch subscriptions failed: {}'.format(str(exc)[:160]),
                    xbmc.LOGWARNING, always=True)
 
 

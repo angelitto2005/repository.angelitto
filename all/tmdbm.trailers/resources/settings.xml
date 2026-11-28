@@ -160,20 +160,6 @@
           </constraints>
           <control type="list" format="string"/>
         </setting>
-        <setting id="live_category" type="string" label="32018" help="32048">
-          <level>0</level>
-          <default>news</default>
-          <constraints>
-            <options>
-              <option label="32065">news</option>
-              <option label="32063">music</option>
-              <option label="32068">gaming</option>
-              <option label="32069">sports</option>
-              <option label="32070">podcasts</option>
-            </options>
-          </constraints>
-          <control type="list" format="string"/>
-        </setting>
         <setting id="trailer_audio" type="string" label="32019" help="32049">
           <level>0</level>
           <default>original</default>
@@ -275,6 +261,26 @@
          stay put (no switch), they are the only way back into the add-on. -->
     <category id="menu" label="32530">
       <group id="menu_root" label="32531">
+        <setting id="menu_home" type="boolean" label="32535" help="32533">
+          <level>0</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="menu_shorts" type="boolean" label="32536" help="32533">
+          <level>0</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="menu_library" type="boolean" label="32537" help="32533">
+          <level>0</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="menu_explore" type="boolean" label="32538" help="32533">
+          <level>0</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
         <setting id="menu_trending" type="boolean" label="32101" help="32533">
           <level>0</level>
           <default>true</default>
@@ -300,27 +306,7 @@
           <default>true</default>
           <control type="toggle"/>
         </setting>
-        <setting id="menu_my_youtube" type="boolean" label="32106" help="32533">
-          <level>0</level>
-          <default>true</default>
-          <control type="toggle"/>
-        </setting>
-        <setting id="menu_feed" type="boolean" label="32107" help="32533">
-          <level>0</level>
-          <default>true</default>
-          <control type="toggle"/>
-        </setting>
-        <setting id="menu_watch_later" type="boolean" label="32108" help="32533">
-          <level>0</level>
-          <default>true</default>
-          <control type="toggle"/>
-        </setting>
-        <setting id="menu_history" type="boolean" label="32109" help="32533">
-          <level>0</level>
-          <default>true</default>
-          <control type="toggle"/>
-        </setting>
-        <setting id="menu_local_playlists" type="boolean" label="32110" help="32533">
+        <setting id="menu_feed" type="boolean" label="32534" help="32533">
           <level>0</level>
           <default>true</default>
           <control type="toggle"/>
