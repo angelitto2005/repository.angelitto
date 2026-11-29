@@ -912,3 +912,11 @@ msgstr "Playlisturi"
 msgctxt "#32555"
 msgid "YouTube settings"
 msgstr "Setari YouTube"
+
+msgctxt "#32556"
+msgid "TV interface"
+msgstr "Interfata TV"
+
+msgctxt "#32557"
+msgid "Start in TV interface"
+msgstr "Porneste in interfata TV"

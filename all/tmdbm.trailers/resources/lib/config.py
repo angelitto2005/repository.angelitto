@@ -4,6 +4,7 @@ import os
 import re
 import socket
 import sys
+import time
 
 import xbmc
 import xbmcaddon
@@ -414,7 +415,7 @@ SNAPSHOT_KEYS = ('ip_family', 'content_country', 'content_language',
                  'results_per_page', 'feed_per_channel', 'autoplay_next',
                  'shuffle_play', 'playback_mode', 'debug', 'extract_cache_ttl',
                   'trending_query_custom', 'hide_shorts', 'ui_language',
-                 'prefetch_lists')
+                 'prefetch_lists', 'start_in_tv')
 _SNAP_RAW = ['']
 _SNAP_DATA = [None]
 _RPC_WORKS = [None]
@@ -538,6 +539,50 @@ def get_int(name, default=0):
 
 def get_bool(name, default=False):
     return str(get_setting(name, 'true' if default else 'false')).lower() == 'true'
+
+
+def start_in_tv_enabled():
+    """Read the TV switch from settings.xml, not the stale ADDON cache."""
+    try:
+        return str(file_setting('start_in_tv', 'false')).lower() == 'true'
+    except Exception:
+        return get_bool('start_in_tv', False)
+
+
+_TV_EXIT_STAMP = os.path.join(ADDON_PROFILE, 'tv-exit.stamp')
+
+
+def mark_tv_exit():
+    """Remember that TV was just left, so a directory reload does not reopen it.
+
+    Closing the TV window makes Kodi activate MyVideoNav again; because the
+    root listing was deliberately not cached, that reactivation probes
+    plugin://tmdbm.trailers/ once more and Start-in-TV would open the window
+    again, trapping the user in a Back loop.
+    """
+    try:
+        with open(_TV_EXIT_STAMP, 'w', encoding='utf-8') as handle:
+            handle.write(str(time.time()))
+    except OSError:
+        pass
+
+
+def consume_tv_exit(max_age=2.5):
+    try:
+        with open(_TV_EXIT_STAMP, 'r', encoding='utf-8') as handle:
+            age = time.time() - float(handle.read().strip())
+    except (OSError, ValueError):
+        clear_tv_exit()
+        return False
+    clear_tv_exit()
+    return 0 <= age <= max_age
+
+
+def clear_tv_exit():
+    try:
+        os.remove(_TV_EXIT_STAMP)
+    except OSError:
+        pass
 
 
 def menu_enabled(mode):

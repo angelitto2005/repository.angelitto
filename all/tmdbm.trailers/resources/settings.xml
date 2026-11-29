@@ -154,7 +154,6 @@
               <option label="32063">music</option>
               <option label="32064">gaming</option>
               <option label="32065">news</option>
-              <option label="32066">movies</option>
               <option label="32067">live</option>
             </options>
           </constraints>
@@ -261,6 +260,11 @@
          stay put (no switch), they are the only way back into the add-on. -->
     <category id="menu" label="32530">
       <group id="menu_root" label="32531">
+        <setting id="start_in_tv" type="boolean" label="32557">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
         <setting id="menu_home" type="boolean" label="32535" help="32533">
           <level>0</level>
           <default>true</default>

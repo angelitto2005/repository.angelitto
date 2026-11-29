@@ -53,10 +53,11 @@ def build(handle, items, content='videos', cache=False):
     xbmcplugin.endOfDirectory(handle, succeeded=True, cacheToDisc=cache)
 
 
-def finish(handle, update=False):
+def finish(handle, update=False, succeeded=True, cache=True):
     if handle <= 0:
         return
-    xbmcplugin.endOfDirectory(handle, succeeded=True, updateListing=update)
+    xbmcplugin.endOfDirectory(handle, succeeded=succeeded,
+                              updateListing=update, cacheToDisc=cache)
 
 
 def cancel(handle):
@@ -121,9 +122,91 @@ def root(handle, params):
     build(handle, items, content=None, cache=False)
 
 
+def _activate_tv_result(target):
+    if not target:
+        return
+    config.log('TV UI leaving to {}'.format(target), always=True)
+    _activate_tv_target(target)
+
+
+def _activate_tv_target(target):
+    # A different query makes the classic root a new directory for Kodi.
+    # ActivateWindow/ReplaceWindow with the exact path already open can be a
+    # no-op, which left the empty listing on screen after the switch off.
+    if target == 'home':
+        xbmc.executebuiltin('ReplaceWindow(Home)')
+    elif target == 'classic':
+        url = BASE_URL + '?mode=root&from=tv'
+        xbmc.executebuiltin('ReplaceWindow(Videos,{})'.format(url))
+
+
+def _tv_busy_active():
+    return (xbmc.getCondVisibility('Window.IsActive(busydialog)') or
+            xbmc.getCondVisibility('Window.IsActive(busydialognocancel)'))
+
+
+def _wait_tv_busy(probe=0.4, timeout=5.0):
+    """Wait for the directory reload Kodi starts after the TV window closes.
+
+    Returns True when a reload was seen (so it will build Home or the classic
+    root by itself) and False when Kodi kept the old empty listing. Only in
+    the second case may the caller activate a window, otherwise it would start
+    a second plugin invocation in parallel and duplicate every window change.
+    """
+    ticks = int(probe * 1000)
+    while ticks > 0 and not _tv_busy_active():
+        xbmc.sleep(25)
+        ticks -= 25
+    if not _tv_busy_active():
+        return False
+    remaining = int(timeout * 1000)
+    while remaining > 0 and _tv_busy_active():
+        xbmc.sleep(50)
+        remaining -= 50
+    return True
+
+
 @route('open_settings')
 def open_settings(handle, params):
     config.ADDON.openSettings()
+    if config.start_in_tv_enabled():
+        xbmc.executebuiltin('ReplaceWindow(Home)', True)
+        from tvui import open_window
+        _activate_tv_result(open_window(tv_only=True))
+
+
+@route('warm_tv')
+def warm_tv(handle, params):
+    """Initialize the plugin interpreter early; no UI is opened here."""
+    try:
+        from tvui import skin
+        from tvui import model as _model
+        from tvui import window as _window
+
+        skin.prepare()
+    except Exception as exc:
+        config.log('TV warm route failed: {}'.format(exc))
+    finish(handle)
+
+
+@route('open_tv_ui')
+def open_tv_ui(handle, params):
+    from tvui import open_window
+
+    target = open_window(close_busy=handle > 0)
+    if target:
+        config.log('TV UI leaving to {}'.format(target), always=True)
+    if handle > 0:
+        finish(handle, cache=False)
+        _wait_tv_busy()
+        if target:
+            _activate_tv_target(target)
+            config.clear_tv_exit()
+        elif config.start_in_tv_enabled():
+            config.mark_tv_exit()
+            _activate_tv_target('home')
+        return
+    _activate_tv_result(target)
 
 
 # --------------------------------------------------------------- YouTube TV
@@ -134,8 +217,6 @@ _EXPLORE = (
      'FEtopics_podcasts'),
     ('news', 32542, 'news', ('NEWS',), 'FEtopics_news'),
     ('gaming', 32543, 'games', ('GAME',), 'FEtopics_gaming'),
-    ('movies', 32544, 'trailers', ('MOVIE', 'CLAPPERBOARD'),
-     'FEtopics_movies'),
     ('live', 32103, 'live', ('LIVE',), 'FEtopics_live'),
 )
 
@@ -3168,6 +3249,8 @@ def _build_roots():
                      params={'browse_id': browse_id, 'title': label})
     if not charts_added and config.menu_enabled('charts'):
         add_root(config.T(32105), 'charts', config.icon('charts'))
+    add_root(config.T(32556), 'open_tv_ui', config.icon('videos'),
+             folder=False)
     add_root(config.T(32111), 'open_settings', config.icon('settings'),
              folder=False)
 

@@ -26,6 +26,13 @@ def _int_or_none(value):
     return None
 
 
+def _start_in_tv():
+    try:
+        return config.start_in_tv_enabled()
+    except Exception:
+        return False
+
+
 def play(video_id, title=None, genre=None, year=None, tmdb_id=None, dbtype=None,
          season=None, episode=None, plot=None, studio=None, tagline=None,
          lang=None):
@@ -98,6 +105,18 @@ def main():
         mode = 'channel_back' if route == '/channel' else 'root'
     _log('route {} handle {} query {!r}'.format(mode, handle, query[:120]),
          xbmc.LOGINFO)
+    if mode == 'root' and _start_in_tv():
+        if config.consume_tv_exit():
+            # Kodi reactivated MyVideoNav after the TV window closed and asked
+            # for the root listing again. Finish it instead of reopening TV;
+            # open_tv_ui navigates Home once this reload has settled.
+            config.log('TV exit reload: returning home', xbmc.LOGINFO,
+                       always=True)
+            router.finish(handle, cache=False)
+            return
+        config.log('start in TV interface', xbmc.LOGINFO, always=True)
+        router.dispatch(handle, 'open_tv_ui', params)
+        return
     router.dispatch(handle, mode, params)
 
 

@@ -29,7 +29,7 @@ _SHORTS_PARAMS = 'CA8='
 # the topics show the same long list of categories as the TV app.
 _SHELF_PAGES = 10
 # Bumping this keeps shelf pages cached by the old layout out of the way.
-_SHELF_PAGE_VERSION = 9
+_SHELF_PAGE_VERSION = 10
 
 
 def _public_headers(version, visitor):
@@ -294,6 +294,13 @@ def _title_is_id(value, entry=None):
 _PAID_WORDS = ('pay to watch', 'plătește pentru a viziona',
                'plateste pentru a viziona', 'buy', 'cumpără', 'cumpara',
                'rent', 'închiriază', 'inchiriaza')
+
+_AD_CHANNELS = frozenset(('\u2022', '\u00b7', '•', '·'))
+
+
+def _is_ad(entry):
+    """YouTube's promoted clips carry a bullet instead of a channel name."""
+    return str(entry.get('channel') or '').strip() in _AD_CHANNELS
 
 
 def _is_paid(node):
@@ -821,6 +828,7 @@ def _entries(payload):
                           + _tile_entries(payload))
     if _hide_shorts():
         rows = [entry for entry in rows if not entry.get('is_shorts')]
+    rows = [entry for entry in rows if not _is_ad(entry)]
     return rows
 
 

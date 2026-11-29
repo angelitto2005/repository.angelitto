@@ -20,7 +20,7 @@ COUNTRIES = ('AO', 'AR', 'AT', 'AU', 'BE', 'BR', 'CA', 'CH', 'CL', 'CO', 'CV',
 LANGUAGES = ('pt-PT', 'pt-BR', 'en', 'es', 'fr', 'de', 'it', 'nl', 'ro', 'tr',
              'ja', 'ko', 'hu', 'id')
 
-TRENDING_CATEGORIES = ('music', 'gaming', 'news', 'movies', 'live')
+TRENDING_CATEGORIES = ('music', 'gaming', 'news', 'live')
 LIVE_CATEGORIES = ('news', 'music', 'gaming', 'sports', 'podcasts')
 TRAILER_AUDIO = ('original', 'localized')
 SUBTITLE_MODES = ('off', 'original', 'preferred')

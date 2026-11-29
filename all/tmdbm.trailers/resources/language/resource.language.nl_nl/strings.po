@@ -912,3 +912,11 @@ msgstr "Afspeellijsten"
 msgctxt "#32555"
 msgid "YouTube settings"
 msgstr "YouTube-instellingen"
+
+msgctxt "#32556"
+msgid "TV interface"
+msgstr "TV-interface"
+
+msgctxt "#32557"
+msgid "Start in TV interface"
+msgstr "Starten in TV-interface"

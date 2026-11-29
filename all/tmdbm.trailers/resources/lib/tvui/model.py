@@ -1,0 +1,1013 @@
+"""Screens and rows shown by the TV window, built from the add-on's TV pages.
+
+The list model is deliberately free of Kodi widgets: the window asks a screen
+for rows, and only the window turns the rows into ListItems.
+"""
+import random
+import re
+
+import config
+import lists
+import store
+from account import youtube_sync
+from browse import constants, localization
+from browse import tv as ytv
+from browse import yt
+
+from .tiles import icon
+
+GRID_COLUMNS = 4
+MORE_TITLES = frozenset((
+    'mai multe', 'more', 'show more', 'see more', 'vezi mai multe',
+    'arată mai multe', 'arata mai multe'))
+_AD_CHANNELS = frozenset(('\u2022', '\u00b7', '•', '·'))
+_PRIVACY_LABELS = frozenset((
+    'public', 'privat', 'private', 'nelistat', 'unlisted', 'publică',
+    'publica', 'listat'))
+TOPIC_ROWS = (
+    ('sports', 32539, 'sports', 'FEtopics_sports'),
+    ('music', 32540, 'music', 'FEtopics_music'),
+    ('podcasts', 32541, 'podcasts', 'FEtopics_podcasts'),
+    ('news', 32542, 'news', 'FEtopics_news'),
+    ('gaming', 32543, 'gaming', 'FEtopics_gaming'),
+    ('live', 32103, 'live', 'FEtopics_live'),
+)
+
+
+def _connected():
+    try:
+        return bool(youtube_sync.status().get('connected'))
+    except Exception:
+        return False
+
+
+def _channel_id(url):
+    url = str(url or '').rstrip('/')
+    tail = url.rsplit('/', 1)[-1]
+    return tail if tail.startswith('UC') else ''
+
+
+def _more_tile(entry):
+    return (entry.get('kind') == 'tile' and
+            str(entry.get('title') or '').strip().casefold() in MORE_TITLES)
+
+
+def _is_ad(entry):
+    return str(entry.get('channel') or '').strip() in _AD_CHANNELS
+
+
+def _thumb_video_id(entry):
+    match = re.search(r'/vi/([A-Za-z0-9_-]{11})/',
+                      str(entry.get('image') or ''))
+    return match.group(1) if match else ''
+
+
+def _playlist_owner_index(shelf_entries, extra_entries):
+    """Owner data for playlist tiles, including YouTube's video-like copy."""
+    names = {}
+    owners = {}
+    title_owners = {}
+    for entry in list(shelf_entries or []) + list(extra_entries or []):
+        if not isinstance(entry, dict):
+            continue
+        channel_id = str(entry.get('channel_id') or '')
+        channel = lists.clean_title(entry.get('channel') or '')
+        if channel_id and channel and channel.casefold() not in _PRIVACY_LABELS:
+            names.setdefault(channel_id, channel)
+        title = lists.clean_title(entry.get('title') or '').casefold()
+        if not title or not (channel_id or channel):
+            continue
+        owner = (channel_id, channel)
+        video_id = _thumb_video_id(entry)
+        if video_id:
+            owners[(title, video_id)] = owner
+        title_owners.setdefault(title, set()).add(owner)
+    for title, found in title_owners.items():
+        if len(found) == 1:
+            owners[(title, '')] = next(iter(found))
+    return owners, names
+
+
+def _enrich_playlists(entries, shelves, extra_entries=()):
+    shelf_entries = []
+    for shelf in shelves or []:
+        shelf_entries.extend(shelf.get('items') or [])
+    owners, names = _playlist_owner_index(shelf_entries, extra_entries)
+    if not owners:
+        return entries
+    enriched = []
+    for entry in entries or []:
+        item = dict(entry)
+        title = lists.clean_title(item.get('title') or '').casefold()
+        owner = (owners.get((title, _thumb_video_id(item)))
+                 or owners.get((title, '')))
+        if owner:
+            channel_id, channel = owner
+            label = '' if channel.casefold() in _PRIVACY_LABELS else channel
+            if not label:
+                label = names.get(channel_id, '')
+            if label:
+                item['channel'] = label
+            if channel_id:
+                item['channel_id'] = channel_id
+        enriched.append(item)
+    return enriched
+
+
+def _is_channel(item):
+    target = (item or {}).get('target') or {}
+    return (item or {}).get('kind') == 'channel' or str(
+        target.get('browse_id') or '').startswith('UC')
+
+
+def _adapt_items(entries):
+    items = []
+    seen = set()
+    for entry in entries or []:
+        if entry.get('is_paid') or _is_ad(entry):
+            continue
+        item = adapt(entry)
+        if not item:
+            continue
+        key = _item_key(item)
+        if key in seen:
+            continue
+        seen.add(key)
+        items.append(item)
+    return items
+
+
+def _preview(entries, limit=8):
+    lines = []
+    for entry in entries or []:
+        name = lists.clean_title(entry.get('title') or '')
+        line = '[B]{}[/B]'.format(name) if name else ''
+        if line and line not in lines:
+            lines.append(line)
+        if len(lines) >= limit:
+            break
+    return '\n'.join(lines)
+
+
+def _library_shelf_kind(title):
+    title = str(title or '').casefold()
+    if any(word in title for word in (
+            'watch later', 'later', 'mai tarziu', 'mai târziu', 'ulterior',
+            'mas tarde', 'a plus tard', 'vizioneaza', 'vizionează',
+            'tarziu', 'târziu')):
+        return 'watch'
+    if any(word in title for word in (
+            'history', 'istoric', 'histor', 'historial', 'verlauf',
+            'cronologia')):
+        return 'history'
+    if any(word in title for word in (
+            'liked', 'apreciate', 'appreciated', 'me gusta', 'gefällt',
+            'mi piace', 'positively')):
+        return 'liked'
+    return ''
+
+
+def _topic_items(browse_id, limit=40):
+    entries = []
+    for shelf in ytv.shelves('topic', browse_id):
+        entries.extend(shelf.get('items') or [])
+        if len(entries) >= limit:
+            break
+    if not entries:
+        entries = ytv.topic_entries(browse_id)
+    return entries[:limit]
+
+
+def _duration(value):
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _meta(entry, kind):
+    channel = lists.clean_title(entry.get('channel') or '')
+    if kind == 'video':
+        parts = [channel, entry.get('views') or '', entry.get('vdate') or '']
+    else:
+        parts = [channel, entry.get('count') or '']
+    return ' • '.join(str(part) for part in parts if part)
+
+
+def _plot(entry, kind):
+    channel = lists.clean_title(entry.get('channel') or '')
+    stats = []
+    if entry.get('views'):
+        stats.append(str(entry['views']))
+    if entry.get('vdate'):
+        stats.append(str(entry['vdate']))
+    if kind == 'video' and entry.get('duration'):
+        label = lists.duration_label(entry.get('duration'))
+        if label:
+            stats.append(label)
+    if kind != 'video' and entry.get('count'):
+        stats.append(str(entry['count']))
+    snippet = lists.clean_title(entry.get('snippet') or '',
+                                single_line=False)
+    lines = []
+    if channel:
+        lines.append(channel)
+    if stats:
+        lines.append(' • '.join(stats))
+    if snippet:
+        lines.append(snippet)
+    return '\n'.join(lines)
+
+
+def _video(entry):
+    video_id = str(entry.get('video_id') or '')
+    if not video_id:
+        return None
+    title = lists.clean_title(entry.get('title') or '') or video_id
+    if title == video_id:
+        return None
+    return {
+        'kind': 'video',
+        'title': title,
+        'thumb': entry.get('image') or lists.thumbnail(video_id),
+        'fanart': entry.get('image') or lists.thumbnail(video_id),
+        'meta': _meta(entry, 'video'),
+        'plot': _plot(entry, 'video'),
+        'duration': _duration(entry.get('duration')),
+        'live': bool(entry.get('is_live')),
+        'shorts': bool(entry.get('is_shorts')),
+        'channel': entry.get('channel') or '',
+        'channel_id': entry.get('channel_id') or '',
+        'views': entry.get('views') or '',
+        'published': entry.get('vdate') or '',
+        'watched_pct': _duration(entry.get('watched_pct')),
+        'target': {'type': 'video', 'video_id': video_id},
+        'payload': dict(entry),
+    }
+
+
+def _playlist_plot(entry):
+    channel = lists.clean_title(
+        entry.get('channel') or entry.get('owner') or
+        entry.get('channel_name') or '')
+    lines = []
+    if channel:
+        lines.append(channel)
+    else:
+        lines.append(config.T(32194) or 'Playlist')
+    if entry.get('count'):
+        lines.append('{} {}'.format(
+            entry['count'], config.T(32117) or 'Videos'))
+    snippet = lists.clean_title(entry.get('snippet') or '',
+                                single_line=False)
+    if snippet:
+        lines.append(snippet)
+    return '\n'.join(lines)
+
+
+def _playlist(entry):
+    playlist_id = str(entry.get('playlist_id') or '')
+    if not playlist_id:
+        return None
+    title = lists.clean_title(entry.get('title') or '') or playlist_id
+    return {
+        'kind': 'playlist',
+        'title': title,
+        'thumb': entry.get('image') or '',
+        'fanart': entry.get('image') or '',
+        'meta': _meta(entry, 'playlist'),
+        'plot': _playlist_plot(entry),
+        'target': {'type': 'playlist', 'playlist_id': playlist_id},
+        'payload': dict(entry),
+    }
+
+
+def _channel(entry):
+    channel_id = str(entry.get('channel_id') or '')
+    if not channel_id:
+        channel_id = _channel_id(entry.get('url'))
+    if not channel_id:
+        return None
+    title = lists.clean_title(entry.get('title') or '') or channel_id
+    return {
+        'kind': 'channel',
+        'title': title,
+        'thumb': entry.get('image') or '',
+        'fanart': entry.get('image') or '',
+        'meta': _meta(entry, 'channel'),
+        'plot': _plot(entry, 'channel'),
+        'avatar': True,
+        'target': {'type': 'channel', 'channel_id': channel_id},
+        'payload': dict(entry),
+    }
+
+
+def _browse(entry):
+    browse_id = str(entry.get('browse_id') or entry.get('content_id') or '')
+    if not browse_id:
+        return None
+    title = lists.clean_title(entry.get('title') or '') or browse_id
+    return {
+        'kind': 'browse',
+        'title': title,
+        'thumb': entry.get('image') or '',
+        'fanart': entry.get('image') or '',
+        'meta': _meta(entry, 'browse'),
+        'plot': _plot(entry, 'browse'),
+        'avatar': browse_id.startswith('UC'),
+        'target': {'type': 'browse', 'browse_id': browse_id,
+                   'params': entry.get('browse_params') or ''},
+        'payload': dict(entry),
+    }
+
+
+def adapt(entry):
+    entry = entry or {}
+    if _more_tile(entry):
+        return None
+    kind = entry.get('kind')
+    if kind == 'video':
+        return _video(entry)
+    if kind == 'playlist':
+        return _playlist(entry)
+    if kind == 'channel':
+        return _channel(entry)
+    if kind == 'tile':
+        if entry.get('query'):
+            title = lists.clean_title(entry.get('title') or '') or entry['query']
+            return {
+                'kind': 'query',
+                'title': title,
+                'target': {'type': 'query', 'query': entry['query']},
+                'payload': dict(entry),
+            }
+        return _browse(entry)
+    if kind == 'show':
+        return _browse(entry)
+    if entry.get('video_id'):
+        return _video(entry)
+    if entry.get('playlist_id'):
+        return _playlist(entry)
+    if entry.get('url') and '/channel/' in str(entry['url']):
+        return _channel(entry)
+    if entry.get('browse_id'):
+        return _browse(entry)
+    return None
+
+
+def _item_key(item):
+    target = (item or {}).get('target') or {}
+    return (target.get('type'), target.get('video_id') or
+            target.get('playlist_id') or target.get('channel_id') or
+            target.get('browse_id') or target.get('query'))
+
+
+def refresh_item(item):
+    payload = item.get('payload') or {}
+    if item.get('kind') != 'video' or not payload.get('video_id'):
+        return item
+    item['title'] = lists.clean_title(payload.get('title') or '') or \
+        payload['video_id']
+    item['thumb'] = payload.get('image') or lists.thumbnail(payload['video_id'])
+    item['fanart'] = item['thumb']
+    item['meta'] = _meta(payload, 'video')
+    item['plot'] = _plot(payload, 'video')
+    item['duration'] = _duration(payload.get('duration'))
+    item['channel'] = payload.get('channel') or ''
+    item['channel_id'] = payload.get('channel_id') or ''
+    item['views'] = payload.get('views') or ''
+    item['published'] = payload.get('vdate') or ''
+    return item
+
+
+def grid_rows(title, items):
+    rows = []
+    for offset in range(0, len(items), GRID_COLUMNS):
+        rows.append(Row(title if offset == 0 else '',
+                        items[offset:offset + GRID_COLUMNS], grid=True))
+    return rows
+
+
+class Row:
+    def __init__(self, title, items, token='', source='', browse_id='',
+                 grid=False, avatars=False):
+        self.title = title
+        self.items = list(items or [])
+        self.token = token or ''
+        self.source = source
+        self.browse_id = browse_id
+        self.grid = grid
+        self.avatars = avatars
+        self.pos = 0
+        self.listitems = None
+
+
+class Screen:
+    def __init__(self, title):
+        self.title = title
+        self.rows = []
+        self.message = ''
+
+    def open(self):
+        return self
+
+    def refresh(self):
+        self.rows = []
+        self.message = ''
+        return self.open()
+
+    def can_grow(self):
+        return False
+
+    def ensure(self, index):
+        return None
+
+    def more_items(self, row):
+        return []
+
+
+class ShelfScreen(Screen):
+    def __init__(self, title, source='topic', browse_id=''):
+        super().__init__(title)
+        self.source = source
+        self.browse_id = browse_id
+
+    def open(self):
+        self.rows = []
+        shelves = ytv.shelves(self.source, self.browse_id)
+        for shelf in shelves:
+            if self.source == 'library' and shelf.get('untitled'):
+                continue
+            items = []
+            seen = set()
+            for entry in shelf.get('items') or []:
+                if entry.get('is_paid'):
+                    continue
+                item = adapt(entry)
+                key = _item_key(item) if item else None
+                if not item or key in seen:
+                    continue
+                seen.add(key)
+                items.append(item)
+            if not items:
+                continue
+            title = lists.clean_title(shelf.get('title') or '') or \
+                (config.T(32549) or 'Featured')
+            self.rows.append(Row(
+                title, items, token=shelf.get('continuation') or '',
+                source=self.source, browse_id=self.browse_id,
+                avatars=all(_is_channel(item) for item in items)))
+        if not self.rows:
+            flat = ytv.topic_entries(self.browse_id)
+            items = [adapt(entry) for entry in flat]
+            items = [item for item in items if item and not item.get('payload', {}).get('is_paid')]
+            self.rows = grid_rows(self.title, items)
+        if not self.rows:
+            needs_account = (self.source in ('subscriptions', 'library')
+                             or self.browse_id in (
+                                 'FEhistory', 'FEmy_youtube',
+                                 'FEplaylist_aggregation'))
+            if needs_account and not _connected():
+                self.message = config.T(32177) or 'No YouTube account connected'
+            else:
+                self.message = config.T(32545) or 'No videos found'
+        return self
+
+    def more_items(self, row):
+        if not row.token:
+            return []
+        found, token = ytv.more_shelf(
+            row.source, row.browse_id, row.token)
+        row.token = token if token != row.token else ''
+        seen = {_item_key(item) for item in row.items}
+        fresh = []
+        for entry in found:
+            if entry.get('is_paid'):
+                continue
+            item = adapt(entry)
+            if item and _item_key(item) not in seen:
+                seen.add(_item_key(item))
+                fresh.append(item)
+        row.items.extend(fresh)
+        return fresh
+
+
+class SubscriptionsScreen(Screen):
+    def __init__(self, title):
+        super().__init__(title or config.T(32534) or 'Subscriptions')
+
+    def open(self):
+        self.rows = []
+        channels = []
+        videos = []
+        channel_keys = set()
+        video_keys = set()
+        try:
+            shelves = ytv.shelves('subscriptions')
+        except Exception as exc:
+            config.log('TV UI subscriptions failed: {}'.format(exc))
+            shelves = []
+        for shelf in shelves:
+            for entry in shelf.get('items') or []:
+                if entry.get('is_paid'):
+                    continue
+                item = adapt(entry)
+                if not item:
+                    continue
+                key = _item_key(item)
+                if _is_channel(item):
+                    if key in channel_keys:
+                        continue
+                    channel_keys.add(key)
+                    channels.append(item)
+                elif item.get('kind') == 'video':
+                    if key in video_keys:
+                        continue
+                    video_keys.add(key)
+                    videos.append(item)
+        if channels:
+            self.rows.append(Row(config.T(32547) or 'Channels', channels,
+                                 avatars=True))
+        if videos:
+            self.rows.append(Row(config.T(32548) or 'Latest', videos))
+        if not self.rows:
+            if not _connected():
+                self.message = config.T(32177) or 'No YouTube account connected'
+            else:
+                self.message = config.T(32545) or 'No videos found'
+        return self
+
+
+class SearchScreen(Screen):
+    def __init__(self):
+        super().__init__(config.T(32100) or 'Search')
+
+    def open(self):
+        actions = [{
+            'kind': 'action',
+            'title': config.T(32112) or 'Search YouTube',
+            'icon': 'search',
+            'plot': config.T(32112) or '',
+            'action': 'new_search',
+        }]
+        past = store.get_searches()
+        if past:
+            actions.append({
+                'kind': 'action',
+                'title': config.T(32116) or 'Delete all search history',
+                'icon': 'history',
+                'plot': '',
+                'action': 'clear_searches',
+            })
+        self.rows = [Row(config.T(32100) or 'Search', actions)]
+        if past:
+            self.rows.append(Row(config.T(32109) or 'History', [{
+                'kind': 'query',
+                'title': query,
+                'target': {'type': 'query', 'query': query},
+            } for query in past]))
+        return self
+
+
+class SearchResultsScreen(Screen):
+    def __init__(self, query):
+        super().__init__(query)
+        self.query = query
+
+    def open(self):
+        rows = yt.search_videos(self.query, limit=30)
+        items = []
+        seen = set()
+        for entry in rows:
+            entry = dict(entry or {})
+            entry['kind'] = 'video'
+            item = adapt(entry)
+            if item and item['target']['video_id'] not in seen:
+                seen.add(item['target']['video_id'])
+                items.append(item)
+        self.rows = grid_rows(config.T(32117) or 'Videos', items)
+        if not self.rows:
+            self.message = config.T(32545) or 'No videos found'
+        return self
+
+
+class PlaylistScreen(Screen):
+    def __init__(self, title, playlist_id):
+        super().__init__(title)
+        self.playlist_id = playlist_id
+
+    def open(self):
+        entries = []
+        if self.playlist_id.startswith('RD'):
+            entries, _ = ytv.mix_page(self.playlist_id)
+        if not entries:
+            entries = ytv.playlist_entries(self.playlist_id, limit=120)
+        items = []
+        seen = set()
+        for entry in entries:
+            if entry.get('is_paid'):
+                continue
+            item = adapt(entry)
+            if item and item['target'].get('video_id') not in seen:
+                seen.add(item['target']['video_id'])
+                items.append(item)
+        self.rows = grid_rows(config.T(32554) or 'Playlists', items)
+        if not self.rows:
+            self.message = config.T(32522) or 'This playlist cannot be read'
+        return self
+
+
+class ShowScreen(Screen):
+    def __init__(self, title, browse_id, params=''):
+        super().__init__(title)
+        self.browse_id = browse_id
+        self.params = params
+
+    def open(self):
+        show = ytv.show_page(self.browse_id, self.params)
+        episodes = show.get('episodes') or []
+        items = []
+        seen = set()
+        for entry in episodes:
+            if entry.get('is_paid'):
+                continue
+            item = adapt(entry)
+            if item and item['target'].get('video_id') not in seen:
+                seen.add(item['target']['video_id'])
+                items.append(item)
+        title = lists.clean_title(show.get('title') or '') or self.title
+        self.rows = grid_rows(title, items)
+        if not self.rows:
+            self.message = (config.T(32550) if show.get('paid')
+                            else config.T(32545)) or 'No videos found'
+        return self
+
+
+class ShortsScreen(Screen):
+    def __init__(self):
+        super().__init__(config.T(32536) or 'Shorts')
+
+    def open(self):
+        entries = ytv.shorts(30)
+        items = []
+        seen = set()
+        for entry in entries:
+            item = adapt(entry)
+            if item and item['target'].get('video_id') not in seen:
+                seen.add(item['target']['video_id'])
+                items.append(item)
+        self.rows = grid_rows(self.title, items)
+        if not self.rows:
+            self.message = config.T(32545) or 'No videos found'
+        return self
+
+
+class AccountScreen(Screen):
+    def __init__(self):
+        super().__init__(config.T(32106) or 'My YouTube')
+
+    def open(self):
+        try:
+            account = youtube_sync.status()
+        except Exception:
+            account = {}
+        actions = []
+        if account.get('connected'):
+            actions = [
+                {'kind': 'action', 'title': config.T(32125) or 'Sync now',
+                 'icon': 'account', 'action': 'sync',
+                 'plot': account.get('name') or ''},
+                {'kind': 'action', 'title': config.T(32513) or 'Blocked artists',
+                 'icon': 'settings', 'action': 'blocked'},
+                {'kind': 'action', 'title': config.T(32126) or 'Disconnect',
+                 'icon': 'account', 'action': 'disconnect'},
+            ]
+        else:
+            actions = [
+                {'kind': 'action',
+                 'title': config.T(32128) or 'Connect YouTube account',
+                 'icon': 'account', 'action': 'connect',
+                 'plot': config.T(32195) or ''},
+            ]
+        self.rows = [Row(self.title, actions)]
+        return self
+
+
+class VideoListScreen(Screen):
+    def fetch(self):
+        return []
+
+    def open(self):
+        try:
+            entries = self.fetch()
+        except Exception as exc:
+            config.log('TV UI {} failed: {}'.format(self.title, exc))
+            entries = []
+        items = _adapt_items(entries)
+        self.rows = grid_rows(self.title, items)
+        if not self.rows:
+            self.message = config.T(32545) or 'No videos found'
+        return self
+
+
+class TrendingScreen(VideoListScreen):
+    def __init__(self):
+        super().__init__(config.T(32101) or 'Trending')
+
+    def fetch(self):
+        query = localization.trending_query(constants.trending_category())
+        return yt.trending_videos(query, limit=40)
+
+
+class RandomMusicScreen(VideoListScreen):
+    def __init__(self):
+        super().__init__(config.T(32102) or 'Random music')
+
+    def fetch(self):
+        entries = list(yt.trending_videos(
+            localization.category_query('music'), limit=60))
+        random.SystemRandom().shuffle(entries)
+        return entries[:40]
+
+
+class TrailersScreen(VideoListScreen):
+    def __init__(self):
+        super().__init__(config.T(32104) or 'Trailers')
+
+    def fetch(self):
+        return yt.trailer_videos(localization.trailer_query(), limit=40)
+
+
+class ChartsScreen(Screen):
+    def __init__(self):
+        super().__init__(config.T(32105) or 'Charts')
+
+    def open(self):
+        rows = []
+        try:
+            artists = _adapt_items([
+                dict(entry, kind='channel', count=entry.get('subs') or '',
+                     channel_id=_channel_id(entry.get('url')))
+                for entry in yt.chart_artists()])
+        except Exception as exc:
+            config.log('TV UI chart artists failed: {}'.format(exc))
+            artists = []
+        if artists:
+            rows.append(Row(config.T(32120) or 'Top Artists', artists,
+                            avatars=True))
+
+        try:
+            sections = yt.chart_sections()[:3]
+        except Exception as exc:
+            config.log('TV UI chart sections failed: {}'.format(exc))
+            sections = []
+        for section in sections:
+            playlist_id = str(section.get('playlist_id') or '')
+            if not playlist_id:
+                continue
+            title = (lists.clean_title(section.get('title') or '')
+                     or section.get('title') or config.T(32105) or 'Charts')
+            try:
+                entries = yt.chart_tracks(playlist_id, limit=50)
+            except Exception as exc:
+                config.log('TV UI chart {} failed: {}'.format(title, exc))
+                continue
+            items = _adapt_items(entries)
+            if items:
+                rows.append(Row(title, items))
+        self.rows = rows
+        if not rows:
+            self.message = config.T(32545) or 'No videos found'
+        return self
+
+
+class LocalPlaylistsScreen(Screen):
+    def __init__(self):
+        super().__init__(config.T(32110) or 'Local Playlists')
+
+    def open(self):
+        self.rows = []
+        for entry in store.get_local_playlists():
+            pid = str(entry.get('id') or '')
+            if not pid:
+                continue
+            title = entry.get('name') or config.T(32194) or 'Playlist'
+            tracks = store.get_local_playlist_tracks(pid)
+            items = _adapt_items([dict(track, kind='video')
+                                  for track in tracks])
+            if not items:
+                image = next((track.get('image') or
+                              lists.thumbnail(track.get('video_id') or '')
+                              for track in tracks if track.get('image') or
+                              track.get('video_id')), '')
+                items = [{
+                    'kind': 'local_playlist',
+                    'title': title,
+                    'thumb': image or icon('playlists'),
+                    'fanart': image,
+                    'meta': '0 {}'.format(config.T(32117) or 'Videos'),
+                    'plot': '{} • 0 {}'.format(
+                        config.T(32194) or 'Playlist',
+                        config.T(32117) or 'Videos'),
+                    'target': {'type': 'local_playlist',
+                               'playlist_id': pid},
+                    'payload': dict(entry),
+                }]
+            self.rows.append(Row(title, items))
+        self.rows.append(Row(self.title, [{
+            'kind': 'action',
+            'title': config.T(32134) or 'New playlist',
+            'icon': 'playlists',
+            'plot': config.T(32135) or '',
+            'action': 'new_local_playlist',
+        }]))
+        return self
+
+
+class LocalPlaylistScreen(Screen):
+    def __init__(self, title, playlist_id):
+        super().__init__(title)
+        self.playlist_id = playlist_id
+
+    def open(self):
+        entries = store.get_local_playlist_tracks(self.playlist_id)
+        items = _adapt_items([dict(entry, kind='video')
+                              for entry in entries])
+        self.rows = grid_rows(self.title, items)
+        if not self.rows:
+            self.message = config.T(32545) or 'No videos found'
+        return self
+
+
+class LibraryScreen(Screen):
+    def __init__(self):
+        super().__init__(config.T(32537) or 'Library')
+
+    def open(self):
+        rows = []
+        connected = _connected()
+        shelves = []
+        if connected:
+            try:
+                shelves = ytv.shelves('library')
+            except Exception as exc:
+                config.log('TV UI library shelves failed: {}'.format(exc))
+
+        playlists = [dict(entry, kind='playlist')
+                     for entry in store.get_library('saved_playlists')
+                     if entry.get('playlist_id') and
+                     str(entry.get('playlist_id')).upper() != 'WL']
+        yours_entries = _topic_items('FEmy_videos') if connected else []
+        extra = (yours_entries + list(store.get_history() or []) +
+                 list(store.get_watch_later() or []))
+        playlists = _enrich_playlists(playlists, shelves, extra)
+        items = _adapt_items(playlists)
+        if items:
+            rows.append(Row(config.T(32554) or 'Playlists', items))
+
+        liked = watch = history = None
+        for shelf in shelves:
+            if shelf.get('untitled'):
+                continue
+            kind = _library_shelf_kind(shelf.get('title'))
+            if kind == 'liked' and liked is None:
+                liked = shelf
+            elif kind == 'watch' and watch is None:
+                watch = shelf
+            elif kind == 'history' and history is None:
+                history = shelf
+
+        if liked:
+            items = _adapt_items(liked.get('items') or [])
+            if items:
+                title = (lists.clean_title(liked.get('title') or '')
+                         or 'Liked videos')
+                rows.append(Row(title, items))
+
+        watch_entries = (watch.get('items') if watch else
+                         store.get_watch_later())
+        items = _adapt_items(watch_entries or [])
+        if items:
+            title = (lists.clean_title((watch or {}).get('title') or '')
+                     or config.T(32108) or 'Watch Later')
+            rows.append(Row(title, items))
+
+        if connected:
+            yours = _adapt_items(yours_entries)
+            if yours:
+                rows.append(Row(config.T(32553) or 'Your videos', yours))
+
+        local_history = _adapt_items(store.get_history())
+        if local_history:
+            rows.append(Row(config.T(32552) or 'Local history',
+                            local_history))
+
+        remote_history = []
+        if history:
+            remote_history = _adapt_items(history.get('items') or [])
+        elif connected:
+            remote_history = _adapt_items(_topic_items('FEhistory'))
+        if remote_history:
+            rows.append(Row(config.T(32551) or 'YouTube history',
+                            remote_history))
+
+        rows.append(Row(config.T(32111) or 'Settings', [{
+            'kind': 'action',
+            'title': config.T(32555) or 'YouTube settings',
+            'icon': 'settings',
+            'plot': config.T(32555) or '',
+            'action': 'account_page',
+        }]))
+        self.rows = rows
+        if len(rows) == 1 and not connected:
+            self.message = config.T(32177) or 'No YouTube account connected'
+        return self
+
+
+def screen_for_source(source, title=''):
+    if source == 'subscriptions':
+        return SubscriptionsScreen(title)
+    return ShelfScreen(title, source or 'topic')
+
+
+def screen_for_browse(browse_id, params='', title=''):
+    browse_id = str(browse_id or '')
+    if browse_id.startswith('SC'):
+        return ShowScreen(title, browse_id, params)
+    if browse_id.startswith('VL'):
+        return PlaylistScreen(title, browse_id[2:])
+    if browse_id.startswith('UC'):
+        return ShelfScreen(title, 'topic', browse_id)
+    if browse_id == 'FEsubscriptions':
+        return SubscriptionsScreen(title)
+    if browse_id == 'FElibrary':
+        return LibraryScreen()
+    if browse_id == 'FEmy_youtube':
+        return AccountScreen()
+    if browse_id == 'FEwhat_to_watch':
+        return ShelfScreen(title, 'home', '')
+    if browse_id.startswith('PL') or browse_id.startswith('RD'):
+        return PlaylistScreen(title, browse_id)
+    return ShelfScreen(title, 'topic', browse_id)
+
+
+def _enabled(name):
+    try:
+        return config.menu_enabled(name)
+    except Exception:
+        return True
+
+
+def rail_entries():
+    entries = []
+
+    def add(entry_id, title, icon_name, target):
+        entries.append({
+            'id': entry_id,
+            'title': title,
+            'icon': icon(icon_name),
+            'target': target,
+        })
+
+    add('search', config.T(32100) or 'Search', 'search',
+        {'type': 'search'})
+    if _enabled('home'):
+        add('home', config.T(32535) or 'Home', 'home',
+            {'type': 'source', 'source': 'home'})
+    if _enabled('shorts') and not config.get_bool('hide_shorts', False):
+        add('shorts', config.T(32536) or 'Shorts', 'shorts',
+            {'type': 'shorts'})
+    if _enabled('feed'):
+        add('feed', config.T(32534) or 'Subscriptions', 'subscriptions',
+            {'type': 'source', 'source': 'subscriptions'})
+    if _enabled('library'):
+        add('library', config.T(32537) or 'Library', 'library',
+            {'type': 'library'})
+    add('local_playlists', config.T(32110) or 'Local Playlists',
+        'playlists', {'type': 'local_playlists'})
+    if _enabled('trending'):
+        add('trending', config.T(32101) or 'Trending', 'trending',
+            {'type': 'trending'})
+    if _enabled('random_music'):
+        add('random_music', config.T(32102) or 'Random music', 'music',
+            {'type': 'random_music'})
+    if _enabled('trailers'):
+        add('trailers', config.T(32104) or 'Trailers', 'movies',
+            {'type': 'trailers'})
+    if _enabled('explore'):
+        add('music', config.T(32540) or 'Music', 'music',
+            {'type': 'browse', 'browse_id': 'FEtopics_music'})
+    if _enabled('charts'):
+        add('charts', config.T(32105) or 'Charts', 'charts',
+            {'type': 'charts'})
+    if _enabled('explore'):
+        for key, label_id, icon_name, browse_id in TOPIC_ROWS:
+            if key == 'music':
+                continue
+            if key == 'live' and not _enabled('live'):
+                continue
+            add(browse_id, config.T(label_id) or browse_id, icon_name,
+                {'type': 'browse', 'browse_id': browse_id})
+    add('settings', config.T(32111) or 'Settings', 'settings',
+        {'type': 'settings'})
+    return entries

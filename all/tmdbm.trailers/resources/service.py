@@ -23,6 +23,23 @@ _POLL_SECONDS_NEAR_END = 0.25
 _PREFETCH_DONE = [False]
 
 
+def _warm_tv_skin():
+    def worker():
+        if xbmc.Monitor().waitForAbort(1):
+            return
+        try:
+            from tvui import skin
+            skin.prepare()
+            xbmc.executebuiltin(
+                'RunPlugin(plugin://{}/?mode=warm_tv)'.format(config.ADDON_ID))
+            config.log('TV plugin warmed', always=True)
+        except Exception as exc:
+            config.log('TV warm failed: {}'.format(exc), always=True)
+
+    threading.Thread(target=worker, name='tmdbm-tv-skin',
+                     daemon=True).start()
+
+
 def notify(message, image='', time_ms=_UP_NEXT_DURATION):
     try:
         xbmcgui.Dialog().notification(_HEADING, message,
@@ -1327,6 +1344,7 @@ def run():
         pass
     _publish_locale(_locale_key())
     _publish_settings()
+    _warm_tv_skin()
     _start_shared_proxy()
     try:
         threading.Thread(target=_subs_watch_loop, args=(monitor,),
