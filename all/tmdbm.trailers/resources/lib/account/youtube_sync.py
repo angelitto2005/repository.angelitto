@@ -12,7 +12,9 @@ import re
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlencode
-from urllib.request import Request, urlopen
+from urllib.request import Request
+
+import netproxy
 
 import xbmc
 
@@ -104,7 +106,7 @@ def _request(url, form_body=None, json_body=None, headers=None):
                                    'application/x-www-form-urlencoded')
     request = Request(url, data=data, headers=request_headers)
     try:
-        with urlopen(request, timeout=20) as response:
+        with netproxy.urlopen(request, timeout=20) as response:
             raw = response.read().decode('utf-8')
             return response.getcode(), json.loads(raw or '{}')
     except HTTPError as exc:
@@ -123,7 +125,7 @@ def _fetch_text(url):
         'User-Agent': _TV_USER_AGENT,
     })
     try:
-        with urlopen(request, timeout=20) as response:
+        with netproxy.urlopen(request, timeout=20) as response:
             return response.read().decode('utf-8', 'replace')
     except (HTTPError, URLError, ValueError) as exc:
         raise AccountError('Could not load YouTube TV login data: {0}'.format(exc))

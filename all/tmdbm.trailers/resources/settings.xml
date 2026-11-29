@@ -60,6 +60,28 @@
           <default>false</default>
           <control type="toggle"/>
         </setting>
+        <setting id="image_quality" type="string" label="32563" help="32564">
+          <level>0</level>
+          <default>high</default>
+          <constraints>
+            <options>
+              <option label="32565">low</option>
+              <option label="32566">high</option>
+              <option label="32567">original</option>
+            </options>
+          </constraints>
+          <control type="list" format="string"/>
+        </setting>
+        <setting id="audio_only" type="boolean" label="32568" help="32569">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="show_fanart" type="boolean" label="32570" help="32571">
+          <level>0</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
       </group>
       <group id="localisation" label="32003">
         <setting id="content_country" type="string" label="32013" help="32043">
@@ -324,6 +346,56 @@
         </setting>
       </group>
     </category>
+    <category id="proxy_tab" label="32573">
+      <group id="network" label="32572">
+        <setting id="proxy_type" type="string" label="32573" help="32574">
+          <level>0</level>
+          <default>none</default>
+          <constraints>
+            <options>
+              <option label="32575">none</option>
+              <option label="32576">http</option>
+              <option label="32577">socks5</option>
+            </options>
+          </constraints>
+          <control type="spinner" format="string"/>
+        </setting>
+        <setting id="proxy_host" type="string" label="32578" help="32579">
+          <level>0</level>
+          <default></default>
+          <constraints><allowempty>true</allowempty></constraints>
+          <control type="edit" format="string"/>
+        </setting>
+        <setting id="proxy_port" type="string" label="32580">
+          <level>0</level>
+          <default>1080</default>
+          <constraints><allowempty>true</allowempty></constraints>
+          <control type="edit" format="string"/>
+        </setting>
+        <setting id="proxy_username" type="string" label="32581" help="32583">
+          <level>0</level>
+          <default></default>
+          <constraints><allowempty>true</allowempty></constraints>
+          <control type="edit" format="string"/>
+        </setting>
+        <setting id="proxy_password" type="string" label="32582" help="32583">
+          <level>0</level>
+          <default></default>
+          <constraints><allowempty>true</allowempty></constraints>
+          <control type="edit" format="string"><hidden>true</hidden></control>
+        </setting>
+        <setting id="proxy_video" type="boolean" label="32584" help="32585">
+          <level>0</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="proxy_fallback" type="boolean" label="32586" help="32587">
+          <level>0</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+      </group>
+    </category>
     <category id="maintenance_tab" label="32006">
       <group id="maintenance" label="32088">
         <setting id="debug" type="boolean" label="32024" help="32054">
@@ -356,9 +428,33 @@
           </constraints>
           <control type="spinner" format="string"/>
         </setting>
-        <setting id="clear_cache" type="action" label="32025" help="32055">
+        <setting id="clear_cache_lists" type="action" label="32558">
           <level>0</level>
-          <data>RunPlugin(plugin://tmdbm.trailers/?mode=clear_cache)</data>
+          <data>RunPlugin(plugin://tmdbm.trailers/?mode=clear_cache&amp;what=lists)</data>
+          <constraints><allowempty>true</allowempty></constraints>
+          <control type="button" format="action"><close>true</close></control>
+        </setting>
+        <setting id="clear_cache_video" type="action" label="32559">
+          <level>0</level>
+          <data>RunPlugin(plugin://tmdbm.trailers/?mode=clear_cache&amp;what=video)</data>
+          <constraints><allowempty>true</allowempty></constraints>
+          <control type="button" format="action"><close>true</close></control>
+        </setting>
+        <setting id="clear_cache_meta" type="action" label="32560">
+          <level>0</level>
+          <data>RunPlugin(plugin://tmdbm.trailers/?mode=clear_cache&amp;what=meta)</data>
+          <constraints><allowempty>true</allowempty></constraints>
+          <control type="button" format="action"><close>true</close></control>
+        </setting>
+        <setting id="clear_cache_search" type="action" label="32561">
+          <level>0</level>
+          <data>RunPlugin(plugin://tmdbm.trailers/?mode=clear_cache&amp;what=search)</data>
+          <constraints><allowempty>true</allowempty></constraints>
+          <control type="button" format="action"><close>true</close></control>
+        </setting>
+        <setting id="clear_cache" type="action" label="32562" help="32055">
+          <level>0</level>
+          <data>RunPlugin(plugin://tmdbm.trailers/?mode=clear_cache&amp;what=all)</data>
           <constraints><allowempty>true</allowempty></constraints>
           <control type="button" format="action"><close>true</close></control>
         </setting>

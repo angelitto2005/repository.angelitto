@@ -59,7 +59,7 @@ def _remaining_seconds(player):
     exception and logs it even when the caller catches it, which is what left
     "EXCEPTION: Kodi is not playing any media file" in the log at every stop."""
     try:
-        if not player.isPlayingVideo():
+        if not player.isPlaying():
             return None
         total = float(player.getTotalTime())
         elapsed = float(player.getTime())
@@ -84,8 +84,11 @@ def _remaining_seconds(player):
 
 def _own_playback():
     try:
-        return 'tmdbm.trailers' in (
-            xbmc.getInfoLabel('Player.Filenameandpath') or '')
+        path = xbmc.getInfoLabel('Player.Filenameandpath') or ''
+        # Resolved clips play from special://temp/yt_<id>.mpd (or the live
+        # .m3u8); only some builds keep the plugin URL in the label.
+        return ('tmdbm.trailers' in path or
+                'special://temp/yt_' in path)
     except Exception:
         return False
 
@@ -98,7 +101,7 @@ def _show_up_next(player, shown):
     if not _own_playback():
         return shown, None
     try:
-        if not player.isPlayingVideo():
+        if not player.isPlaying():
             return shown, None
     except Exception:
         return shown, None
@@ -152,7 +155,7 @@ def _refill_tail(player, position=None):
     if not _own_playback():
         return
     try:
-        if not player.isPlayingVideo():
+        if not player.isPlaying():
             return
     except Exception:
         return
@@ -511,13 +514,12 @@ def _restore_fullscreen(timeout=12.0):
         except Exception:
             pass
         try:
-            if not xbmc.Player().isPlayingVideo():
+            if not xbmc.Player().isPlaying():
                 xbmc.sleep(200)
                 continue
             if not queue_active():
                 return
-            if 'tmdbm.trailers' not in (xbmc.getInfoLabel(
-                    'Player.Filenameandpath') or ''):
+            if not _own_playback():
                 return
             if xbmc.getCondVisibility('Window.IsActive(fullscreenvideo)'):
                 return
@@ -600,7 +602,7 @@ def _end_watch_advance(player, observer, remaining):
     if remaining is None or remaining <= 0 or remaining > 3:
         return
     try:
-        if not player.isPlayingVideo():
+        if not player.isPlaying():
             return
     except Exception:
         return
@@ -630,7 +632,7 @@ def _watchdog_advance(player, observer, was_playing):
     if not was_playing or not observer.was_playing:
         return
     try:
-        if player.isPlayingVideo():
+        if player.isPlaying():
             return
     except Exception:
         return
@@ -845,6 +847,45 @@ def _publish_settings():
         config.log('settings snapshot failed: {}'.format(exc))
 
 
+def _reset_network_sessions():
+    """New proxy settings must reach the sessions already opened."""
+    try:
+        import netproxy
+        netproxy.reset()
+    except Exception:
+        pass
+    for module, attrs in (('player', ('_ProxyHandler',)),
+                          ('browse.meta', ('_META_SESSION',)),
+                          ('browse.charts', ('_SESSION',))):
+        try:
+            mod = __import__(module, fromlist=['*'])
+        except Exception:
+            continue
+        try:
+            if module == 'player':
+                handler = getattr(mod, '_ProxyHandler', None)
+                for name in ('_session', '_direct_session'):
+                    session = getattr(handler, name, None) if handler else None
+                    if session is not None:
+                        try:
+                            session.close()
+                        except Exception:
+                            pass
+                        setattr(handler, name, None)
+                if hasattr(mod, '_SESSION_PROXY'):
+                    mod._SESSION_PROXY[0] = None
+            else:
+                holder = getattr(mod, attrs[0], None)
+                if holder is not None and holder[0] is not None:
+                    try:
+                        holder[0].close()
+                    except Exception:
+                        pass
+                    holder[0] = None
+        except Exception:
+            pass
+
+
 def _adopt_native_order():
     try:
         import json as _js
@@ -896,6 +937,7 @@ class _LocaleMonitor(xbmc.Monitor):
         current = _locale_key()
         _publish_locale(current)
         _publish_settings()
+        _reset_network_sessions()
         try:
             ui_code = str(config.get_setting('ui_language', 'auto',
                                              _use_snapshot=False) or 'auto')
@@ -1057,6 +1099,30 @@ def _apply_shuffle_live(shuffle_on):
         config.log('live shuffle failed: {}'.format(exc))
 
 
+def _warm_charts():
+    """Fetch the charts page, then its artists and tracks in parallel."""
+    from concurrent.futures import ThreadPoolExecutor
+    from browse import yt
+    try:
+        sections = list(yt.chart_sections())[:3]
+    except Exception as exc:
+        config.log('prefetch charts sections failed: {}'.format(str(exc)[:160]),
+                   xbmc.LOGWARNING)
+        sections = []
+    playlists = [str(section.get('playlist_id') or '')
+                 for section in sections if section.get('playlist_id')][:3]
+    with ThreadPoolExecutor(max_workers=len(playlists) + 1) as pool:
+        jobs = [pool.submit(yt.chart_artists)]
+        jobs += [pool.submit(yt.chart_tracks, pid, limit=50)
+                 for pid in playlists]
+        for job in jobs:
+            try:
+                job.result()
+            except Exception as exc:
+                config.log('prefetch charts failed: {}'.format(str(exc)[:160]))
+    config.log('prefetch: TV charts warmed', always=True)
+
+
 def _prefetch_lists_bg(delay):
     """Warm the heavy listings shortly after start.
 
@@ -1070,7 +1136,7 @@ def _prefetch_lists_bg(delay):
         return
     try:
         player = xbmc.Player()
-        if player.isPlayingVideo():
+        if player.isPlaying():
             config.log('prefetch: skipped, something is playing')
             return
     except Exception:
@@ -1093,6 +1159,16 @@ def _prefetch_lists_bg(delay):
         config.log('prefetch failed: {}'.format(str(exc)[:160]))
         return
     try:
+        if xbmc.Player().isPlaying():
+            config.log('prefetch: charts skipped, something is playing')
+        elif config.menu_enabled('charts'):
+            _warm_charts()
+        else:
+            config.log('prefetch: Charts is off in Settings > Menu, skipped')
+    except Exception as exc:
+        config.log('prefetch charts failed: {}'.format(str(exc)[:160]),
+                   xbmc.LOGWARNING, always=True)
+    try:
         # The Subscriptions listing now comes from YouTube's own TV page, so
         # warm that instead of fanning out one request per subscribed channel.
         if not config.menu_enabled('feed'):
@@ -1100,7 +1176,7 @@ def _prefetch_lists_bg(delay):
                        'skipped')
             return
         from browse import tv as ytv
-        shelves, _token = ytv.subscription_page()
+        shelves = ytv.subscription_shelves()
         config.log('prefetch: TV subscriptions warmed ({} shelves)'.format(
             len(shelves)), always=True)
     except Exception as exc:
@@ -1378,7 +1454,7 @@ def run():
         pass
     try:
         from music import queue
-        if not player.isPlayingVideo():
+        if not player.isPlaying():
             queue.cancel()
     except Exception:
         pass
@@ -1434,7 +1510,7 @@ def run():
                 remaining = None
             _refill_music_queue(player)
             try:
-                observer.was_playing = bool(player.isPlayingVideo())
+                observer.was_playing = bool(player.isPlaying())
             except Exception:
                 observer.was_playing = False
             if observer.was_playing:

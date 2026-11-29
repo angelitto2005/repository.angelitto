@@ -6,11 +6,17 @@ import xbmc
 import xbmcgui
 
 import config
+import netproxy
 import router
 import store
-from browse.constants import results_per_page
+from browse.constants import image_quality, results_per_page, show_fanart
 
-THUMBNAIL_URL = 'https://i.ytimg.com/vi/{}/mqdefault.jpg'
+_THUMB_RE = re.compile(
+    r'^(https?://i\.ytimg\.com/vi(?:_webp)?/[^/]+/)([^/?]+)(\?.*)?$')
+_SQUARE_RE = re.compile(
+    r'(//yt\d\.(?:ggpht|googleusercontent)\.com/[^=]+=)s\d+(?=-|$)')
+_BANNER_RE = re.compile(
+    r'(//yt\d\.(?:ggpht|googleusercontent)\.com/[^=]+=)w\d+(?=-fcrop64=)')
 
 _BAD_RANGES = (
     (0x1F000, 0x1FAFF),
@@ -128,7 +134,7 @@ def set_context(entries):
         items.append({
             'video_id': vid,
             'title': entry.get('title') or '',
-            'image': entry.get('image') or thumbnail(vid),
+            'image': image_url(entry.get('image'), vid),
             'duration': int(entry.get('duration') or 0),
             'is_live': bool(entry.get('is_live')),
             'channel': entry.get('channel') or '',
@@ -157,8 +163,23 @@ def set_listing(mode, params=None, page=1):
     })
 
 
+def _with_image(query, entry):
+    vid = video_id(entry.get('video_id'))
+    raw = str(entry.get('image') or '')
+    if raw:
+        image = image_url(raw, vid)
+    elif vid:
+        image = image_url(
+            'https://i.ytimg.com/vi/{}/maxresdefault.jpg'.format(vid))
+    else:
+        image = ''
+    if image:
+        query['image'] = image[:500]
+    return query
+
+
 def queue_play_url(entry):
-    query = entry_params(entry)
+    query = _with_image(entry_params(entry), entry)
     query['mode'] = 'queue_play'
     return router.BASE_URL + '?' + urlencode(query)
 
@@ -168,9 +189,10 @@ def playlist_item(entry):
     vid = video_id(entry.get('video_id'))
     title = clean_title(entry.get('title')) or vid or ''
     li = xbmcgui.ListItem(label=title)
-    image = entry.get('image') or thumbnail(vid)
+    image = image_url(entry.get('image'), vid)
     if image:
-        li.setArt({'icon': image, 'thumb': image, 'fanart': image})
+        li.setArt({'icon': image, 'thumb': image,
+                   'fanart': image if show_fanart() else ''})
     info = video_info(entry)
     _set_video_info(li, title, info, entry.get('duration'))
     li.setProperty('IsPlayable', 'true')
@@ -367,7 +389,7 @@ def _queue_entry(entry):
     return {
         'video_id': vid,
         'title': entry.get('title') or '',
-        'image': entry.get('image') or thumbnail(vid),
+        'image': image_url(entry.get('image'), vid),
         'duration': int(entry.get('duration') or 0),
         'is_live': bool(entry.get('is_live')),
         'channel': entry.get('channel') or '',
@@ -680,8 +702,76 @@ def append_next_page(listing, started, per_page):
     return queue.extend_tracks([_queue_entry(entry) for entry in entries], started)
 
 
+def _video_thumb(url, quality):
+    match = _THUMB_RE.match(url)
+    if not match:
+        return url
+    head, name, query = match.groups()
+    stem = name.split('.', 1)[0]
+    if quality == 'low':
+        return url if stem == 'default' else head + 'mqdefault.jpg'
+    if stem in ('default', 'mqdefault'):
+        return head + 'hqdefault.jpg'
+    if query and stem.startswith(('hq720', 'maxres', 'oar', 'sar')):
+        return head + name
+    return url
+
+
+def _relay_art(url):
+    try:
+        return netproxy.relay_image(url)
+    except Exception:
+        return url
+
+
+def full_thumbnail(url):
+    """The video picture without the query that only shrinks it."""
+    match = _THUMB_RE.match(str(url or ''))
+    if not match:
+        return _relay_art(url)
+    head, name, query = match.groups()
+    if query and name.split('.', 1)[0].startswith(
+            ('hq720', 'maxres', 'oar', 'sar')):
+        return _relay_art(head + name)
+    return _relay_art(url)
+
+
+def player_art(url, vid=''):
+    """The big picture the player shows: full-size unless the setting is Low."""
+    url = str(url or '')
+    if not url and vid:
+        url = 'https://i.ytimg.com/vi/{}/maxresdefault.jpg'.format(vid)
+    if image_quality() == 'low':
+        return image_url(url, vid)
+    return full_thumbnail(url)
+
+
+def image_url(url, vid=''):
+    """The picture at the size the image_quality setting asks for."""
+    url = str(url or '')
+    if not url:
+        return thumbnail(vid)
+    quality = image_quality()
+    if quality == 'original':
+        return _relay_art(url)
+    size = 800 if quality == 'high' else 176
+    width = 2560 if quality == 'high' else 1280
+    if 'ggpht' in url or 'googleusercontent.com' in url:
+        url = _SQUARE_RE.sub(
+            lambda m: '{}s{}'.format(m.group(1), size), url, count=1)
+        url = _BANNER_RE.sub(
+            lambda m: '{}w{}'.format(m.group(1), width), url, count=1)
+        return _relay_art(url)
+    if 'i.ytimg.com/vi' in url:
+        return _relay_art(_video_thumb(url, quality))
+    return _relay_art(url)
+
+
 def thumbnail(vid):
-    return THUMBNAIL_URL.format(vid) if vid else ''
+    if not vid:
+        return ''
+    return _relay_art(
+        'https://i.ytimg.com/vi/{}/mqdefault.jpg'.format(vid))
 
 
 def duration_label(seconds):
@@ -719,7 +809,7 @@ def entry_params(entry):
 
 
 def play_url(entry, mode='play'):
-    query = entry_params(entry)
+    query = _with_image(entry_params(entry), entry)
     query['mode'] = mode
     return router.BASE_URL + '?' + urlencode(query)
 
@@ -803,12 +893,13 @@ def video_item(entry, mode='play', cm=None, in_watch_later=False):
     _is_blocked = _menu_is_blocked(vid)
     if _is_blocked:
         title = '{} [COLOR FFFF5555][blocked][/COLOR]'.format(title)
-    image = entry.get('image') or thumbnail(vid)
+    image = image_url(entry.get('image'), vid)
     url = play_url(entry, mode)
     li = xbmcgui.ListItem(label=title, path=url)
     if image:
         li.setArt({'icon': image, 'thumb': image, 'landscape': image,
-                   'banner': image, 'fanart': image})
+                   'banner': image,
+                   'fanart': image if show_fanart() else ''})
     info = video_info(entry)
     _set_video_info(li, title, info, entry.get('duration'))
     li.setProperty('IsPlayable', 'true')
@@ -863,6 +954,7 @@ def _set_folder_info(li, label, description=''):
 
 def folder_item(label, mode, image, params=None, description='', cm=None,
                 folder=True, folder_icon=False):
+    image = image_url(image)
     query = {'mode': mode}
     query.update(params or {})
     url = router.BASE_URL + '?' + urlencode(query)
@@ -874,7 +966,7 @@ def folder_item(label, mode, image, params=None, description='', cm=None,
         # glyph in the list and still show the first item's image in info.
         thumb = 'DefaultFolder.png'
         art_map = {'icon': 'DefaultFolder.png', 'thumb': thumb,
-                   'fanart': image or ''}
+                   'fanart': (image or '') if show_fanart() else ''}
         if image:
             art_map.update({'poster': image, 'landscape': image})
         li.setArt(art_map)

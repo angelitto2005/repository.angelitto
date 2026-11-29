@@ -24,6 +24,7 @@ TRENDING_CATEGORIES = ('music', 'gaming', 'news', 'live')
 LIVE_CATEGORIES = ('news', 'music', 'gaming', 'sports', 'podcasts')
 TRAILER_AUDIO = ('original', 'localized')
 SUBTITLE_MODES = ('off', 'original', 'preferred')
+IMAGE_QUALITIES = ('high', 'original', 'low')
 
 
 def _enum(name, values, fallback_index):
@@ -79,6 +80,14 @@ def playback_mode():
 
 def subtitles_enabled():
     return _enum('subtitles', SUBTITLE_MODES, 0)
+
+
+def image_quality():
+    return _enum('image_quality', IMAGE_QUALITIES, 0)
+
+
+def show_fanart():
+    return config.get_bool('show_fanart', True)
 
 
 def cache_duration(minutes):

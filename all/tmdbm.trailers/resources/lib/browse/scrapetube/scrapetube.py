@@ -420,6 +420,11 @@ def _get_auth_headers(session: requests.Session) -> dict:
 
 def get_session(proxies: dict = None, cookies: Union[dict, str] = None) -> requests.Session:
     session = requests.Session()
+    try:
+        import netproxy
+        netproxy.apply_session(session)
+    except Exception:
+        pass
     if proxies:
         session.proxies.update(proxies)
     for name, value in _parse_cookies(cookies).items():

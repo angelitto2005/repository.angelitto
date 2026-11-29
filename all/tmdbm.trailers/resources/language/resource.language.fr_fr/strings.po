@@ -920,3 +920,123 @@ msgstr "Interface TV"
 msgctxt "#32557"
 msgid "Start in TV interface"
 msgstr "Démarrer dans l'interface TV"
+
+msgctxt "#32558"
+msgid "[B][COLOR FF87CEEB]Clear listing cache[/COLOR][/B]"
+msgstr "[B][COLOR FF87CEEB]Vider le cache des listes[/COLOR][/B]"
+
+msgctxt "#32559"
+msgid "[B][COLOR FF87CEEB]Clear video cache[/COLOR][/B]"
+msgstr "[B][COLOR FF87CEEB]Vider le cache vidéo[/COLOR][/B]"
+
+msgctxt "#32560"
+msgid "[B][COLOR FF87CEEB]Clear metadata cache[/COLOR][/B]"
+msgstr "[B][COLOR FF87CEEB]Vider le cache des métadonnées[/COLOR][/B]"
+
+msgctxt "#32561"
+msgid "[B][COLOR FF87CEEB]Clear search history[/COLOR][/B]"
+msgstr "[B][COLOR FF87CEEB]Effacer l’historique de recherche[/COLOR][/B]"
+
+msgctxt "#32562"
+msgid "[B][COLOR FF87CEEB]Clear all caches[/COLOR][/B]"
+msgstr "[B][COLOR FF87CEEB]Vider tout le cache[/COLOR][/B]"
+
+msgctxt "#32563"
+msgid "Image quality"
+msgstr "Qualité d'image"
+
+msgctxt "#32564"
+msgid "How large the thumbnails and channel pictures are. As sent by YouTube keeps YouTube's own size; High asks for the largest picture YouTube can serve; Low uses smaller ones."
+msgstr "Taille des vignettes et des images de chaîne. Tel qu'envoyé par YouTube garde la taille de YouTube ; Élevée demande la plus grande image que YouTube peut servir ; Basse utilise des images plus petites."
+
+msgctxt "#32565"
+msgid "Low"
+msgstr "Basse"
+
+msgctxt "#32566"
+msgid "High"
+msgstr "Élevée"
+
+msgctxt "#32567"
+msgid "As sent by YouTube"
+msgstr "Tel qu'envoyé par YouTube"
+
+msgctxt "#32568"
+msgid "Audio only"
+msgstr "Audio seul"
+
+msgctxt "#32569"
+msgid "Play only the audio track, without video. Live streams keep their video."
+msgstr "Lire uniquement la piste audio, sans vidéo. Les diffusions en direct gardent leur vidéo."
+
+msgctxt "#32570"
+msgid "Show fanart"
+msgstr "Afficher le fanart"
+
+msgctxt "#32571"
+msgid "Show channel banners and video pictures as background fanart. Turn it off to keep only the thumbnails."
+msgstr "Afficher les bannières des chaînes et les images des vidéos comme fanart d'arrière-plan. Désactivez pour ne garder que les vignettes."
+
+msgctxt "#32572"
+msgid "Network"
+msgstr "Réseau"
+
+msgctxt "#32573"
+msgid "Proxy"
+msgstr "Proxy"
+
+msgctxt "#32574"
+msgid "Send the add-on's internet connections through a proxy, for example where YouTube is blocked."
+msgstr "Envoyer les connexions internet de l'extension via un proxy, par exemple là où YouTube est bloqué."
+
+msgctxt "#32575"
+msgid "None"
+msgstr "Aucun"
+
+msgctxt "#32576"
+msgid "HTTP"
+msgstr "HTTP"
+
+msgctxt "#32577"
+msgid "SOCKS5"
+msgstr "SOCKS5"
+
+msgctxt "#32578"
+msgid "Proxy server"
+msgstr "Serveur proxy"
+
+msgctxt "#32579"
+msgid "The proxy's host name or IP address. With SOCKS5, YouTube's addresses are looked up by the proxy."
+msgstr "Nom d'hôte ou adresse IP du proxy. Avec SOCKS5, les adresses YouTube sont résolues par le proxy."
+
+msgctxt "#32580"
+msgid "Proxy port"
+msgstr "Port proxy"
+
+msgctxt "#32581"
+msgid "Proxy username"
+msgstr "Nom d'utilisateur proxy"
+
+msgctxt "#32582"
+msgid "Proxy password"
+msgstr "Mot de passe proxy"
+
+msgctxt "#32583"
+msgid "Leave empty when the proxy needs no sign-in. Kodi stores these values in settings.xml."
+msgstr "Laissez vide si le proxy ne demande pas d'identification. Kodi conserve ces valeurs dans settings.xml."
+
+msgctxt "#32584"
+msgid "Send video through the proxy"
+msgstr "Envoyer la vidéo via le proxy"
+
+msgctxt "#32585"
+msgid "Video and pictures are fetched by the add-on's local relay so InputStream Adaptive uses the proxy. Turn off only if video plays without it."
+msgstr "La vidéo et les images passent par le relais local de l'extension pour qu'InputStream Adaptive utilise le proxy. Ne désactivez que si la vidéo fonctionne sans."
+
+msgctxt "#32586"
+msgid "Play directly if the proxy is blocked"
+msgstr "Lire directement si le proxy est bloqué"
+
+msgctxt "#32587"
+msgid "YouTube sometimes refuses a proxy's exit IP. When that happens, use the normal connection for that video. Turn off if all traffic must stay on the proxy."
+msgstr "YouTube refuse parfois l'IP de sortie d'un proxy. Dans ce cas, la connexion normale est utilisée pour cette vidéo. Désactivez si tout le trafic doit passer par le proxy."

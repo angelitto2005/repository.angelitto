@@ -32,6 +32,24 @@ def _context():
 
 
 _META_SESSION = [None]
+_META_PROXY = [None]
+
+
+def _session():
+    import config
+    import netproxy
+    proxy = netproxy.configured()
+    session = _META_SESSION[0]
+    if session is None or _META_PROXY[0] != proxy:
+        if session is not None:
+            try:
+                session.close()
+            except Exception:
+                pass
+        session = config.new_session()
+        _META_SESSION[0] = session
+        _META_PROXY[0] = proxy
+    return session
 
 
 def _post(endpoint, payload, timeout=20):
@@ -42,16 +60,13 @@ def _post(endpoint, payload, timeout=20):
                 for _ in range(16))}
     body.update(payload)
     try:
-        if _META_SESSION[0] is None:
-            _META_SESSION[0] = config.new_session()
-        response = _META_SESSION[0].post(
+        response = _session().post(
             _ENDPOINT.format(endpoint),
             data=json.dumps(body), headers=_HEADERS, timeout=timeout)
     except Exception:
-        import requests
-        response = requests.post(_ENDPOINT.format(endpoint),
-                                 data=json.dumps(body), headers=_HEADERS,
-                                 timeout=timeout)
+        response = config.new_session().post(
+            _ENDPOINT.format(endpoint),
+            data=json.dumps(body), headers=_HEADERS, timeout=timeout)
     return response.json()
 
 

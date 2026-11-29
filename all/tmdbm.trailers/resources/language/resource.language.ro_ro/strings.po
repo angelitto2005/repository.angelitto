@@ -920,3 +920,123 @@ msgstr "Interfata TV"
 msgctxt "#32557"
 msgid "Start in TV interface"
 msgstr "Porneste in interfata TV"
+
+msgctxt "#32558"
+msgid "[B][COLOR FF87CEEB]Clear listing cache[/COLOR][/B]"
+msgstr "[B][COLOR FF87CEEB]Goleste cache-ul listelor[/COLOR][/B]"
+
+msgctxt "#32559"
+msgid "[B][COLOR FF87CEEB]Clear video cache[/COLOR][/B]"
+msgstr "[B][COLOR FF87CEEB]Goleste cache-ul video[/COLOR][/B]"
+
+msgctxt "#32560"
+msgid "[B][COLOR FF87CEEB]Clear metadata cache[/COLOR][/B]"
+msgstr "[B][COLOR FF87CEEB]Goleste cache-ul de metadate[/COLOR][/B]"
+
+msgctxt "#32561"
+msgid "[B][COLOR FF87CEEB]Clear search history[/COLOR][/B]"
+msgstr "[B][COLOR FF87CEEB]Goleste istoricul cautarilor[/COLOR][/B]"
+
+msgctxt "#32562"
+msgid "[B][COLOR FF87CEEB]Clear all caches[/COLOR][/B]"
+msgstr "[B][COLOR FF87CEEB]Goleste tot cache-ul[/COLOR][/B]"
+
+msgctxt "#32563"
+msgid "Image quality"
+msgstr "Calitate imagini"
+
+msgctxt "#32564"
+msgid "How large the thumbnails and channel pictures are. As sent by YouTube keeps YouTube's own size; High asks for the largest picture YouTube can serve; Low uses smaller ones."
+msgstr "Cat de mari sunt miniaturile si pozele canalelor. Cum trimite YouTube pastreaza dimensiunea data de YouTube; Inalta cere cea mai mare imagine pe care o poate servi YouTube; Redusa foloseste imagini mai mici."
+
+msgctxt "#32565"
+msgid "Low"
+msgstr "Redusa"
+
+msgctxt "#32566"
+msgid "High"
+msgstr "Inalta"
+
+msgctxt "#32567"
+msgid "As sent by YouTube"
+msgstr "Cum trimite YouTube"
+
+msgctxt "#32568"
+msgid "Audio only"
+msgstr "Doar audio"
+
+msgctxt "#32569"
+msgid "Play only the audio track, without video. Live streams keep their video."
+msgstr "Reda doar pista audio, fara video. Transmisiunile live raman cu video."
+
+msgctxt "#32570"
+msgid "Show fanart"
+msgstr "Arata fanart"
+
+msgctxt "#32571"
+msgid "Show channel banners and video pictures as background fanart. Turn it off to keep only the thumbnails."
+msgstr "Arata bannerele canalelor si pozele videoclipurilor ca fundal fanart. Dezactiveaza pentru a pastra doar miniaturile."
+
+msgctxt "#32572"
+msgid "Network"
+msgstr "Retea"
+
+msgctxt "#32573"
+msgid "Proxy"
+msgstr "Proxy"
+
+msgctxt "#32574"
+msgid "Send the add-on's internet connections through a proxy, for example where YouTube is blocked."
+msgstr "Trimite conexiunile la internet ale add-on-ului printr-un proxy, de exemplu acolo unde YouTube este blocat."
+
+msgctxt "#32575"
+msgid "None"
+msgstr "Niciunul"
+
+msgctxt "#32576"
+msgid "HTTP"
+msgstr "HTTP"
+
+msgctxt "#32577"
+msgid "SOCKS5"
+msgstr "SOCKS5"
+
+msgctxt "#32578"
+msgid "Proxy server"
+msgstr "Server proxy"
+
+msgctxt "#32579"
+msgid "The proxy's host name or IP address. With SOCKS5, YouTube's addresses are looked up by the proxy."
+msgstr "Numele sau adresa IP a proxy-ului. La SOCKS5, adresele YouTube sunt rezolvate de proxy."
+
+msgctxt "#32580"
+msgid "Proxy port"
+msgstr "Port proxy"
+
+msgctxt "#32581"
+msgid "Proxy username"
+msgstr "Utilizator proxy"
+
+msgctxt "#32582"
+msgid "Proxy password"
+msgstr "Parola proxy"
+
+msgctxt "#32583"
+msgid "Leave empty when the proxy needs no sign-in. Kodi stores these values in settings.xml."
+msgstr "Lasa gol daca proxy-ul nu cere autentificare. Kodi pastreaza aceste valori in settings.xml."
+
+msgctxt "#32584"
+msgid "Send video through the proxy"
+msgstr "Trimite video prin proxy"
+
+msgctxt "#32585"
+msgid "Video and pictures are fetched by the add-on's local relay so InputStream Adaptive uses the proxy. Turn off only if video plays without it."
+msgstr "Videoclipurile si pozele sunt aduse de relay-ul local al add-on-ului, ca InputStream Adaptive sa foloseasca proxy-ul. Dezactiveaza doar daca video merge si fara el."
+
+msgctxt "#32586"
+msgid "Play directly if the proxy is blocked"
+msgstr "Reda direct daca proxy-ul este blocat"
+
+msgctxt "#32587"
+msgid "YouTube sometimes refuses a proxy's exit IP. When that happens, use the normal connection for that video. Turn off if all traffic must stay on the proxy."
+msgstr "YouTube refuza uneori IP-ul de iesire al proxy-ului. Cind se intimpla, foloseste conexiunea normala pentru acel video. Dezactiveaza daca tot traficul trebuie sa ramina prin proxy."

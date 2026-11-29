@@ -5,6 +5,8 @@ for rows, and only the window turns the rows into ListItems.
 """
 import random
 import re
+import threading
+import time
 
 import config
 import lists
@@ -17,6 +19,7 @@ from browse import yt
 from .tiles import icon
 
 GRID_COLUMNS = 4
+_RANDOM_MUSIC_FLOOR = 60
 MORE_TITLES = frozenset((
     'mai multe', 'more', 'show more', 'see more', 'vezi mai multe',
     'arată mai multe', 'arata mai multe'))
@@ -169,7 +172,7 @@ def _library_shelf_kind(title):
 
 def _topic_items(browse_id, limit=40):
     entries = []
-    for shelf in ytv.shelves('topic', browse_id):
+    for shelf in ytv.first_shelves('topic', browse_id):
         entries.extend(shelf.get('items') or [])
         if len(entries) >= limit:
             break
@@ -229,8 +232,8 @@ def _video(entry):
     return {
         'kind': 'video',
         'title': title,
-        'thumb': entry.get('image') or lists.thumbnail(video_id),
-        'fanart': entry.get('image') or lists.thumbnail(video_id),
+        'thumb': lists.image_url(entry.get('image'), video_id),
+        'fanart': lists.image_url(entry.get('image'), video_id),
         'meta': _meta(entry, 'video'),
         'plot': _plot(entry, 'video'),
         'duration': _duration(entry.get('duration')),
@@ -273,8 +276,8 @@ def _playlist(entry):
     return {
         'kind': 'playlist',
         'title': title,
-        'thumb': entry.get('image') or '',
-        'fanart': entry.get('image') or '',
+        'thumb': lists.image_url(entry.get('image')),
+        'fanart': lists.image_url(entry.get('image')),
         'meta': _meta(entry, 'playlist'),
         'plot': _playlist_plot(entry),
         'target': {'type': 'playlist', 'playlist_id': playlist_id},
@@ -292,8 +295,8 @@ def _channel(entry):
     return {
         'kind': 'channel',
         'title': title,
-        'thumb': entry.get('image') or '',
-        'fanart': entry.get('image') or '',
+        'thumb': lists.image_url(entry.get('image')),
+        'fanart': lists.image_url(entry.get('image')),
         'meta': _meta(entry, 'channel'),
         'plot': _plot(entry, 'channel'),
         'avatar': True,
@@ -310,8 +313,8 @@ def _browse(entry):
     return {
         'kind': 'browse',
         'title': title,
-        'thumb': entry.get('image') or '',
-        'fanart': entry.get('image') or '',
+        'thumb': lists.image_url(entry.get('image')),
+        'fanart': lists.image_url(entry.get('image')),
         'meta': _meta(entry, 'browse'),
         'plot': _plot(entry, 'browse'),
         'avatar': browse_id.startswith('UC'),
@@ -368,7 +371,7 @@ def refresh_item(item):
         return item
     item['title'] = lists.clean_title(payload.get('title') or '') or \
         payload['video_id']
-    item['thumb'] = payload.get('image') or lists.thumbnail(payload['video_id'])
+    item['thumb'] = lists.image_url(payload.get('image'), payload['video_id'])
     item['fanart'] = item['thumb']
     item['meta'] = _meta(payload, 'video')
     item['plot'] = _plot(payload, 'video')
@@ -431,13 +434,74 @@ class ShelfScreen(Screen):
         super().__init__(title)
         self.source = source
         self.browse_id = browse_id
+        self._lock = threading.Condition()
+        self._gen = 0
+        self._token = ''
+        self._auth = True
+        self._resolved = ''
+        self._seen = set()
+        self._untitled = 0
+        self._done = threading.Event()
+        self._done.set()
+        self._worker_gen = None
 
     def open(self):
-        self.rows = []
-        shelves = ytv.shelves(self.source, self.browse_id)
+        self._gen += 1
+        gen = self._gen
+        shelves, token, auth, resolved = ytv.first_shelves_page(
+            self.source, self.browse_id)
+        with self._lock:
+            if gen != self._gen:
+                return self
+            self.rows = []
+            self.message = ''
+            self._seen = set()
+            self._untitled = 0
+            self._token = token
+            self._auth = auth
+            self._resolved = resolved
+            if token:
+                self._done.clear()
+            else:
+                self._done.set()
+            self._append_shelves(shelves)
+            if not self.rows:
+                self._token = ''
+                self._done.set()
+                flat = ytv.topic_entries(self.browse_id)
+                items = [adapt(entry) for entry in flat]
+                items = [item for item in items
+                         if item and not item.get('payload', {}).get('is_paid')]
+                self.rows = grid_rows(self.title, items)
+            if not self.rows:
+                needs_account = (self.source in ('subscriptions', 'library')
+                                 or self.browse_id in (
+                                     'FEhistory', 'FEmy_youtube',
+                                     'FEplaylist_aggregation'))
+                if needs_account and not _connected():
+                    self.message = (config.T(32177) or
+                                    'No YouTube account connected')
+                else:
+                    self.message = config.T(32545) or 'No videos found'
+            self._lock.notify_all()
+        return self
+
+    def _append_shelves(self, shelves):
         for shelf in shelves:
             if self.source == 'library' and shelf.get('untitled'):
                 continue
+            if shelf.get('untitled'):
+                self._untitled += 1
+                title = config.T(32549) or 'Featured'
+                if self._untitled > 1:
+                    title = '{} {}'.format(title, self._untitled)
+            else:
+                title = str(shelf.get('title') or '')
+                key = title.casefold()
+                if key and key in self._seen:
+                    continue
+                if key:
+                    self._seen.add(key)
             items = []
             seen = set()
             for entry in shelf.get('items') or []:
@@ -451,27 +515,48 @@ class ShelfScreen(Screen):
                 items.append(item)
             if not items:
                 continue
-            title = lists.clean_title(shelf.get('title') or '') or \
-                (config.T(32549) or 'Featured')
+            title = lists.clean_title(title) or (config.T(32549) or 'Featured')
             self.rows.append(Row(
                 title, items, token=shelf.get('continuation') or '',
                 source=self.source, browse_id=self.browse_id,
                 avatars=all(_is_channel(item) for item in items)))
-        if not self.rows:
-            flat = ytv.topic_entries(self.browse_id)
-            items = [adapt(entry) for entry in flat]
-            items = [item for item in items if item and not item.get('payload', {}).get('is_paid')]
-            self.rows = grid_rows(self.title, items)
-        if not self.rows:
-            needs_account = (self.source in ('subscriptions', 'library')
-                             or self.browse_id in (
-                                 'FEhistory', 'FEmy_youtube',
-                                 'FEplaylist_aggregation'))
-            if needs_account and not _connected():
-                self.message = config.T(32177) or 'No YouTube account connected'
-            else:
-                self.message = config.T(32545) or 'No videos found'
-        return self
+
+    def load_rest(self):
+        gen = self._gen
+        with self._lock:
+            if self._worker_gen == gen:
+                return
+            self._worker_gen = gen
+        try:
+            for shelves in ytv.shelf_continuation_pages(
+                    self.source, self._resolved, self._auth, self._token):
+                with self._lock:
+                    if gen != self._gen:
+                        return
+                    self._append_shelves(shelves)
+                    self._lock.notify_all()
+        except Exception as exc:
+            config.log('TV UI shelves rest failed: {}'.format(exc))
+        finally:
+            with self._lock:
+                if self._worker_gen == gen:
+                    self._worker_gen = None
+                if gen == self._gen:
+                    self._token = ''
+                    self._done.set()
+                    self._lock.notify_all()
+
+    def can_grow(self):
+        return not self._done.is_set()
+
+    def ensure(self, index):
+        deadline = time.time() + 3.0
+        with self._lock:
+            while len(self.rows) <= index and not self._done.is_set():
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    break
+                self._lock.wait(remaining)
 
     def more_items(self, row):
         if not row.token:
@@ -503,7 +588,7 @@ class SubscriptionsScreen(Screen):
         channel_keys = set()
         video_keys = set()
         try:
-            shelves = ytv.shelves('subscriptions')
+            shelves = ytv.subscription_shelves()
         except Exception as exc:
             config.log('TV UI subscriptions failed: {}'.format(exc))
             shelves = []
@@ -693,6 +778,32 @@ class AccountScreen(Screen):
         return self
 
 
+class BlockedArtistsScreen(Screen):
+    def __init__(self):
+        super().__init__(config.T(32513) or 'Blocked artists')
+
+    def open(self):
+        items = []
+        for entry in store.get_blocked_names().values():
+            label = entry.get('label') or ''
+            kind = entry.get('kind') or store.KIND_CHANNEL
+            marker = config.T(32518 if kind == store.KIND_ARTIST else 32519)
+            items.append({
+                'kind': 'action',
+                'title': label,
+                'icon': 'settings',
+                'plot': marker or '',
+                'action': 'unblock_artist',
+                'payload': {'name': label, 'label': label, 'kind': kind},
+            })
+        if items:
+            self.rows = [Row(self.title, items)]
+        else:
+            self.rows = []
+            self.message = config.T(32506) or 'Nothing blocked yet'
+        return self
+
+
 class VideoListScreen(Screen):
     def fetch(self):
         return []
@@ -716,7 +827,9 @@ class TrendingScreen(VideoListScreen):
 
     def fetch(self):
         query = localization.trending_query(constants.trending_category())
-        return yt.trending_videos(query, limit=40)
+        # Same amount as the prefetch, so the warmed cache key is reused.
+        return yt.trending_videos(
+            query, limit=lists.rows_to_fetch(constants.results_per_page()))
 
 
 class RandomMusicScreen(VideoListScreen):
@@ -725,7 +838,9 @@ class RandomMusicScreen(VideoListScreen):
 
     def fetch(self):
         entries = list(yt.trending_videos(
-            localization.category_query('music'), limit=60))
+            localization.category_query('music'),
+            limit=max(lists.rows_to_fetch(constants.results_per_page()),
+                      _RANDOM_MUSIC_FLOOR)))
         random.SystemRandom().shuffle(entries)
         return entries[:40]
 
@@ -735,7 +850,9 @@ class TrailersScreen(VideoListScreen):
         super().__init__(config.T(32104) or 'Trailers')
 
     def fetch(self):
-        return yt.trailer_videos(localization.trailer_query(), limit=40)
+        return yt.trailer_videos(
+            localization.trailer_query(),
+            limit=lists.rows_to_fetch(constants.results_per_page()))
 
 
 class ChartsScreen(Screen):
@@ -743,38 +860,53 @@ class ChartsScreen(Screen):
         super().__init__(config.T(32105) or 'Charts')
 
     def open(self):
+        from concurrent.futures import ThreadPoolExecutor
         rows = []
-        try:
-            artists = _adapt_items([
-                dict(entry, kind='channel', count=entry.get('subs') or '',
-                     channel_id=_channel_id(entry.get('url')))
-                for entry in yt.chart_artists()])
-        except Exception as exc:
-            config.log('TV UI chart artists failed: {}'.format(exc))
-            artists = []
+        # Sections, artists and each chart are independent requests.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            artist_job = pool.submit(yt.chart_artists)
+            section_job = pool.submit(yt.chart_sections)
+            try:
+                artists = _adapt_items([
+                    dict(entry, kind='channel',
+                         count=entry.get('subs') or '',
+                         channel_id=_channel_id(entry.get('url')))
+                    for entry in artist_job.result()])
+            except Exception as exc:
+                config.log('TV UI chart artists failed: {}'.format(exc))
+                artists = []
+            try:
+                sections = list(section_job.result())[:3]
+            except Exception as exc:
+                config.log('TV UI chart sections failed: {}'.format(exc))
+                sections = []
         if artists:
             rows.append(Row(config.T(32120) or 'Top Artists', artists,
                             avatars=True))
 
-        try:
-            sections = yt.chart_sections()[:3]
-        except Exception as exc:
-            config.log('TV UI chart sections failed: {}'.format(exc))
-            sections = []
+        jobs = []
         for section in sections:
             playlist_id = str(section.get('playlist_id') or '')
             if not playlist_id:
                 continue
             title = (lists.clean_title(section.get('title') or '')
                      or section.get('title') or config.T(32105) or 'Charts')
-            try:
-                entries = yt.chart_tracks(playlist_id, limit=50)
-            except Exception as exc:
-                config.log('TV UI chart {} failed: {}'.format(title, exc))
-                continue
-            items = _adapt_items(entries)
-            if items:
-                rows.append(Row(title, items))
+            jobs.append((title, playlist_id))
+        if jobs:
+            with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+                pending = [(title, pool.submit(yt.chart_tracks, playlist_id,
+                                               limit=50))
+                           for title, playlist_id in jobs]
+                for title, job in pending:
+                    try:
+                        entries = job.result()
+                    except Exception as exc:
+                        config.log('TV UI chart {} failed: {}'.format(title,
+                                                                      exc))
+                        continue
+                    items = _adapt_items(entries)
+                    if items:
+                        rows.append(Row(title, items))
         self.rows = rows
         if not rows:
             self.message = config.T(32545) or 'No videos found'
@@ -787,12 +919,9 @@ class LocalPlaylistsScreen(Screen):
 
     def open(self):
         self.rows = []
-        for entry in store.get_local_playlists():
+        for entry, tracks in store.get_local_playlists_with_tracks():
             pid = str(entry.get('id') or '')
-            if not pid:
-                continue
             title = entry.get('name') or config.T(32194) or 'Playlist'
-            tracks = store.get_local_playlist_tracks(pid)
             items = _adapt_items([dict(track, kind='video')
                                   for track in tracks])
             if not items:
@@ -849,7 +978,7 @@ class LibraryScreen(Screen):
         shelves = []
         if connected:
             try:
-                shelves = ytv.shelves('library')
+                shelves = ytv.first_shelves('library')
             except Exception as exc:
                 config.log('TV UI library shelves failed: {}'.format(exc))
 
@@ -861,9 +990,7 @@ class LibraryScreen(Screen):
         extra = (yours_entries + list(store.get_history() or []) +
                  list(store.get_watch_later() or []))
         playlists = _enrich_playlists(playlists, shelves, extra)
-        items = _adapt_items(playlists)
-        if items:
-            rows.append(Row(config.T(32554) or 'Playlists', items))
+        playlist_items = _adapt_items(playlists)
 
         liked = watch = history = None
         for shelf in shelves:
@@ -891,6 +1018,9 @@ class LibraryScreen(Screen):
             title = (lists.clean_title((watch or {}).get('title') or '')
                      or config.T(32108) or 'Watch Later')
             rows.append(Row(title, items))
+
+        if playlist_items:
+            rows.append(Row(config.T(32554) or 'Playlists', playlist_items))
 
         if connected:
             yours = _adapt_items(yours_entries)
@@ -986,13 +1116,13 @@ def rail_entries():
     add('local_playlists', config.T(32110) or 'Local Playlists',
         'playlists', {'type': 'local_playlists'})
     if _enabled('trending'):
-        add('trending', config.T(32101) or 'Trending', 'trending',
+        add('trending', config.T(32101) or 'Trending', 'topic',
             {'type': 'trending'})
     if _enabled('random_music'):
-        add('random_music', config.T(32102) or 'Random music', 'music',
+        add('random_music', config.T(32102) or 'Random music', 'random',
             {'type': 'random_music'})
     if _enabled('trailers'):
-        add('trailers', config.T(32104) or 'Trailers', 'movies',
+        add('trailers', config.T(32104) or 'Trailers', 'tv',
             {'type': 'trailers'})
     if _enabled('explore'):
         add('music', config.T(32540) or 'Music', 'music',

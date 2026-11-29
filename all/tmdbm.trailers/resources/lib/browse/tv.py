@@ -1429,6 +1429,90 @@ def subscription_page(token=''):
         return [], ''
 
 
+def _shelf_tries(source, connected):
+    if source == 'topic' and connected:
+        return [True, False]
+    return [source != 'topic']
+
+
+def first_shelves_page(source, browse_id=''):
+    """First shelf page rows plus the auth and token that continue it."""
+    if source not in ('home', 'subscriptions', 'library', 'topic'):
+        return [], '', True, ''
+    connected = _connected()
+    if source in ('home', 'subscriptions', 'library') and not connected:
+        return [], '', True, ''
+    resolved = _source_browse_id(source, browse_id)
+    if not resolved:
+        return [], '', True, ''
+    include_channels = source in ('subscriptions', 'library')
+    tries = _shelf_tries(source, connected)
+    for auth in tries:
+        try:
+            rows, token = _shelf_page(
+                source, resolved, _account_key(), localization.cache_key(),
+                include_channels, auth, '', _SHELF_PAGE_VERSION)
+        except Exception as exc:
+            config.log('tv first shelves {0} auth={1} failed: {2}'.format(
+                source, auth, str(exc)[:140]))
+            continue
+        if rows:
+            return rows, token, auth, resolved
+    return [], '', tries[-1], resolved
+
+
+def first_shelves(source, browse_id=''):
+    return first_shelves_page(source, browse_id)[0]
+
+
+def shelf_continuation_pages(source, resolved, auth, token):
+    """Yield each page after the first, so rows can be added as they arrive."""
+    pages = 1
+    while token and pages < _SHELF_PAGES:
+        try:
+            rows, next_token = _shelf_page(
+                source, resolved, _account_key(), localization.cache_key(),
+                False, auth, token, _SHELF_PAGE_VERSION)
+        except Exception as exc:
+            config.log('tv shelves continuation failed: {}'.format(
+                str(exc)[:140]))
+            return
+        if not rows and not next_token:
+            return
+        yield rows
+        if not next_token or next_token == token:
+            return
+        token = next_token
+        pages += 1
+
+
+@cache_function(cache_duration(30), stale=True)
+def _cached_subscription_shelves(account_key, locale, version):
+    payload = _fetch_page('subscriptions', 'FEsubscriptions', auth=True)
+    rows = _parse_shelves(payload, include_channels=True)
+    if not rows:
+        raise ys.AccountError('YouTube TV returned no subscriptions')
+    return rows
+
+
+def subscription_shelves():
+    """Channels plus the first page of videos, for the TV Subscriptions page.
+
+    The generic shelves() walks up to ten continuation pages, which makes
+    opening Subscriptions feel stalled. The TV layout only shows the channels
+    row and one videos row, and both are on the first page.
+    """
+    if not _connected():
+        return []
+    try:
+        return _cached_subscription_shelves(
+            _account_key(), localization.cache_key(), _SHELF_PAGE_VERSION)
+    except Exception as exc:
+        config.log('tv subscription shelves failed: {}'.format(
+            str(exc)[:140]))
+        return []
+
+
 @cache_function(cache_duration(30), stale=True)
 def _cached_shelves(source, resolved, auth, account_key, locale, version):
     rows = _all_shelves(source, resolved, auth)

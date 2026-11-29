@@ -5,6 +5,7 @@ import xbmcgui
 
 import config
 import lists
+from browse.constants import show_fanart
 
 ICONS = os.path.join(config.ADDON_PATH, 'resources', 'tv', 'media')
 LIVE_COLOR = 'FFD6304A'
@@ -17,7 +18,7 @@ def icon(name):
 
 def _art(li, thumb='', fanart=''):
     thumb = thumb or ''
-    fanart = fanart or thumb
+    fanart = (fanart or thumb) if show_fanart() else ''
     li.setArt({'icon': thumb, 'thumb': thumb, 'poster': thumb,
                'landscape': thumb, 'fanart': fanart})
 

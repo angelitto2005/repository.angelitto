@@ -139,6 +139,11 @@ def new_session(profile=0):
         session.mount('https://', _ChromeTLSAdapter())
     except Exception:
         pass
+    try:
+        import netproxy
+        netproxy.apply_session(session)
+    except Exception:
+        pass
     return session
 
 
@@ -415,7 +420,9 @@ SNAPSHOT_KEYS = ('ip_family', 'content_country', 'content_language',
                  'results_per_page', 'feed_per_channel', 'autoplay_next',
                  'shuffle_play', 'playback_mode', 'debug', 'extract_cache_ttl',
                   'trending_query_custom', 'hide_shorts', 'ui_language',
-                 'prefetch_lists', 'start_in_tv')
+                 'prefetch_lists', 'start_in_tv', 'image_quality',
+                 'audio_only', 'show_fanart', 'proxy_type', 'proxy_host',
+                 'proxy_port', 'proxy_video', 'proxy_fallback')
 _SNAP_RAW = ['']
 _SNAP_DATA = [None]
 _RPC_WORKS = [None]

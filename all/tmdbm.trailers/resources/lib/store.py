@@ -410,6 +410,19 @@ def get_local_playlists():
             if isinstance(item, dict) and item.get('id')]
 
 
+def get_local_playlists_with_tracks():
+    """Playlists and tracks from a single read of the local file."""
+    _migrate_local_playlists()
+    data = _read_obj(_LOCAL_FILE)
+    bundle = []
+    for item in data.get(_LOCAL_PLAYLISTS) or []:
+        if not isinstance(item, dict) or not item.get('id'):
+            continue
+        tracks = data.get(_LOCAL_PREFIX + str(item['id']))
+        bundle.append((item, tracks if isinstance(tracks, list) else []))
+    return bundle
+
+
 def create_local_playlist(name):
     pid = uuid.uuid4().hex[:12]
     items = get_local_playlists()

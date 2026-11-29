@@ -920,3 +920,123 @@ msgstr "TV-felület"
 msgctxt "#32557"
 msgid "Start in TV interface"
 msgstr "Indítás TV-felületen"
+
+msgctxt "#32558"
+msgid "[B][COLOR FF87CEEB]Clear listing cache[/COLOR][/B]"
+msgstr "[B][COLOR FF87CEEB]Listagyorsítótár törlése[/COLOR][/B]"
+
+msgctxt "#32559"
+msgid "[B][COLOR FF87CEEB]Clear video cache[/COLOR][/B]"
+msgstr "[B][COLOR FF87CEEB]Videogyorsítótár törlése[/COLOR][/B]"
+
+msgctxt "#32560"
+msgid "[B][COLOR FF87CEEB]Clear metadata cache[/COLOR][/B]"
+msgstr "[B][COLOR FF87CEEB]Metaadat-gyorsítótár törlése[/COLOR][/B]"
+
+msgctxt "#32561"
+msgid "[B][COLOR FF87CEEB]Clear search history[/COLOR][/B]"
+msgstr "[B][COLOR FF87CEEB]Keresési előzmények törlése[/COLOR][/B]"
+
+msgctxt "#32562"
+msgid "[B][COLOR FF87CEEB]Clear all caches[/COLOR][/B]"
+msgstr "[B][COLOR FF87CEEB]Minden gyorsítótár törlése[/COLOR][/B]"
+
+msgctxt "#32563"
+msgid "Image quality"
+msgstr "Képminőség"
+
+msgctxt "#32564"
+msgid "How large the thumbnails and channel pictures are. As sent by YouTube keeps YouTube's own size; High asks for the largest picture YouTube can serve; Low uses smaller ones."
+msgstr "A bélyegképek és csatornaképek mérete. Ahogy a YouTube küldi megtartja a YouTube méretét; Magas a legnagyobb képet kéri, amit a YouTube adhat; Alacsony kisebb képeket használ."
+
+msgctxt "#32565"
+msgid "Low"
+msgstr "Alacsony"
+
+msgctxt "#32566"
+msgid "High"
+msgstr "Magas"
+
+msgctxt "#32567"
+msgid "As sent by YouTube"
+msgstr "Ahogy a YouTube küldi"
+
+msgctxt "#32568"
+msgid "Audio only"
+msgstr "Csak hang"
+
+msgctxt "#32569"
+msgid "Play only the audio track, without video. Live streams keep their video."
+msgstr "Csak a hangsáv lejátszása, videó nélkül. Az élő adások megtartják a videót."
+
+msgctxt "#32570"
+msgid "Show fanart"
+msgstr "Fanart megjelenítése"
+
+msgctxt "#32571"
+msgid "Show channel banners and video pictures as background fanart. Turn it off to keep only the thumbnails."
+msgstr "Csatornabannerek és videóképek megjelenítése háttér-fanartként. Kapcsold ki, hogy csak a bélyegképek maradjanak."
+
+msgctxt "#32572"
+msgid "Network"
+msgstr "Hálózat"
+
+msgctxt "#32573"
+msgid "Proxy"
+msgstr "Proxy"
+
+msgctxt "#32574"
+msgid "Send the add-on's internet connections through a proxy, for example where YouTube is blocked."
+msgstr "Az add-on internetkapcsolatainak küldése proxyn keresztül, például ahol a YouTube blokkolt."
+
+msgctxt "#32575"
+msgid "None"
+msgstr "Nincs"
+
+msgctxt "#32576"
+msgid "HTTP"
+msgstr "HTTP"
+
+msgctxt "#32577"
+msgid "SOCKS5"
+msgstr "SOCKS5"
+
+msgctxt "#32578"
+msgid "Proxy server"
+msgstr "Proxy szerver"
+
+msgctxt "#32579"
+msgid "The proxy's host name or IP address. With SOCKS5, YouTube's addresses are looked up by the proxy."
+msgstr "A proxy hosztneve vagy IP-címe. SOCKS5 esetén a YouTube címeket a proxy oldja fel."
+
+msgctxt "#32580"
+msgid "Proxy port"
+msgstr "Proxy port"
+
+msgctxt "#32581"
+msgid "Proxy username"
+msgstr "Proxy felhasználónév"
+
+msgctxt "#32582"
+msgid "Proxy password"
+msgstr "Proxy jelszó"
+
+msgctxt "#32583"
+msgid "Leave empty when the proxy needs no sign-in. Kodi stores these values in settings.xml."
+msgstr "Hagyd üresen, ha a proxy nem kér bejelentkezést. A Kodi ezeket az értékeket a settings.xml-ben tárolja."
+
+msgctxt "#32584"
+msgid "Send video through the proxy"
+msgstr "Videó küldése proxyn keresztül"
+
+msgctxt "#32585"
+msgid "Video and pictures are fetched by the add-on's local relay so InputStream Adaptive uses the proxy. Turn off only if video plays without it."
+msgstr "A videót és a képeket az add-on helyi relay-e tölti le, hogy az InputStream Adaptive a proxyt használja. Csak akkor kapcsold ki, ha a videó proxy nélkül is megy."
+
+msgctxt "#32586"
+msgid "Play directly if the proxy is blocked"
+msgstr "Közvetlen lejátszás, ha a proxy blokkolt"
+
+msgctxt "#32587"
+msgid "YouTube sometimes refuses a proxy's exit IP. When that happens, use the normal connection for that video. Turn off if all traffic must stay on the proxy."
+msgstr "A YouTube néha elutasítja a proxy kimeneti IP-címét. Ilyenkor az adott videóhoz a normál kapcsolatot használja. Kapcsold ki, ha minden forgalomnak a proxyn kell mennie."

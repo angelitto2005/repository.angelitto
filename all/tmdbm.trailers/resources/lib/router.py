@@ -2001,8 +2001,8 @@ def local_playlists(handle, params):
     import lists
     import store
     items = []
-    for entry in store.get_local_playlists():
-        count = len(store.get_local_playlist_tracks(entry.get('id')))
+    for entry, tracks in store.get_local_playlists_with_tracks():
+        count = len(tracks)
         items.append(lists.folder_item(
             '{} [B][COLOR FFFFA500]({})[/COLOR][/B]'.format(
                 entry.get('name') or config.T(32194), count),
@@ -2091,12 +2091,12 @@ def local_playlist_add(handle, params):
         cancel(handle)
         return
     video_id = track.get('video_id')
-    all_playlists = store.get_local_playlists()
+    bundle = store.get_local_playlists_with_tracks()
+    all_playlists = [entry for entry, _tracks in bundle]
     options = []
     member_of = []
-    for entry in all_playlists:
+    for entry, tracks in bundle:
         name = entry.get('name') or config.T(32194)
-        tracks = store.get_local_playlist_tracks(entry.get('id'))
         member = any(track.get('video_id') == video_id for track in tracks)
         member_of.append(member)
         count = '[B][COLOR FFFFA500]({})[/COLOR][/B]'.format(len(tracks))
@@ -3155,24 +3155,41 @@ def upload_log(handle, params):
 
 @route('clear_cache')
 def clear_cache(handle, params):
+    import store
     from browse import constants
     from music import queue
-    try:
-        ok = bool(constants.reset_cache())
-    except Exception as exc:
-        config.log('cache reset failed: {}'.format(exc))
-        ok = False
-    try:
-        from player import _clear_extract_cache
-        if not _clear_extract_cache():
+    what = str(params.get('what') or 'all').strip().lower()
+    ok = True
+    if what in ('all', 'lists'):
+        try:
+            ok = bool(constants.reset_cache()) and ok
+        except Exception as exc:
+            config.log('cache reset failed: {}'.format(exc))
             ok = False
-    except Exception as exc:
-        config.log('extract cache reset failed: {}'.format(exc))
-        ok = False
-    try:
-        store_clear_queue(queue)
-    except Exception as exc:
-        config.log('queue reset failed: {}'.format(exc))
+    if what in ('all', 'video'):
+        try:
+            from player import _clear_extract_cache
+            ok = bool(_clear_extract_cache()) and ok
+        except Exception as exc:
+            config.log('extract cache reset failed: {}'.format(exc))
+            ok = False
+    if what in ('all', 'meta'):
+        try:
+            store.clear_yt_meta_cache()
+        except Exception as exc:
+            config.log('meta cache reset failed: {}'.format(exc))
+            ok = False
+    if what == 'search':
+        try:
+            store.clear_searches()
+        except Exception as exc:
+            config.log('search history reset failed: {}'.format(exc))
+            ok = False
+    if what == 'all':
+        try:
+            store_clear_queue(queue)
+        except Exception as exc:
+            config.log('queue reset failed: {}'.format(exc))
     xbmcgui.Dialog().ok(
         '[B][COLOR FF00CED1]TMDbM [COLOR FFF70D1A]Trailers[/COLOR][/B]',
         config.T(32192) if ok else config.T(32193))
@@ -3184,12 +3201,10 @@ def store_clear_queue(queue):
     store.set_library('music_pool', [])
     store.set_library('subscription_feed', [])
     store.set_library('subscribed_channels', [])
-    store.set_library('saved_playlists', [])
-    store.set_library('remote_history', [])
-    store.set_library('watch_later_remote', [])
     store.clear_feed_cache()
     store.clear_yt_meta_cache()
     queue.clear()
+    return True
 
 
 @route('logout')

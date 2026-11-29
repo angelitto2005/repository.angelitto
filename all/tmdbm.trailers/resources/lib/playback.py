@@ -33,6 +33,7 @@ def play_kwargs(params):
         'vdate': params.get('vdate'),
         'dur': _int_or_none(params.get('dur')),
         'snippet': params.get('snippet'),
+        'image': params.get('image'),
     }
 
 

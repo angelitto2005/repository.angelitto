@@ -920,3 +920,123 @@ msgstr "Interfaz de TV"
 msgctxt "#32557"
 msgid "Start in TV interface"
 msgstr "Iniciar en la interfaz de TV"
+
+msgctxt "#32558"
+msgid "[B][COLOR FF87CEEB]Clear listing cache[/COLOR][/B]"
+msgstr "[B][COLOR FF87CEEB]Borrar cache de listas[/COLOR][/B]"
+
+msgctxt "#32559"
+msgid "[B][COLOR FF87CEEB]Clear video cache[/COLOR][/B]"
+msgstr "[B][COLOR FF87CEEB]Borrar cache de video[/COLOR][/B]"
+
+msgctxt "#32560"
+msgid "[B][COLOR FF87CEEB]Clear metadata cache[/COLOR][/B]"
+msgstr "[B][COLOR FF87CEEB]Borrar cache de metadatos[/COLOR][/B]"
+
+msgctxt "#32561"
+msgid "[B][COLOR FF87CEEB]Clear search history[/COLOR][/B]"
+msgstr "[B][COLOR FF87CEEB]Borrar historial de búsqueda[/COLOR][/B]"
+
+msgctxt "#32562"
+msgid "[B][COLOR FF87CEEB]Clear all caches[/COLOR][/B]"
+msgstr "[B][COLOR FF87CEEB]Borrar todo el cache[/COLOR][/B]"
+
+msgctxt "#32563"
+msgid "Image quality"
+msgstr "Calidad de imagen"
+
+msgctxt "#32564"
+msgid "How large the thumbnails and channel pictures are. As sent by YouTube keeps YouTube's own size; High asks for the largest picture YouTube can serve; Low uses smaller ones."
+msgstr "Tamaño de las miniaturas y las imágenes de canal. Tal como lo envía YouTube conserva el tamaño de YouTube; Alta pide la imagen más grande que YouTube pueda servir; Baja usa imágenes más pequeñas."
+
+msgctxt "#32565"
+msgid "Low"
+msgstr "Baja"
+
+msgctxt "#32566"
+msgid "High"
+msgstr "Alta"
+
+msgctxt "#32567"
+msgid "As sent by YouTube"
+msgstr "Tal como lo envía YouTube"
+
+msgctxt "#32568"
+msgid "Audio only"
+msgstr "Solo audio"
+
+msgctxt "#32569"
+msgid "Play only the audio track, without video. Live streams keep their video."
+msgstr "Reproduce solo la pista de audio, sin vídeo. Las transmisiones en directo mantienen el vídeo."
+
+msgctxt "#32570"
+msgid "Show fanart"
+msgstr "Mostrar fanart"
+
+msgctxt "#32571"
+msgid "Show channel banners and video pictures as background fanart. Turn it off to keep only the thumbnails."
+msgstr "Muestra los banners de canales y las imágenes de vídeo como fanart de fondo. Desactívalo para conservar solo las miniaturas."
+
+msgctxt "#32572"
+msgid "Network"
+msgstr "Red"
+
+msgctxt "#32573"
+msgid "Proxy"
+msgstr "Proxy"
+
+msgctxt "#32574"
+msgid "Send the add-on's internet connections through a proxy, for example where YouTube is blocked."
+msgstr "Enviar las conexiones a internet del complemento a través de un proxy, por ejemplo donde YouTube está bloqueado."
+
+msgctxt "#32575"
+msgid "None"
+msgstr "Ninguno"
+
+msgctxt "#32576"
+msgid "HTTP"
+msgstr "HTTP"
+
+msgctxt "#32577"
+msgid "SOCKS5"
+msgstr "SOCKS5"
+
+msgctxt "#32578"
+msgid "Proxy server"
+msgstr "Servidor proxy"
+
+msgctxt "#32579"
+msgid "The proxy's host name or IP address. With SOCKS5, YouTube's addresses are looked up by the proxy."
+msgstr "Nombre de host o dirección IP del proxy. Con SOCKS5, el proxy resuelve las direcciones de YouTube."
+
+msgctxt "#32580"
+msgid "Proxy port"
+msgstr "Puerto proxy"
+
+msgctxt "#32581"
+msgid "Proxy username"
+msgstr "Usuario proxy"
+
+msgctxt "#32582"
+msgid "Proxy password"
+msgstr "Contraseña proxy"
+
+msgctxt "#32583"
+msgid "Leave empty when the proxy needs no sign-in. Kodi stores these values in settings.xml."
+msgstr "Déjalo vacío si el proxy no necesita inicio de sesión. Kodi guarda estos valores en settings.xml."
+
+msgctxt "#32584"
+msgid "Send video through the proxy"
+msgstr "Enviar vídeo a través del proxy"
+
+msgctxt "#32585"
+msgid "Video and pictures are fetched by the add-on's local relay so InputStream Adaptive uses the proxy. Turn off only if video plays without it."
+msgstr "El vídeo y las imágenes se obtienen mediante el relay local del complemento para que InputStream Adaptive use el proxy. Desactívalo solo si el vídeo funciona sin él."
+
+msgctxt "#32586"
+msgid "Play directly if the proxy is blocked"
+msgstr "Reproducir directamente si el proxy está bloqueado"
+
+msgctxt "#32587"
+msgid "YouTube sometimes refuses a proxy's exit IP. When that happens, use the normal connection for that video. Turn off if all traffic must stay on the proxy."
+msgstr "YouTube a veces rechaza la IP de salida de un proxy. En ese caso, usa la conexión normal para ese vídeo. Desactívalo si todo el tráfico debe pasar por el proxy."

@@ -920,3 +920,123 @@ msgstr "Interface de TV"
 msgctxt "#32557"
 msgid "Start in TV interface"
 msgstr "Iniciar na interface de TV"
+
+msgctxt "#32558"
+msgid "[B][COLOR FF87CEEB]Clear listing cache[/COLOR][/B]"
+msgstr "[B][COLOR FF87CEEB]Limpar cache de listas[/COLOR][/B]"
+
+msgctxt "#32559"
+msgid "[B][COLOR FF87CEEB]Clear video cache[/COLOR][/B]"
+msgstr "[B][COLOR FF87CEEB]Limpar cache de vídeo[/COLOR][/B]"
+
+msgctxt "#32560"
+msgid "[B][COLOR FF87CEEB]Clear metadata cache[/COLOR][/B]"
+msgstr "[B][COLOR FF87CEEB]Limpar cache de metadados[/COLOR][/B]"
+
+msgctxt "#32561"
+msgid "[B][COLOR FF87CEEB]Clear search history[/COLOR][/B]"
+msgstr "[B][COLOR FF87CEEB]Limpar histórico de pesquisa[/COLOR][/B]"
+
+msgctxt "#32562"
+msgid "[B][COLOR FF87CEEB]Clear all caches[/COLOR][/B]"
+msgstr "[B][COLOR FF87CEEB]Limpar todo o cache[/COLOR][/B]"
+
+msgctxt "#32563"
+msgid "Image quality"
+msgstr "Qualidade da imagem"
+
+msgctxt "#32564"
+msgid "How large the thumbnails and channel pictures are. As sent by YouTube keeps YouTube's own size; High asks for the largest picture YouTube can serve; Low uses smaller ones."
+msgstr "Tamanho das miniaturas e das imagens dos canais. Como o YouTube envia mantém o tamanho do YouTube; Alta pede a maior imagem que o YouTube pode servir; Baixa usa imagens menores."
+
+msgctxt "#32565"
+msgid "Low"
+msgstr "Baixa"
+
+msgctxt "#32566"
+msgid "High"
+msgstr "Alta"
+
+msgctxt "#32567"
+msgid "As sent by YouTube"
+msgstr "Como o YouTube envia"
+
+msgctxt "#32568"
+msgid "Audio only"
+msgstr "Apenas áudio"
+
+msgctxt "#32569"
+msgid "Play only the audio track, without video. Live streams keep their video."
+msgstr "Reproduzir apenas a faixa de áudio, sem vídeo. As transmissões em direto mantêm o vídeo."
+
+msgctxt "#32570"
+msgid "Show fanart"
+msgstr "Mostrar fanart"
+
+msgctxt "#32571"
+msgid "Show channel banners and video pictures as background fanart. Turn it off to keep only the thumbnails."
+msgstr "Mostrar os banners dos canais e as imagens dos vídeos como fanart de fundo. Desative para manter apenas as miniaturas."
+
+msgctxt "#32572"
+msgid "Network"
+msgstr "Rede"
+
+msgctxt "#32573"
+msgid "Proxy"
+msgstr "Proxy"
+
+msgctxt "#32574"
+msgid "Send the add-on's internet connections through a proxy, for example where YouTube is blocked."
+msgstr "Enviar as conexões de internet do add-on por um proxy, por exemplo onde o YouTube está bloqueado."
+
+msgctxt "#32575"
+msgid "None"
+msgstr "Nenhum"
+
+msgctxt "#32576"
+msgid "HTTP"
+msgstr "HTTP"
+
+msgctxt "#32577"
+msgid "SOCKS5"
+msgstr "SOCKS5"
+
+msgctxt "#32578"
+msgid "Proxy server"
+msgstr "Servidor proxy"
+
+msgctxt "#32579"
+msgid "The proxy's host name or IP address. With SOCKS5, YouTube's addresses are looked up by the proxy."
+msgstr "Nome do host ou endereço IP do proxy. Com SOCKS5, os endereços do YouTube são resolvidos pelo proxy."
+
+msgctxt "#32580"
+msgid "Proxy port"
+msgstr "Porta proxy"
+
+msgctxt "#32581"
+msgid "Proxy username"
+msgstr "Usuário proxy"
+
+msgctxt "#32582"
+msgid "Proxy password"
+msgstr "Senha proxy"
+
+msgctxt "#32583"
+msgid "Leave empty when the proxy needs no sign-in. Kodi stores these values in settings.xml."
+msgstr "Deixe vazio quando o proxy não exigir login. O Kodi guarda estes valores em settings.xml."
+
+msgctxt "#32584"
+msgid "Send video through the proxy"
+msgstr "Enviar vídeo pelo proxy"
+
+msgctxt "#32585"
+msgid "Video and pictures are fetched by the add-on's local relay so InputStream Adaptive uses the proxy. Turn off only if video plays without it."
+msgstr "O vídeo e as imagens são buscados pelo relay local do add-on para que o InputStream Adaptive use o proxy. Desative apenas se o vídeo funcionar sem ele."
+
+msgctxt "#32586"
+msgid "Play directly if the proxy is blocked"
+msgstr "Reproduzir diretamente se o proxy estiver bloqueado"
+
+msgctxt "#32587"
+msgid "YouTube sometimes refuses a proxy's exit IP. When that happens, use the normal connection for that video. Turn off if all traffic must stay on the proxy."
+msgstr "O YouTube às vezes recusa o IP de saída de um proxy. Nesse caso, usa a conexão normal para esse vídeo. Desative se todo o tráfego precisar passar pelo proxy."

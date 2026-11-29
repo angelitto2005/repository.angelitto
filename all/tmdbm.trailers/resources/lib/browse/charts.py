@@ -15,6 +15,27 @@ _YTM_HEADERS = {
 }
 
 _visitor = {'value': '', 'ts': 0.0}
+_SESSION = [None, None]
+
+
+def _session():
+    proxy = None
+    try:
+        import netproxy
+        proxy = netproxy.configured()
+    except Exception:
+        pass
+    session = _SESSION[0]
+    if session is None or _SESSION[1] != proxy:
+        if session is not None:
+            try:
+                session.close()
+            except Exception:
+                pass
+        session = config.new_session()
+        _SESSION[0] = session
+        _SESSION[1] = proxy
+    return session
 
 
 def _client_version():
@@ -26,9 +47,9 @@ def _visitor_id():
         return _visitor['value']
     try:
         import re
-        import requests
-        response = requests.get('https://music.youtube.com/',
-                                headers={'User-Agent': _YTM_UA}, timeout=15)
+        response = _session().get('https://music.youtube.com/',
+                                  headers={'User-Agent': _YTM_UA},
+                                  timeout=15)
         found = re.findall(r'ytcfg\.set\s*\(\s*({.+?})\s*\)\s*;',
                            response.text)
         import json
@@ -42,7 +63,6 @@ def _visitor_id():
 
 def _post(endpoint, payload, timeout=20):
     import json
-    import requests
     body = {'context': {'client': {
         'clientName': 'WEB_REMIX',
         'clientVersion': _client_version(),
@@ -52,9 +72,9 @@ def _post(endpoint, payload, timeout=20):
     visitor = _visitor_id()
     if visitor:
         headers['X-Goog-Visitor-Id'] = visitor
-    response = requests.post(_YTM_API.format(endpoint),
-                             data=json.dumps(body), headers=headers,
-                             timeout=timeout)
+    response = _session().post(_YTM_API.format(endpoint),
+                               data=json.dumps(body), headers=headers,
+                               timeout=timeout)
     return response.json()
 
 
@@ -143,7 +163,7 @@ def chart_sections(country):
     return _chart_sections(country or '')
 
 
-@cache_function(cache_duration(120))
+@cache_function(cache_duration(120), stale=True)
 def _chart_sections(country):
     body = {'browseId': 'FEmusic_charts'}
     if country:
@@ -174,7 +194,7 @@ def chart_artists(country):
 _ARTIST_CACHE_VERSION = 2
 
 
-@cache_function(cache_duration(120))
+@cache_function(cache_duration(120), stale=True)
 def _chart_artists(country, version):
     body = {'browseId': 'FEmusic_charts'}
     if country:
@@ -209,7 +229,7 @@ def chart_tracks(playlist_id, limit=100):
     return _chart_tracks(str(playlist_id or ''), int(limit or 0))
 
 
-@cache_function(cache_duration(60))
+@cache_function(cache_duration(60), stale=True)
 def _chart_tracks(playlist_id, limit):
     browse_id = playlist_id if playlist_id.startswith('VL') else 'VL' + playlist_id
     entries = []

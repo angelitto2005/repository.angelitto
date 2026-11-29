@@ -33,6 +33,7 @@ class TVWindow(xbmcgui.WindowXML):
         self.stack = []
         self.top = 0
         self.current_entry = None
+        self.playing_id = ''
         self.watched = {}
         self._described = set()
 
@@ -189,7 +190,15 @@ class TVWindow(xbmcgui.WindowXML):
         self.stack.append(screen)
         self.top = 0
         self._show_rows()
+        self._start_loading(screen)
         self.setFocusId(ROWS[0] if screen.rows else RAIL)
+
+    def _start_loading(self, screen):
+        load = getattr(screen, 'load_rest', None)
+        if not load or not screen.can_grow():
+            return
+        threading.Thread(target=load, name='tmdbm-tv-shelves',
+                         daemon=True).start()
 
     def _reload_current(self):
         self._load_rail()
@@ -202,6 +211,7 @@ class TVWindow(xbmcgui.WindowXML):
             config.log('TV UI refresh failed: {}'.format(exc), xbmc.LOGERROR)
         self.top = min(self.top, max(len(screen.rows) - 1, 0))
         self._show_rows()
+        self._start_loading(screen)
 
     def _back(self, focus):
         if focus == RAIL or not self.entries:
@@ -209,7 +219,9 @@ class TVWindow(xbmcgui.WindowXML):
         elif len(self.stack) > 1:
             self.stack.pop()
             screen = self.stack[-1]
-            if hasattr(screen, 'refresh'):
+            # Keep the rows a shelf page already loaded behind it.
+            if hasattr(screen, 'refresh') and not isinstance(
+                    screen, model.ShelfScreen):
                 try:
                     screen.refresh()
                 except Exception:
@@ -217,6 +229,7 @@ class TVWindow(xbmcgui.WindowXML):
             self.top = min(getattr(screen, 'top', 0),
                            max(len(screen.rows) - 1, 0))
             self._show_rows()
+            self._start_loading(screen)
             self.setFocusId(ROWS[0] if screen.rows else RAIL)
         else:
             self.setFocusId(RAIL)
@@ -338,6 +351,17 @@ class TVWindow(xbmcgui.WindowXML):
                 'RunPlugin({}?mode=sync_now)'.format(router.BASE_URL))
         elif action == 'account_page':
             self._push(model.AccountScreen())
+        elif action == 'blocked':
+            self._push(model.BlockedArtistsScreen())
+        elif action == 'unblock_artist':
+            payload = item.get('payload') or {}
+            label = payload.get('label') or item.get('title') or ''
+            if xbmcgui.Dialog().yesno(
+                    label, config.T(32515) or 'Unblock this artist or channel'):
+                store.remove_blocked_name(payload.get('name') or label,
+                                          payload.get('kind'))
+                lists.clear_menu_memo()
+                self._reload_current()
         elif action == 'new_local_playlist':
             name = xbmcgui.Dialog().input(
                 config.T(32135) or 'Playlist name')
@@ -345,9 +369,8 @@ class TVWindow(xbmcgui.WindowXML):
             if name:
                 store.create_local_playlist(name)
                 self._reload_current()
-        elif action in ('connect', 'disconnect', 'blocked'):
-            mode = {'connect': 'login', 'disconnect': 'logout',
-                    'blocked': 'blocked_artists'}[action]
+        elif action in ('connect', 'disconnect'):
+            mode = {'connect': 'login', 'disconnect': 'logout'}[action]
             self.close()
             xbmc.executebuiltin(
                 'RunPlugin({}?mode={})'.format(router.BASE_URL, mode))
@@ -363,8 +386,16 @@ class TVWindow(xbmcgui.WindowXML):
         self._push(model.SearchResultsScreen(query))
 
     def _playing(self):
+        # isPlaying, not isPlayingVideo: an audio-only stream is still the
+        # player the viewer expects Back to bring back in front.
         try:
-            return bool(xbmc.Player().isPlayingVideo())
+            player = xbmc.Player()
+            if not player.isPlaying():
+                return False
+            path = player.getPlayingFile()
+            return ('special://temp/yt_' in path or
+                    'plugin://tmdbm.trailers' in path or
+                    (self.playing_id and self.playing_id in path))
         except RuntimeError:
             return False
 
@@ -378,6 +409,7 @@ class TVWindow(xbmcgui.WindowXML):
         if not video_id:
             return
         payload['video_id'] = video_id
+        self.playing_id = video_id
         videos = self._screen_videos()
         if videos:
             lists.set_context(videos)
@@ -415,7 +447,7 @@ class TVWindow(xbmcgui.WindowXML):
             if monitor.waitForAbort(0.5):
                 return
             try:
-                if not player.isPlayingVideo():
+                if not player.isPlaying():
                     continue
                 path = xbmc.getInfoLabel('Player.FilenameAndPath')
                 if video_id in path or '/mpd/' not in path:
@@ -429,7 +461,7 @@ class TVWindow(xbmcgui.WindowXML):
             if monitor.waitForAbort(2):
                 return
             try:
-                if not player.isPlayingVideo():
+                if not player.isPlaying():
                     break
                 position = player.getTime()
                 total = player.getTotalTime()

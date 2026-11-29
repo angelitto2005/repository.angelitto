@@ -9,7 +9,7 @@ import struct
 import threading
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
-from urllib.parse import unquote, quote
+from urllib.parse import unquote, quote, urljoin
 
 import xbmc
 import xbmcgui
@@ -62,11 +62,14 @@ if _lib_path not in sys.path:
 if not os.path.exists(ADDON_PROFILE):
     os.makedirs(ADDON_PROFILE)
 
+import netproxy
+
 KODI_VERSION = int(xbmc.getInfoLabel('System.BuildVersion').split('.')[0])
 IA_PROP = 'inputstream' if KODI_VERSION >= 20 else 'inputstreamaddon'
 
 _proxy_server = None
 _proxy_port = None
+_DIRECT_PLAYBACK = [False]  # this video bypasses the proxy (YouTube blocked it)
 
 
 def _log(msg, level=xbmc.LOGINFO, always=False):
@@ -152,11 +155,55 @@ def _new_session(profile=0):
     return config.new_session(profile)
 
 
+def _is_video_url(url):
+    try:
+        host = url.split('://', 1)[1].split('/', 1)[0].split('@')[-1]
+        host = host.split(':', 1)[0].lower()
+    except Exception:
+        return False
+    return host.endswith('googlevideo.com')
+
+
+def _relay_video(url, port):
+    if _DIRECT_PLAYBACK[0] or not port or not netproxy.video_enabled():
+        return url
+    return netproxy.relay_url(url, port)
+
+
+def _relay_hls_uri(uri, base, port):
+    uri = str(uri or '').strip()
+    if not uri or uri.startswith(('data:', 'skd:', 'http://127.0.0.1:')):
+        return uri
+    absolute = urljoin(base, uri)
+    if not absolute.startswith(('http://', 'https://')):
+        return uri
+    return netproxy.relay_url(absolute, port)
+
+
+def _rewrite_hls(text, base, port):
+    """Point a manifest's variants, keys and segments back at the relay."""
+    import re as _re
+    uri_attr = _re.compile(r'(URI=")([^"]+)(")')
+    out = []
+    for line in (text or '').splitlines():
+        tag = line.strip()
+        if tag.startswith('#'):
+            out.append(uri_attr.sub(
+                lambda m: m.group(1) + _relay_hls_uri(m.group(2), base, port) +
+                m.group(3), line))
+        elif tag:
+            out.append(_relay_hls_uri(tag, base, port))
+        else:
+            out.append(line)
+    return '\n'.join(out) + '\n'
+
+
 class _ProxyHandler(BaseHTTPRequestHandler):
     _mpd_content = None
     _mpd_headers = None
     _segment_headers = None
     _session = None
+    _direct_session = None
     _subs_cache_dir = None
     _SUBS_CACHE_TTL = 30 * 86400
     _SUBS_CACHE_CAP = 200
@@ -312,8 +359,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             max_attempts = 1
         for attempt in range(max_attempts):
             try:
-                if not _ProxyHandler._session:
-                    _ProxyHandler._session = _api_session()
+                session = _upstream_session(url)
 
                 headers = dict(_YT_HEADERS)
                 if self._segment_headers:
@@ -325,7 +371,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                     headers['Range'] = range_header
                 headers['Accept-Encoding'] = 'identity'
 
-                resp = _ProxyHandler._session.get(
+                resp = session.get(
                     url, headers=headers,
                     timeout=10 if is_timedtext else 120, stream=True)
                 do_retry = attempt < max_attempts - 1 and (
@@ -341,6 +387,32 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 if resp.status_code >= 400:
                     _log('Proxy segment HTTP {} (Range: {}) for {}'.format(
                         resp.status_code, range_header or '-', url[:140]), xbmc.LOGWARNING)
+                playlist = (url.split('?', 1)[0].lower().endswith('.m3u8') or
+                            'mpegurl' in (resp.headers.get(
+                                'Content-Type') or '').lower())
+                if (playlist and resp.status_code == 200 and _proxy_port
+                        and netproxy.configured()):
+                    try:
+                        text = resp.content.decode('utf-8', 'replace')
+                        content_type = (resp.headers.get('Content-Type')
+                                        or 'application/vnd.apple.mpegurl')
+                        final_url = resp.url or url
+                    except Exception:
+                        text = ''
+                        content_type = 'application/vnd.apple.mpegurl'
+                        final_url = url
+                    resp.close()
+                    body = (_rewrite_hls(text, final_url, _proxy_port)
+                            if text else '').encode('utf-8')
+                    try:
+                        self.send_response(200 if text else 502)
+                        self.send_header('Content-Type', content_type)
+                        self.send_header('Content-Length', str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                    except ConnectionError:
+                        pass
+                    return
                 if subs_path and resp.status_code == 200 and not range_header:
                     try:
                         payload = resp.content
@@ -588,9 +660,7 @@ def _true_fps(url, declared=None, headers=None, timeout=15):
     """
     import math as _math
     try:
-        session = _ProxyHandler._session
-        if session is None:
-            session = _new_session()
+        session = _upstream_session(url)
         h = dict(_YT_HEADERS)
         for k, v in (headers or {}).items():
             if k.lower() not in ('user-agent', 'accept'):
@@ -718,9 +788,7 @@ def _discover_dash_ranges(url, headers=None, timeout=15):
     Returns ((init_start, init_end), (idx_start, idx_end)) or (None, None).
     """
     try:
-        session = _ProxyHandler._session
-        if session is None:
-            session = _new_session()
+        session = _upstream_session(url)
         h = dict(_YT_HEADERS)
         for k, v in (headers or {}).items():
             if k.lower() not in ('user-agent', 'accept'):
@@ -781,12 +849,47 @@ _IOS_TS_UA = ('com.google.ios.youtube/20.20.7'
               ' (iPhone16,2; U; CPU iOS 18_5_0 like Mac OS X)')
 
 
+_SESSION_PROXY = [None]
+
+
 def _api_session():
+    if _DIRECT_PLAYBACK[0]:
+        return _direct_session()
+    proxy = netproxy.configured()
     session = _ProxyHandler._session
-    if session is None:
+    if session is None or _SESSION_PROXY[0] != proxy:
+        if session is not None:
+            try:
+                session.close()
+            except Exception:
+                pass
         session = _new_session(0)
         _ProxyHandler._session = session
+        _SESSION_PROXY[0] = proxy
     return session
+
+
+def _direct_session():
+    session = _ProxyHandler._direct_session
+    if session is None:
+        import requests
+        session = requests.Session()
+        try:
+            session.trust_env = False
+        except Exception:
+            pass
+        _ProxyHandler._direct_session = session
+    return session
+
+
+def _upstream_session(url):
+    """Proxied for images and subtitles; video only when that switch is on."""
+    if _DIRECT_PLAYBACK[0]:
+        return _direct_session()
+    if (netproxy.configured() and not netproxy.video_enabled()
+            and _is_video_url(url)):
+        return _direct_session()
+    return _api_session()
 
 
 def _flip_ip_family_on_gate():
@@ -837,6 +940,22 @@ def _norm_fps(value):
         return int(value)
     except (TypeError, ValueError):
         return value
+
+
+def _best_thumbnail(vd):
+    thumbs = (((vd or {}).get('thumbnail') or {}).get('thumbnails') or [])
+    best, area = '', -1
+    for thumb in thumbs:
+        if not isinstance(thumb, dict):
+            continue
+        url = str(thumb.get('url') or '')
+        if not url:
+            continue
+        size = int(thumb.get('width') or 0) * int(thumb.get('height') or 0)
+        if size >= area:
+            area = size
+            best = url
+    return best
 
 
 def _extract_innertube_ios(video_id):
@@ -967,6 +1086,7 @@ def _extract_innertube_ios(video_id):
         'manifest_url': sd.get('hlsManifestUrl'),
         'is_live': bool(vd.get('isLive') or
                         (vd.get('isLiveContent') and not vd.get('isPostLiveDvr'))),
+        'thumbnail': _best_thumbnail(vd),
         'captions': _collect_captions(body),
         'caption_tracks': _raw_caption_tracks(body),
     }
@@ -1132,6 +1252,7 @@ def _extract_innertube_tv_auth(video_id):
         'manifest_url': sd.get('hlsManifestUrl'),
         'is_live': bool(vd.get('isLive') or
                         (vd.get('isLiveContent') and not vd.get('isPostLiveDvr'))),
+        'thumbnail': _best_thumbnail(vd),
         'captions': _collect_captions(body),
         'caption_tracks': _raw_caption_tracks(body),
         'authenticated': True,
@@ -1824,6 +1945,14 @@ _RES_HEIGHTS = {'720p': 720, '1080p': 1080, '2160p': 2160,
                  '2160p (4k)': 2160}
 
 
+def _audio_only():
+    try:
+        raw = str(_get_setting('audio_only', '') or '').strip().lower()
+        return raw in ('true', '1', 'on', 'yes')
+    except Exception:
+        return False
+
+
 def _max_res_height():
     """User-selected maximum trailer resolution.
 
@@ -1937,6 +2066,8 @@ def _maybe_fetch_hires(video_id, data, fresh=True):
     answer was already asked for.
     """
     if not data or not fresh:
+        return data
+    if _audio_only():
         return data
     if _max_res_height() < 2160:
         return data
@@ -2052,6 +2183,7 @@ def _build_mpd(data, proxy_base='', video_id=''):
                 duration = int(fmt['duration'])
                 break
     groups = defaultdict(list)
+    audio_only = _audio_only()
     # YouTube has NO h264 above 1080p - 1440p/2160p exist only as VP9 (webm)
     # or AV1. VP9 groups are included ONLY when the user explicitly selects
     # the 4K cap (opt-in; older/weaker devices should stay on 720/1080).
@@ -2080,31 +2212,29 @@ def _build_mpd(data, proxy_base='', video_id=''):
             return False
         return True
 
-    heights = {fmt.get('height', 0) for fmt in data.get('formats', [])
-               if fmt.get('container') in ('mp4_dash', 'webm_dash')
-               and _is_video_codec(fmt)
-               and fmt.get('height', 0) > 0}
+    heights = set() if audio_only else {
+        fmt.get('height', 0) for fmt in data.get('formats', [])
+        if fmt.get('container') in ('mp4_dash', 'webm_dash')
+        and _is_video_codec(fmt)
+        and fmt.get('height', 0) > 0}
     if heights:
         candidates = [h for h in heights if h <= cap_height]
         target_height = max(candidates) if candidates else min(heights)
 
     probe = None
-    for fmt in data.get('formats', []):
-        if (fmt.get('container') == 'mp4_dash'
-                and _is_video_codec(fmt)
-                and fmt.get('height') == target_height
-                and fmt.get('fps') in (24, 30, 60)
-                and fmt.get('url')):
-            probe = fmt
-            break
-    if probe is None:
-        for fmt in data.get('formats', []):
-            if (fmt.get('container') == 'mp4_dash'
-                    and _is_video_codec(fmt)
-                    and fmt.get('fps') in (24, 30, 60)
-                    and fmt.get('url')):
-                probe = fmt
-                break
+    if not audio_only:
+        probe = next((fmt for fmt in data.get('formats', [])
+                      if (fmt.get('container') == 'mp4_dash'
+                          and _is_video_codec(fmt)
+                          and fmt.get('height') == target_height
+                          and fmt.get('fps') in (24, 30, 60)
+                          and fmt.get('url'))), None)
+        if probe is None:
+            probe = next((fmt for fmt in data.get('formats', [])
+                          if (fmt.get('container') == 'mp4_dash'
+                              and _is_video_codec(fmt)
+                              and fmt.get('fps') in (24, 30, 60)
+                              and fmt.get('url'))), None)
     if probe is not None:
         exact = None
         if video_id:
@@ -2132,24 +2262,25 @@ def _build_mpd(data, proxy_base='', video_id=''):
     except Exception:
         fixed_mode = False
 
-    for fmt in data.get('formats', []):
-        if 'container' not in fmt:
-            continue
-        container = fmt['container']
-        if container == 'mp4_dash' and _is_video_codec(fmt):
-            # Full ladder below the cap so ISA can adapt to network speed
-            if fixed_mode:
-                if fmt.get('height', 0) == target_height:
+    if not audio_only:
+        for fmt in data.get('formats', []):
+            if 'container' not in fmt:
+                continue
+            container = fmt['container']
+            if container == 'mp4_dash' and _is_video_codec(fmt):
+                # Full ladder below the cap so ISA can adapt to network speed
+                if fixed_mode:
+                    if fmt.get('height', 0) == target_height:
+                        groups['video/mp4'].append(fmt)
+                elif 0 < fmt.get('height', 0) <= target_height:
                     groups['video/mp4'].append(fmt)
-            elif 0 < fmt.get('height', 0) <= target_height:
-                groups['video/mp4'].append(fmt)
-        elif (allow_vp9 and container == 'webm_dash'
-              and _is_video_codec(fmt)):
-            if fixed_mode:
-                if fmt.get('height', 0) == target_height:
+            elif (allow_vp9 and container == 'webm_dash'
+                  and _is_video_codec(fmt)):
+                if fixed_mode:
+                    if fmt.get('height', 0) == target_height:
+                        groups['video/webm'].append(fmt)
+                elif 0 < fmt.get('height', 0) <= target_height:
                     groups['video/webm'].append(fmt)
-            elif 0 < fmt.get('height', 0) <= target_height:
-                groups['video/webm'].append(fmt)
 
     if not groups:
         return None, {}
@@ -2312,15 +2443,13 @@ def _check_urls_servable(data):
     """
     import re as _re
     try:
-        session = _ProxyHandler._session
-        if session is None:
-            session = _new_session()
         h = dict(_YT_HEADERS)
         formats = data.get('formats', []) or []
-        videos = [fmt for fmt in formats
-                  if fmt.get('container') in ('mp4_dash', 'webm_dash')
-                  and fmt.get('vcodec', 'none') != 'none'
-                  and not fmt.get('vcodec', '').startswith('av01')]
+        videos = [] if _audio_only() else [
+            fmt for fmt in formats
+            if fmt.get('container') in ('mp4_dash', 'webm_dash')
+            and fmt.get('vcodec', 'none') != 'none'
+            and not fmt.get('vcodec', '').startswith('av01')]
         audios = [fmt for fmt in formats
                   if fmt.get('container') == 'm4a_dash']
         picks = []
@@ -2342,6 +2471,7 @@ def _check_urls_servable(data):
             pos = int(size * 0.8)
             h['Range'] = 'bytes={}-{}'.format(pos, pos)
             status = 0
+            session = _upstream_session(url)
             for _ in range(2):
                 resp = session.get(url, headers=h, timeout=10)
                 status = resp.status_code
@@ -2365,9 +2495,6 @@ def _find_clean_progressive(data):
     """
     import re as _re
     try:
-        session = _ProxyHandler._session
-        if session is None:
-            session = _new_session()
         h = dict(_YT_HEADERS)
         for fmt in data.get('formats', []):
             if fmt.get('container', '') != 'mp4':
@@ -2375,6 +2502,7 @@ def _find_clean_progressive(data):
             if fmt.get('vcodec', 'none') == 'none' or fmt.get('acodec', 'none') == 'none':
                 continue
             url = fmt.get('url', '')
+            session = _upstream_session(url)
             size = fmt.get('filesize') or fmt.get('filesize_approx')
             if not size:
                 m = _re.search(r'[?&]clen=(\d+)', url)
@@ -2406,9 +2534,20 @@ _gate_until = {}
 def _gate_key():
     try:
         import config as _config
-        return _config.current_ip_family()
+        family = _config.current_ip_family()
     except Exception:
-        return 'auto'
+        family = 'auto'
+    if not _DIRECT_PLAYBACK[0]:
+        try:
+            proxy = netproxy.configured()
+            if proxy is not None:
+                # A rotating proxy's next exit may be clean; never let a gate
+                # learned on one exit block the whole IP family for 15 min.
+                return 'proxy:{}:{}:{}:{}'.format(
+                    proxy.kind, proxy.host, proxy.port, family)
+        except Exception:
+            pass
+    return family
 
 
 def _gate_read_file():
@@ -2548,6 +2687,14 @@ def _other_family_clean(key):
 
 
 def _set_gate(family=None):
+    if family is None and not _DIRECT_PLAYBACK[0]:
+        try:
+            if netproxy.configured() is not None:
+                # Do not cache a proxy gate: its exit IP can rotate, and the
+                # next attempt may be clean. The next play tries again.
+                return
+        except Exception:
+            pass
     key = family or _gate_key()
     _gate_until[key] = time.time() + _GATE_MINUTES * 60
     _gate_write_file()
@@ -2714,26 +2861,39 @@ def _filter_live_playlist(text):
 def play_youtube(video_id, title=None, genre=None, year=None,
                  tmdb_id=None, dbtype=None, season=None, episode_num=None,
                  plot=None, studio=None, tagline=None, lang=None,
-                 channel=None, views=None, vdate=None, dur=None, snippet=None):
+                 channel=None, views=None, vdate=None, dur=None, snippet=None,
+                 image=None):
     _t_start = time.time()
     _cleanup_old_mpd()
+    _DIRECT_PLAYBACK[0] = False
+    _proxy_fallback = False
+    try:
+        _proxy_fallback = bool(netproxy.configured()
+                               and netproxy.fallback_enabled())
+    except Exception:
+        pass
 
     _gate_family = _gate_key()
     _remaining = _gate_remaining(_gate_family)
     if _remaining > 0:
         _mins = int(_remaining // 60) + 1
-        _alt = _other_family_clean(_gate_family)
-        if _alt:
-            raise Exception('YouTube is rate-limiting {} right now (anti-bot). '
-                            'Switch IP family to {} and retry at once, or leave '
-                            'it alone for about {} min.'.format(
-                                _gate_family.upper(), _alt, _mins))
-        raise Exception('YouTube is rate-limiting this IP right now (anti-bot). '
-                        'Leave it alone for about {} min, then retry.'.format(_mins))
+        if _proxy_fallback and _gate_family.startswith('proxy:'):
+            _log('Proxy gate cached; using the direct connection for this video',
+                 xbmc.LOGWARNING, always=True)
+            _DIRECT_PLAYBACK[0] = True
+        else:
+            _alt = _other_family_clean(_gate_family)
+            if _alt:
+                raise Exception('YouTube is rate-limiting {} right now (anti-bot). '
+                                'Switch IP family to {} and retry at once, or leave '
+                                'it alone for about {} min.'.format(
+                                    _gate_family.upper(), _alt, _mins))
+            raise Exception('YouTube is rate-limiting this IP right now (anti-bot). '
+                            'Leave it alone for about {} min, then retry.'.format(_mins))
 
     # Rate-limit: random delay between extractions to avoid bot detection.
     # Cache hits skip the wait entirely (no API call follows anyway).
-    data = _cached_extract(video_id)
+    data = None if _DIRECT_PLAYBACK[0] else _cached_extract(video_id)
     raw_tainted = None
     last_err = ''
     permanent = False
@@ -2775,6 +2935,13 @@ def play_youtube(video_id, title=None, genre=None, year=None,
                  xbmc.LOGWARNING)
             break
         if gated:
+            if _proxy_fallback and not _DIRECT_PLAYBACK[0]:
+                _log('YouTube blocked the proxy exit IP; using the direct '
+                     'connection for this video', xbmc.LOGWARNING, always=True)
+                _DIRECT_PLAYBACK[0] = True
+                last_err = ''
+                gated = False
+                continue
             # IP level penalty: seconds matter far more than milliseconds.
             _pause = 8000 + int(random.random() * 4000)
             _log('YouTube anti bot gate; retrying in {}ms (attempt {}/3)'.format(
@@ -2793,7 +2960,7 @@ def play_youtube(video_id, title=None, genre=None, year=None,
         if fallback_fmt:
             _log('All DASH extractions tainted; falling back to progressive itag {}'.format(
                 fallback_fmt.get('format_id')), xbmc.LOGWARNING)
-        elif gated and _account_connected():
+        elif (gated and _account_connected() and not _DIRECT_PLAYBACK[0]):
             # Alternate trailers are gated exactly the same way, so go straight
             # to the account instead of burning more requests.
             if _gate_remaining() > 0:
@@ -2805,15 +2972,37 @@ def play_youtube(video_id, title=None, genre=None, year=None,
                     fresh = True
                     gated = False
         if gated and not data and not fallback_fmt:
+            if _DIRECT_PLAYBACK[0]:
+                _log('Bot gate active on both the proxy and the direct connection',
+                     xbmc.LOGWARNING)
+                _set_gate()
+                raise Exception('YouTube blocked both the proxy and this direct '
+                                'connection ("Sign in to confirm you are not a '
+                                'bot"). Try another proxy or wait about 15 min.')
+            try:
+                _on_proxy = netproxy.configured() is not None
+            except Exception:
+                _on_proxy = False
+            _set_gate()
+            if _on_proxy:
+                _log('Bot gate active on the proxy; cannot recover',
+                     xbmc.LOGWARNING)
+                raise Exception('YouTube blocked the configured proxy '
+                                '("Sign in to confirm you are not a bot"). Use '
+                                'another proxy, or turn on "Play directly if the '
+                                'proxy is blocked" in Settings.')
             _log('Bot gate active, authenticated extract failed too; cannot recover',
                  xbmc.LOGWARNING)
-            _set_gate()
             raise Exception('YouTube blocked this IP ("Sign in to confirm you are '
                             'not a bot"). Wait about 15 min without playing, then retry.')
         elif gated:
             _log('Bot gate active and no account linked; cannot recover',
                  xbmc.LOGWARNING)
             _set_gate()
+            if _DIRECT_PLAYBACK[0]:
+                raise Exception('YouTube blocked both the proxy and this direct '
+                                'connection ("Sign in to confirm you are not a '
+                                'bot"). Try another proxy or wait about 15 min.')
             raise Exception('YouTube blocked this IP ("Sign in to confirm you are '
                             'not a bot"). Link your YouTube account in My YouTube '
                             'to keep playing, or try another network.')
@@ -2847,7 +3036,9 @@ def play_youtube(video_id, title=None, genre=None, year=None,
             data = _better
             fresh = True
 
-    if data:
+    if data and not _DIRECT_PLAYBACK[0]:
+        # Direct stream URLs are bound to the direct exit IP; caching them
+        # would hand proxy playback an URL the proxy cannot fetch.
         _store_extract(video_id, data)
     _log('Title: {} | Duration: {}s'.format(
         (data or {}).get('title', '?'), (data or {}).get('duration', '?')))
@@ -2877,7 +3068,12 @@ def play_youtube(video_id, title=None, genre=None, year=None,
         tag.setGenres(genres_list)
     if tagline:
         tag.setTagLine(tagline)
-    _thumb = 'https://i.ytimg.com/vi/{}/hqdefault.jpg'.format(video_id)
+    _art = (data or {}).get('thumbnail') or image or ''
+    try:
+        from lists import player_art
+        _thumb = player_art(_art, video_id)
+    except Exception:
+        _thumb = _art
     li.setArt({'thumb': _thumb, 'poster': _thumb, 'fanart': _thumb})
     yt_plot = _youtube_info_plot(channel, views, vdate, dur, snippet)
     try:
@@ -2984,14 +3180,16 @@ def play_youtube(video_id, title=None, genre=None, year=None,
     if _is_live_stream:
         mpd, headers = None, {}
     else:
-        mpd, headers = _build_mpd(data, proxy_base, video_id) if data else (None, {})
+        mpd, headers = _build_mpd(
+            data, '' if _DIRECT_PLAYBACK[0] else proxy_base,
+            video_id) if data else (None, {})
     _log('Startup: {:.2f}s from the play request to the stream, {} formats'.format(
         time.time() - _t_start, len((data or {}).get('formats', []))), always=True)
 
     if fallback_fmt:
         direct_url = fallback_fmt.get('url')
         _log('Progressive fallback direct URL (ext={})'.format(fallback_fmt.get('ext', '?')))
-        li.setPath(direct_url)
+        li.setPath(_relay_video(direct_url, port or netproxy.relay_port()))
         fh = fallback_fmt.get('http_headers') or {}
         hdr = '&'.join('{}={}'.format(k, v) for k, v in fh.items())
         if hdr:
@@ -3024,12 +3222,13 @@ def play_youtube(video_id, title=None, genre=None, year=None,
         max_height = 0
         max_width = 0
         cap_h = _max_res_height()
-        for fmt in data.get('formats', []):
-            h = fmt.get('height', 0) or 0
-            if (fmt.get('vcodec', 'none') != 'none'
-                    and 0 < h <= cap_h and h > max_height):
-                max_height = h
-                max_width = fmt.get('width', 0) or 0
+        if not _audio_only():
+            for fmt in data.get('formats', []):
+                h = fmt.get('height', 0) or 0
+                if (fmt.get('vcodec', 'none') != 'none'
+                        and 0 < h <= cap_h and h > max_height):
+                    max_height = h
+                    max_width = fmt.get('width', 0) or 0
 
         li.setPath(proxy_url)
         li.setProperty(IA_PROP, 'inputstream.adaptive')
@@ -3040,7 +3239,8 @@ def play_youtube(video_id, title=None, genre=None, year=None,
 
     if data and data.get('manifest_url'):
         _log('HLS manifest' + (' (live)' if _is_live_stream else ''))
-        play_path = data['manifest_url']
+        play_path = _relay_video(
+            data['manifest_url'], port or netproxy.relay_port())
         if _is_live_stream and port:
             # The master playlist is 1-2 KB, so a 4s ceiling is plenty; a slow
             # answer must not hold the start back. Every failure below keeps the
@@ -3049,7 +3249,10 @@ def play_youtube(video_id, title=None, genre=None, year=None,
             try:
                 import urllib.request as _ur
                 req = _ur.Request(data['manifest_url'], headers=yt_headers)
-                with _ur.urlopen(req, timeout=4) as _resp:
+                _open = (netproxy.urlopen
+                         if netproxy.video_enabled() and not _DIRECT_PLAYBACK[0]
+                         else _ur.urlopen)
+                with _open(req, timeout=4) as _resp:
                     _text = _resp.read().decode('utf-8', 'replace')
                 _filtered = _filter_live_playlist(_text)
                 if not _filtered:
@@ -3058,6 +3261,10 @@ def play_youtube(video_id, title=None, genre=None, year=None,
                 else:
                     _m3u8 = 'special://temp/yt_live_{}.m3u8'.format(video_id)
                     _local = xbmcvfs.translatePath(_m3u8)
+                    if (netproxy.video_enabled() and port
+                            and not _DIRECT_PLAYBACK[0]):
+                        _filtered = _rewrite_hls(
+                            _filtered, data['manifest_url'], port)
                     with open(_local, 'w', encoding='utf-8') as _f:
                         _f.write(_filtered)
                     _local_url = 'http://127.0.0.1:{}/{}'.format(port, _m3u8)
@@ -3133,7 +3340,7 @@ def play_youtube(video_id, title=None, genre=None, year=None,
     direct_url = (data or {}).get('url')
     if direct_url:
         _log('Direct URL: ext={}'.format(data.get('ext', '?')))
-        li.setPath(direct_url)
+        li.setPath(_relay_video(direct_url, port or netproxy.relay_port()))
         http_headers = data.get('http_headers', {})
         if http_headers:
             hdr = '&'.join('{}={}'.format(k, v) for k, v in http_headers.items())
