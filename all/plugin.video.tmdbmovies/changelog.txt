@@ -1,3 +1,7 @@
+1.1.380
+- Fix Speedapp
+- Show pack file name in OSD Info
+
 1.1.379
 - Third Usenet provider slot, with Test and Tune; it fills the articles the others miss or can be a main provider.
 

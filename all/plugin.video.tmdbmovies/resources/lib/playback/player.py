@@ -3947,6 +3947,7 @@ def play_with_rollover(streams, start_index, tmdb_id, c_type, season, episode, i
     valid_index = -1
     p_dialog = None
     p2p_aborted = False
+    pack_file = ''
 
     # Determine initial source type for rollover grouping
     first_stream = streams[start_index]
@@ -4073,6 +4074,12 @@ def play_with_rollover(streams, start_index, tmdb_id, c_type, season, episode, i
                                                 torrent_b64=stream.get('_torrent_b64') or '')
                     if ts_url:
                         log("[PLAYER] P2P resolved via TorrServer: %s" % ts_url[:60])
+                        try:
+                            pack_file = xbmcgui.Window(10000).getProperty('tmdbmovies.torrserver_file') or ''
+                        except Exception:
+                            pack_file = ''
+                        if pack_file:
+                            log("[PLAYER] P2P file: %s" % pack_file)
                         valid_url = ts_url
                         valid_index = i
                         break
@@ -4165,6 +4172,13 @@ def play_with_rollover(streams, start_index, tmdb_id, c_type, season, episode, i
                 _record_usenet_outcome(_usenet_indexer, True)
                 url = _usenet_url
                 log(f"[PLAYER] Usenet ready: {url}")
+                try:
+                    _served_name = urllib.parse.unquote(url.split('?', 1)[0].rsplit('/', 1)[-1])
+                    if _served_name and '.' in _served_name:
+                        pack_file = _served_name
+                        log(f"[PLAYER] Usenet file: {pack_file}")
+                except Exception:
+                    pass
                 try:
                     import json as _pack_json
                     from resources.lib.usenet import config as _pack_config
@@ -4573,6 +4587,9 @@ def play_with_rollover(streams, start_index, tmdb_id, c_type, season, episode, i
                                      f"{_source_tag}:[/COLOR] [B][COLOR FFCCCCFF]{_stream_label}[/COLOR][/B]")
                     if _size or _quality:
                         enriched += f"  • [B][COLOR yellow]{_size}[/COLOR][/B] • [B][COLOR {c_qual}]{_quality}[/COLOR][/B]" if _size and _quality else ""
+                if pack_file:
+                    enriched += (f"\n[COLOR FF20B2AA]File:[/COLOR] "
+                                 f"[B][COLOR FFCCCCFF]{pack_file}[/COLOR][/B]")
                 info_tag['plot'] = enriched
                 info_tag['tagline'] = ""
         except:

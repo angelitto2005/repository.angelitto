@@ -344,6 +344,30 @@ def _best_title_and_year(info, magnet=''):
 _VIDEO_EXT = ('.mkv', '.mp4', '.avi', '.mov', '.wmv', '.ts', '.m4v', '.webm', '.flv', '.m2ts', '.iso')
 _MIN_VIDEO_SIZE = 50 * 1024 * 1024
 
+# S08E12 / S08E11E12 / S08E11-12 / S08E11-E12 (pachete cu episoade grupate cate 2)
+_SE_FILE_RE = re.compile(r'(?i)\bs(\d{1,2})[\s._-]?e(\d{1,3})(?:[\s._-]?e?(\d{1,3}))?\b')
+# 8x12 / 8x11-12
+_X_FILE_RE = re.compile(r'(?i)\b(\d{1,2})x(\d{1,3})(?:[\s._-]?x?(\d{1,3}))?\b')
+
+def _episode_name_score(name, season, episode):
+    """2 = fisierul exact al episodului; 1 = fisier cu episoade grupate care il contine; 0 = nu."""
+    for regex in (_SE_FILE_RE, _X_FILE_RE):
+        for m in regex.finditer(name):
+            try:
+                if int(m.group(1)) != season:
+                    continue
+                first = int(m.group(2))
+                last = int(m.group(3)) if m.group(3) else first
+            except (TypeError, ValueError):
+                continue
+            # interval doar cand e crescator si apropiat (E11E12 / E11-12);
+            # "S08E12 1080p" nu trebuie citit ca interval 12..10
+            if last < first or last - first > 5:
+                last = first
+            if first <= episode <= last:
+                return 2 if first == last else 1
+    return 0
+
 def _format_file_label(f):
     path = f.get('path', 'Unknown')
     name = os.path.basename(path)
@@ -385,6 +409,10 @@ def _do_preload(ts, info_hash, file_id, title):
 def _do_buffer_and_play(ts, info_hash, file_id, file_path, file_size, title,
                         ui_window, ce, platform):
     bitrate = _estimate_bitrate(file_size)
+    try:
+        xbmcgui.Window(10000).setProperty('tmdbmovies.torrserver_file', os.path.basename(file_path))
+    except:
+        pass
     ui_window.update_status("Preparing file...", "", os.path.basename(file_path))
     if ce.is_set():
         return
@@ -501,13 +529,14 @@ def _worker_phase1(ts, magnet_uri, item_info, ui_window, platform, title, poster
         chosen = None
         if season and episode:
             try:
-                patterns = ["s%02de%02d" % (int(season), int(episode)),
-                            "%dx%02d" % (int(season), int(episode)),
-                            "%dx%d" % (int(season), int(episode))]
-                exact = [f for f in candidates
-                         if any(p in f.get('path', '').lower() for p in patterns)]
-                if exact:
-                    chosen = max(exact, key=lambda x: x.get('length', 0))
+                season_num, episode_num = int(season), int(episode)
+                scored = []
+                for f in candidates:
+                    score = _episode_name_score(f.get('path', ''), season_num, episode_num)
+                    if score:
+                        scored.append((score, f))
+                if scored:
+                    chosen = max(scored, key=lambda pair: (pair[0], pair[1].get('length', 0)))[1]
             except:
                 pass
         if not chosen:
@@ -527,6 +556,8 @@ def _worker_phase1(ts, magnet_uri, item_info, ui_window, platform, title, poster
         file_id = chosen.get('id', 1)
         file_path = chosen.get('path', '')
         file_size = chosen.get('length', 0)
+        if len(significant) > 1:
+            log("Pack: redau fisierul '%s' (%d fisiere video in torrent)" % (file_path, len(significant)))
         if 'bdmv' in file_path.lower() or len(files) > 50:
             pass
         _do_buffer_and_play(ts, info_hash, file_id, file_path, file_size,
@@ -547,6 +578,7 @@ def _worker_phase2(ts, info_hash, chosen, title, ui_window, platform):
         file_id = chosen.get('id', 1)
         file_path = chosen.get('path', '')
         file_size = chosen.get('length', 0)
+        log("Pack: fisier ales manual: '%s'" % file_path)
         _do_buffer_and_play(ts, info_hash, file_id, file_path, file_size,
                             title, ui_window, ce, platform)
     except Exception as e:
@@ -744,6 +776,7 @@ def get_torrserver_url(magnet_uri, item_info, bridge_info=None, torrent_b64=None
         win.setProperty('tmdbmovies.clearlogo', logo_prop)
         win.setProperty('tmdbmovies.poster', poster_prop)
         win.setProperty('tmdbmovies.torrserver_filename', title)
+        win.setProperty('tmdbmovies.torrserver_file', '')
         win.setProperty('tmdbmovies.torrserver_buffering', 'Initializing engine...')
         win.setProperty('tmdbmovies.torrserver_details', 'Please wait')
     _setup_window_props()

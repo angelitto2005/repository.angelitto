@@ -7111,18 +7111,29 @@ def scrape_speedapp(imdb_id, content_type, season=None, episode=None, title_quer
             return None
         auth_headers = {"User-Agent": ua, "Authorization": "Bearer " + token}
         api_streams = _speedapp_api_search(session, auth_headers, base_url, search_imdb, passkey,
-                                          fallback_enabled, title_query, year_query)
+                                          fallback_enabled, title_query, year_query, season, episode)
+        if api_streams and content_type == 'tv' and season is not None:
+            legacy_count = len(api_streams)
+            api_streams = _filter_tv_packs(api_streams, season, episode)
+            if not api_streams:
+                xbmc.log("[TMDb Movies] [SpeedApp] %d rezultate legacy, toate filtrate de sezon/episod" % legacy_count, xbmc.LOGERROR)
+        if not api_streams:
+            # noul API /api/torrents cauta fuzzy pe nume (ca MRSP Lite), deci prinde pachetele
+            # pe sezon pe care endpointul legacy nu le returneaza pentru un titlu fara SxxEyy.
+            xbmc.log("[TMDb Movies] [SpeedApp] legacy /api/torrent fara rezultate, incerc noul API", xbmc.LOGERROR)
+            api_streams = _speedapp_new_api_search(session, auth_headers, base_url, search_imdb, passkey,
+                                                   fallback_enabled, title_query, year_query, season, episode)
+            if api_streams and content_type == 'tv' and season is not None:
+                api_streams = _filter_tv_packs(api_streams, season, episode)
+            if api_streams:
+                xbmc.log("[TMDb Movies] [SpeedApp] %d streams returned via noul API (fallback)" % len(api_streams), xbmc.LOGERROR)
     except Exception as e:
         xbmc.log("[TMDb Movies] [SpeedApp] API error: %s" % str(e), xbmc.LOGERROR)
         return None
 
     if api_streams:
-        if content_type == 'tv' and season is not None:
-            api_streams = _filter_tv_packs(api_streams, season, episode)
-        if api_streams:
-            xbmc.log("[TMDb Movies] [SpeedApp] %d streams returned via API" % len(api_streams), xbmc.LOGERROR)
-            return api_streams
-        xbmc.log("[TMDb Movies] [SpeedApp] %d rezultate, toate filtrate de sezon/episod" % len(api_streams), xbmc.LOGERROR)
+        xbmc.log("[TMDb Movies] [SpeedApp] %d streams returned via API" % len(api_streams), xbmc.LOGERROR)
+        return api_streams
     xbmc.log("[TMDb Movies] [SpeedApp] niciun rezultat", xbmc.LOGERROR)
     return None
 
@@ -7596,6 +7607,23 @@ def _speedapp_name_match(title_query, t_name):
         return True
     return tq in _speedapp_norm(t_name)
 
+def _speedapp_name_terms(title_query, year_query, season=None, episode=None):
+    """Termenii cautarii pe nume: la seriale titlu + SxxEyy, apoi titlu + Sxx (pachete de sezon);
+    la filme ramane titlu + an."""
+    if not title_query:
+        return []
+    if season is not None:
+        terms = []
+        try:
+            season_num = int(season)
+            if episode is not None:
+                terms.append('%s S%02dE%02d' % (title_query, season_num, int(episode)))
+            terms.append('%s S%02d' % (title_query, season_num))
+        except (TypeError, ValueError):
+            pass
+        return terms or [title_query]
+    return [(title_query + (' ' + year_query if year_query else '')).strip()]
+
 def _speedapp_normalize_new_api(t):
     """Noul API (/api/torrents) foloseste camelCase; il convertim la forma veche snake_case
     ca sa reutilizam _speedapp_torrent_to_stream si maparea categoriilor existenta."""
@@ -7628,7 +7656,7 @@ def _speedapp_normalize_new_api(t):
 
 _speedapp_quota_logged = False
 
-def _speedapp_new_api_search(session, auth_headers, base_url, imdb_id, passkey, fallback_enabled, title_query, year_query):
+def _speedapp_new_api_search(session, auth_headers, base_url, imdb_id, passkey, fallback_enabled, title_query, year_query, season=None, episode=None):
     """Fallback pe noul API JSON-LD (/api/torrents) cand endpointul legacy /api/torrent pica.
     Interoga scope-ul normal SI scope=internal, pentru aceeasi acoperire ca endpointul legacy."""
     global _speedapp_quota_logged
@@ -7636,12 +7664,14 @@ def _speedapp_new_api_search(session, auth_headers, base_url, imdb_id, passkey, 
     if imdb_id and str(imdb_id).startswith('tt'):
         queries.append((str(imdb_id), False))
     if fallback_enabled and title_query:
-        queries.append(((title_query + (" " + year_query if year_query else "")).strip(), True))
+        for term in _speedapp_name_terms(title_query, year_query, season, episode):
+            queries.append((term, True))
     if not queries:
         return None
     out = []
     seen = set()
     for q, is_title in queries:
+        query_got = 0
         for scope in (None, 'internal'):
             params = {'search': q, 'itemsPerPage': 100, 'sort': 'seeders', 'direction': 'desc'}
             if scope:
@@ -7685,12 +7715,13 @@ def _speedapp_new_api_search(session, auth_headers, base_url, imdb_id, passkey, 
                 if stream:
                     out.append(stream)
                     got += 1
-            xbmc.log("[TMDb Movies] [SpeedApp] noul API (%s) %d din %d torrente" % (
-                scope or 'browse', got, len(items)), xbmc.LOGERROR)
+            query_got += got
+        if query_got:
+            xbmc.log("[TMDb Movies] [SpeedApp] noul API %r: %d torrente" % (q, query_got), xbmc.LOGERROR)
     return out or None
 
 
-def _speedapp_api_search(session, auth_headers, base_url, imdb_id, passkey, fallback_enabled, title_query, year_query):
+def _speedapp_api_search(session, auth_headers, base_url, imdb_id, passkey, fallback_enabled, title_query, year_query, season=None, episode=None):
     channel_ids = _speedapp_get_channel_ids(session, auth_headers)
     if not channel_ids:
         return None
@@ -7713,7 +7744,8 @@ def _speedapp_api_search(session, auth_headers, base_url, imdb_id, passkey, fall
         return added
 
     if imdb_id and str(imdb_id).startswith('tt'):
-        for attempt_channels in [channel_ids, [1, 6, 15, 49]]:
+        # lista scurta de canale e acceptata de API; cea completa raspunde 403 si doar incetineste
+        for attempt_channels in [[1, 6, 15, 49], channel_ids]:
             try:
                 r = session.get(base_url + '/api/torrent',
                     params={'imdbId': imdb_id, 'channels[]': attempt_channels, 'itemsPerPage': 100},
@@ -7735,48 +7767,38 @@ def _speedapp_api_search(session, auth_headers, base_url, imdb_id, passkey, fall
     # torrente pe care cautarea dupa IMDb nu le returneaza). Gunoiul e taiat de filtrul
     # de titlu normalizat + an, iar duplicatele de aceleasi id-uri sunt eliminate.
     if fallback_enabled and title_query:
-        search_term = title_query + (" " + year_query if year_query else "")
-        for attempt_channels in [channel_ids, [1, 6, 15, 49]]:
-            try:
-                r = session.get(base_url + '/api/torrent',
-                    params={'search': search_term, 'channels[]': attempt_channels, 'itemsPerPage': 100},
-                    headers=auth_headers, timeout=15)
-                if r.status_code == 200:
-                    data = r.json()
-                    items = data.get('data', []) if isinstance(data, dict) else data
-                    has_year = year_query and any(year_query in x.get('name', '') for x in items)
-                    kept = []
-                    for t in items:
-                        t_name = t.get('name', '')
-                        if not _speedapp_name_match(title_query, t_name):
-                            continue
-                        if has_year and year_query not in t_name:
-                            continue
-                        kept.append(t)
-                    added = _collect(kept)
-                    xbmc.log("[TMDb Movies] [SpeedApp] %d torrents from name API (adaugate peste IMDb)" % added, xbmc.LOGERROR)
-                    if kept:
-                        break
-                else:
-                    xbmc.log("[TMDb Movies] [SpeedApp] API name search HTTP %d with channels %s" % (r.status_code, attempt_channels), xbmc.LOGERROR)
-            except Exception as e:
-                xbmc.log("[TMDb Movies] [SpeedApp] API name search error: %s" % str(e), xbmc.LOGERROR)
+        for search_term in _speedapp_name_terms(title_query, year_query, season, episode):
+            term_added = 0
+            for attempt_channels in [[1, 6, 15, 49], channel_ids]:
+                try:
+                    r = session.get(base_url + '/api/torrent',
+                        params={'search': search_term, 'channels[]': attempt_channels, 'itemsPerPage': 100},
+                        headers=auth_headers, timeout=15)
+                    if r.status_code == 200:
+                        data = r.json()
+                        items = data.get('data', []) if isinstance(data, dict) else data
+                        has_year = year_query and any(year_query in x.get('name', '') for x in items)
+                        kept = []
+                        for t in items:
+                            t_name = t.get('name', '')
+                            if not _speedapp_name_match(title_query, t_name):
+                                continue
+                            if has_year and year_query not in t_name:
+                                continue
+                            kept.append(t)
+                        added = _collect(kept)
+                        term_added += added
+                        xbmc.log("[TMDb Movies] [SpeedApp] %d torrents from name API %r (adaugate peste IMDb)" % (added, search_term), xbmc.LOGERROR)
+                        if kept:
+                            break
+                    else:
+                        xbmc.log("[TMDb Movies] [SpeedApp] API name search %r HTTP %d with channels %s" % (search_term, r.status_code, attempt_channels), xbmc.LOGERROR)
+                except Exception as e:
+                    xbmc.log("[TMDb Movies] [SpeedApp] API name search error: %s" % str(e), xbmc.LOGERROR)
+                    break
+            if term_added:
                 break
-    if all_streams:
-        return all_streams
-
-    # === FALLBACK: noul API JSON-LD /api/torrents ===
-    xbmc.log("[TMDb Movies] [SpeedApp] legacy /api/torrent fara rezultate, incerc noul API", xbmc.LOGERROR)
-    try:
-        new_streams = _speedapp_new_api_search(session, auth_headers, base_url, imdb_id, passkey,
-                                               fallback_enabled, title_query, year_query)
-    except Exception as e:
-        xbmc.log("[TMDb Movies] [SpeedApp] noul API error: %s" % str(e), xbmc.LOGERROR)
-        new_streams = None
-    if new_streams:
-        xbmc.log("[TMDb Movies] [SpeedApp] %d streams returned via noul API (fallback)" % len(new_streams), xbmc.LOGERROR)
-        return new_streams
-    return None
+    return all_streams or None
 
 
 def scrape_knaben(imdb_id, content_type, season=None, episode=None, title_query=None, year_query=None):
