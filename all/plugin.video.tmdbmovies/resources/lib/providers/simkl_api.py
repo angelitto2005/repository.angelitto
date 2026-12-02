@@ -55,6 +55,31 @@ def _get_session():
         _SESSION = requests.Session()
     return _SESSION
 
+_ABORT_MONITOR = None
+
+def _abort_requested():
+    global _ABORT_MONITOR
+    try:
+        if _ABORT_MONITOR is None:
+            _ABORT_MONITOR = xbmc.Monitor()
+        return bool(_ABORT_MONITOR.abortRequested())
+    except Exception:
+        return False
+
+def _abort_wait(seconds):
+    """True = Kodi se inchide; altfel asteptam (429 / 412 block) fara sa ignoram oprirea."""
+    global _ABORT_MONITOR
+    try:
+        if _ABORT_MONITOR is None:
+            _ABORT_MONITOR = xbmc.Monitor()
+        return bool(_ABORT_MONITOR.waitForAbort(max(0.0, float(seconds))))
+    except Exception:
+        try:
+            time.sleep(max(0.0, float(seconds)))
+        except Exception:
+            pass
+        return _abort_requested()
+
 
 class SIMKLAPI:
     def __init__(self):
@@ -114,12 +139,16 @@ class SIMKLAPI:
         else:
             _throttle_get()
 
+        if _abort_requested():
+            return None
         try:
             r = self.session.request(method, url, params=qp, json=json_data, headers=headers, timeout=15)
             if r.status_code == 429:
                 retry_after = int(r.headers.get('Retry-After', 5))
                 xbmc.log(f'[SIMKL] Rate limited (429), retrying after {retry_after}s', xbmc.LOGINFO)
-                time.sleep(min(retry_after, 15))
+                if _abort_wait(min(retry_after, 15)):
+                    xbmc.log('[SIMKL] Shutdown while rate-limited; retry cancelled.', xbmc.LOGINFO)
+                    return None
                 if method == 'POST':
                     _throttle_post()
                 else:
@@ -130,7 +159,8 @@ class SIMKLAPI:
                 return None
             if r.status_code == 412:
                 xbmc.log('[SIMKL] HTTP 412 client_id_failed - throttled by Simkl. Waiting 60s.', xbmc.LOGWARNING)
-                time.sleep(60)
+                if _abort_wait(60):
+                    return None
                 return None
             if r.status_code == 409 and method == 'POST' and 'scrobble/stop' in path:
                 # Episod deja vizionat - nu e eroare, e comportament asteptat

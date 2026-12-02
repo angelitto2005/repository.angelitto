@@ -1,3 +1,6 @@
+1.1.381
+- Kodi closes at once during the Up Next sync (Trakt, MDBList, Simkl, PunchPlay): pending requests are cancelled on shutdown.
+
 1.1.380
 - Fix Speedapp
 - Show pack file name in OSD Info

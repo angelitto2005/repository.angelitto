@@ -30,6 +30,31 @@ def _get_session():
         _SESSION.mount('https://api.mdblist.com', HTTPAdapter(max_retries=retries))
     return _SESSION
 
+_ABORT_MONITOR = None
+
+def _abort_requested():
+    global _ABORT_MONITOR
+    try:
+        if _ABORT_MONITOR is None:
+            _ABORT_MONITOR = xbmc.Monitor()
+        return bool(_ABORT_MONITOR.abortRequested())
+    except Exception:
+        return False
+
+def _abort_wait(seconds):
+    """True = Kodi se inchide; altfel asteptam (ex. Retry-After la 429) fara sa ignoram oprirea."""
+    global _ABORT_MONITOR
+    try:
+        if _ABORT_MONITOR is None:
+            _ABORT_MONITOR = xbmc.Monitor()
+        return bool(_ABORT_MONITOR.waitForAbort(max(0.0, float(seconds))))
+    except Exception:
+        try:
+            time.sleep(max(0.0, float(seconds)))
+        except Exception:
+            pass
+        return _abort_requested()
+
 class MDBListAPI:
     def __init__(self):
         self.base_url = MDBLIST_API_URL.rstrip('/')
@@ -126,12 +151,16 @@ class MDBListAPI:
         if json_data is not None:
             headers['Content-Type'] = 'application/json'
 
+        if _abort_requested():
+            return None
         try:
             r = self._session.request(method, url, params=params, json=json_data, headers=headers, timeout=15)
             if r.status_code == 429:
                 retry_after = int(r.headers.get('Retry-After', 5))
                 xbmc.log(f'[MDBList] Rate limited, retrying after {retry_after}s', xbmc.LOGINFO)
-                time.sleep(min(retry_after, 10))
+                if _abort_wait(min(retry_after, 10)):
+                    xbmc.log('[MDBList] Shutdown while rate-limited; retry cancelled.', xbmc.LOGINFO)
+                    return None
                 r = self._session.request(method, url, params=params, json=json_data, headers=headers, timeout=15)
             if r.status_code == 401 and token:
                 self._refresh_token_if_needed()

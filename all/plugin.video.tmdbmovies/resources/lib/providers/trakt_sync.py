@@ -558,6 +558,9 @@ def _trakt_leg(silent=False, force=False, progress_cb=None, suppress_notificatio
                         _sync_playback(c); conn.commit()
                         _prog(75, "Sync: [B][COLOR pink]Up Next[/COLOR][/B]")
                         _timed_step('Up Next', _sync_up_next, c, trakt_token); conn.commit()
+                        if _abort():
+                            log("[TRAKT SYNC] aborted - Kodi is closing")
+                            return
 
                     # 7. HIDDEN SHOWS (Dropped) — intotdeauna cand Trakt e autorizat,
                     # indiferent de provider (date de curatare manuala, tabele separate
@@ -565,6 +568,10 @@ def _trakt_leg(silent=False, force=False, progress_cb=None, suppress_notificatio
                     _timed_step('Hidden shows', _sync_hidden_shows, c); conn.commit()
             elif ADDON.getSetting('trakt_permanent_fail') == 'true' and ADDON.getSetting('trakt_access_token'):
                 log("[TRAKT SYNC] Trakt section skipped: saved token unusable (permanent fail). Re-auth Trakt on THIS device.")
+
+            if _abort():
+                log("[TRAKT SYNC] aborted - Kodi is closing")
+                return
 
             # --- SINCRONIZARE DISCOVERY (Independenta) ---
             last_disc = local_sync.get('discovery_ts', 0)
@@ -2895,7 +2902,10 @@ def fetch_single_show_progress(item):
 
 def fetch_up_next_worker(args):
     item, token, trakt_client_id, tmdb_api_key = args
-    
+
+    if _abort():
+        return None
+
     show = item.get('show', {})
     trakt_id = show.get('ids', {}).get('trakt')
     tmdb_id = str(show.get('ids', {}).get('tmdb', ''))
@@ -2908,9 +2918,11 @@ def fetch_up_next_worker(args):
     headers = {'Content-Type': 'application/json', 'trakt-api-version': '2', 'trakt-api-key': trakt_client_id, 'Authorization': f'Bearer {token}'}
     
     try:
+        if _abort():
+            return None
         # Request Trakt
         url = f"https://api.trakt.tv/shows/{trakt_id}/progress/watched"
-        r = requests.get(url, headers=headers, timeout=5)
+        r = requests.get(url, headers=headers, timeout=3)
         if r.status_code != 200: return None
         prog = r.json()
         
@@ -2921,6 +2933,8 @@ def fetch_up_next_worker(args):
             air_date = nxt.get('first_aired', '')
             if air_date: air_date = utc_to_local_date(air_date)
             
+            if _abort():
+                return None
             # Request TMDb (poster + validare an)
             poster = ''
             tmdb_url = f"https://api.themoviedb.org/3/tv/{tmdb_id}?api_key={tmdb_api_key}"
@@ -2942,7 +2956,7 @@ def fetch_up_next_worker(args):
                             if show_title:
                                 try:
                                     search_url = "https://api.themoviedb.org/3/search/tv"
-                                    r3 = requests.get(search_url, params={'api_key': tmdb_api_key, 'query': show_title}, timeout=5)
+                                    r3 = requests.get(search_url, params={'api_key': tmdb_api_key, 'query': show_title}, timeout=3)
                                     if r3.status_code == 200:
                                         def _norm_name(s):
                                             return ''.join(ch.lower() for ch in str(s) if ch.isalnum())
@@ -2956,7 +2970,7 @@ def fetch_up_next_worker(args):
                                                 new_id = str(result['id'])
                                                 try:
                                                     check_url = f"https://api.themoviedb.org/3/tv/{new_id}/season/{nxt['season']}/episode/{nxt['number']}?api_key={tmdb_api_key}"
-                                                    rc = requests.get(check_url, timeout=5)
+                                                    rc = requests.get(check_url, timeout=3)
                                                     if rc.status_code != 200:
                                                         continue
                                                 except:
@@ -3098,6 +3112,9 @@ def _sync_up_next(c, token):
     from resources.lib.api import trakt_api
     from resources.lib.core.config import TRAKT_CLIENT_ID, API_KEY
 
+    if _abort():
+        return 0
+
     sync_start = datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
     watched = trakt_api._get_trakt_paginated_list("/sync/watched/shows", params={'extended': 'progress'})
@@ -3131,8 +3148,29 @@ def _sync_up_next(c, token):
     
     worker_args = [(item, token, TRAKT_CLIENT_ID, API_KEY) for item in top_shows]
 
-    with ThreadPoolExecutor(max_workers=5) as executor:
-        results = list(executor.map(fetch_up_next_worker, worker_args))
+    # Abort-aware: la oprirea Kodi nu mai trimitem restul serialelor, iar cele deja
+    # puse in coada sunt anulate; cele in zbor se intorc in max 3s (timeout scurt).
+    results = []
+    executor = ThreadPoolExecutor(max_workers=5)
+    try:
+        futures = []
+        for args in worker_args:
+            if _abort():
+                break
+            futures.append(executor.submit(fetch_up_next_worker, args))
+        for fut in futures:
+            try:
+                results.append(fut.result())
+            except Exception:
+                results.append(None)
+    finally:
+        try:
+            executor.shutdown(wait=True, cancel_futures=True)
+        except TypeError:
+            executor.shutdown(wait=True)
+    if _abort():
+        log("[TRAKT SYNC] Up Next aborted (Kodi closing) - keeping the previous list")
+        return 0
 
     clean_rows = [r for r in results if r]
     # Normalizam la 10 coloane (watched_count) - fetch_up_next_worker are 9
@@ -3191,6 +3229,8 @@ def _sync_up_next(c, token):
             from resources.lib.api import tmdb_api as _tmdb_api
             from concurrent.futures import ThreadPoolExecutor as _TPE, as_completed as _ac
             def _fetch_unstarted(entry):
+                if _abort():
+                    return None
                 tid, title = entry
                 try:
                     sd = _tmdb_api.get_tmdb_item_details(tid, 'tv', lightweight=True, skip_localization=True)
@@ -3204,15 +3244,29 @@ def _sync_up_next(c, token):
                     return (tid, title or sd.get('name','Unknown Show'), nxt['season'], nxt['number'], ep_title, ep_overview, '', poster, air_date, 0)
                 except:
                     return None
-            with _TPE(max_workers=5) as ex:
-                futs = {ex.submit(_fetch_unstarted, e): e for e in cands}
+            _ex = _TPE(max_workers=5)
+            try:
+                futs = []
+                for e in cands:
+                    if _abort():
+                        break
+                    futs.append(_ex.submit(_fetch_unstarted, e))
                 for f in _ac(futs):
                     res = f.result()
                     if res:
                         clean_rows.append(res)
+            finally:
+                try:
+                    _ex.shutdown(wait=True, cancel_futures=True)
+                except TypeError:
+                    _ex.shutdown(wait=True)
     except Exception as e:
         log(f"[TRAKT SYNC] Up Next unstarted watchlist error: {e}", xbmc.LOGWARNING)
     
+    if _abort():
+        log("[TRAKT SYNC] Up Next aborted (Kodi closing) - keeping the previous list")
+        return 0
+
     # --- Scriere atomica scurta (eliberam lock-ul cat mai repede) ---
     try:
         _db_exec_retry(c, "DELETE FROM trakt_next_episodes WHERE tmdb_id NOT IN "
@@ -3268,16 +3322,24 @@ def _sync_up_next(c, token):
         pass
     
     # Pre-cache season details for instant Next Episodes display
-    if clean_rows:
+    if clean_rows and not _abort():
         def _precache_next_episodes():
+            if _abort():
+                return
             try:
                 from resources.lib.api.tmdb_api import get_smart_season_details
-                from concurrent.futures import ThreadPoolExecutor, as_completed
                 tmdb_ids = [(row[0], row[2]) for row in clean_rows]
-                with ThreadPoolExecutor(max_workers=5) as executor:
-                    futures = {executor.submit(get_smart_season_details, tid, sn): (tid, sn) for tid, sn in tmdb_ids}
-                    for f in as_completed(futures):
-                        pass
+                executor = ThreadPoolExecutor(max_workers=5)
+                try:
+                    for tid, sn in tmdb_ids:
+                        if _abort():
+                            break
+                        executor.submit(get_smart_season_details, tid, sn)
+                finally:
+                    try:
+                        executor.shutdown(wait=True, cancel_futures=True)
+                    except TypeError:
+                        executor.shutdown(wait=True)
                 log(f"[TRAKT SYNC] Pre-cached {len(tmdb_ids)} season details for Next Episodes")
             except Exception as e:
                 log(f"[TRAKT SYNC] Pre-cache error: {e}")

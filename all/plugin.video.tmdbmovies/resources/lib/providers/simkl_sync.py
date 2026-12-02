@@ -1340,6 +1340,8 @@ def _enrich_air_dates(rows):
         lock = threading.Lock()
         def _worker(row):
             try:
+                if _abort_requested():
+                    return
                 if row[5]:
                     return
                 tmdb_id = str(row[0])
@@ -1360,9 +1362,17 @@ def _enrich_air_dates(rows):
                         return
             except:
                 pass
-        with ThreadPoolExecutor(max_workers=5) as ex:
+        ex = ThreadPoolExecutor(max_workers=5)
+        try:
             for row in rows:
+                if _abort_requested():
+                    break
                 ex.submit(_worker, row)
+        finally:
+            try:
+                ex.shutdown(wait=True, cancel_futures=True)
+            except TypeError:
+                ex.shutdown(wait=True)
         out = []
         for r in rows:
             ad, nm = enriched.get(str(r[0]), ('', ''))
@@ -1374,6 +1384,8 @@ def _enrich_air_dates(rows):
 
 def _sync_up_next(api):
     """Up Next Simkl = seriale din watchlist cu status 'watching' + next_to_watch."""
+    if _abort_requested():
+        return
     conn = get_connection()
     c = conn.cursor()
     try:
@@ -1383,6 +1395,8 @@ def _sync_up_next(api):
         rows = []
         for key in ('shows', 'anime'):
             for item in data.get(key, []) or []:
+                if _abort_requested():
+                    return
                 if not isinstance(item, dict):
                     continue
                 inner = item.get('show') or item.get('anime') or item
@@ -1452,6 +1466,8 @@ def _sync_up_next(api):
                     from resources.lib.providers.trakt_sync import _tmdb_first_episode as _first, _tmdb_ep_meta as _meta, get_poster_from_db as _poster
                     from concurrent.futures import ThreadPoolExecutor as _TPE, as_completed as _ac
                     def _fetch_unstarted(entry):
+                        if _abort_requested():
+                            return None
                         tid, title = entry
                         try:
                             sd = _tmdb_api.get_tmdb_item_details(tid, 'tv', lightweight=True, skip_localization=True)
@@ -1464,14 +1480,28 @@ def _sync_up_next(api):
                             return (tid, title or sd.get('name','Unknown Show'), nxt['season'], nxt['number'], ep_title, air_date, 0, 0, '')
                         except:
                             return None
-                    with _TPE(max_workers=10) as ex:
-                        futs = {ex.submit(_fetch_unstarted, e): e for e in cands}
-                        for f in _ac(futs):
+                    _ex = _TPE(max_workers=10)
+                    try:
+                        _futs = []
+                        for e in cands:
+                            if _abort_requested():
+                                break
+                            _futs.append(_ex.submit(_fetch_unstarted, e))
+                        for f in _ac(_futs):
                             res = f.result()
                             if res:
                                 rows.append(res)
+                    finally:
+                        try:
+                            _ex.shutdown(wait=True, cancel_futures=True)
+                        except TypeError:
+                            _ex.shutdown(wait=True)
         except Exception as e:
             xbmc.log(f'[SIMKL] up next unstarted plantowatch error: {e}', xbmc.LOGWARNING)
+
+        if _abort_requested():
+            xbmc.log('[SIMKL] Up Next aborted (Kodi closing) - keeping the previous list', xbmc.LOGINFO)
+            return
 
         if rows:
             rows = _enrich_air_dates(rows)
@@ -1500,16 +1530,25 @@ def _sync_up_next(api):
 def _precache_up_next():
     """Pre-fetch metadatele pentru serialele Up Next (paritate cu MDBList)."""
     try:
+        if _abort_requested():
+            return
         items = get_next_episodes_from_db()
         if not items:
             return
         from resources.lib.api.tmdb_api import get_smart_season_details, prefetch_metadata_parallel
         from concurrent.futures import ThreadPoolExecutor, as_completed
         prefetch_metadata_parallel([{'id': str(i['tmdb_id']), 'media_type': 'tv'} for i in items], 'tv')
-        with ThreadPoolExecutor(max_workers=5) as executor:
-            futures = {executor.submit(get_smart_season_details, str(i['tmdb_id']), i['season']): i for i in items}
-            for f in as_completed(futures):
-                pass
+        executor = ThreadPoolExecutor(max_workers=5)
+        try:
+            for i in items:
+                if _abort_requested():
+                    break
+                executor.submit(get_smart_season_details, str(i['tmdb_id']), i['season'])
+        finally:
+            try:
+                executor.shutdown(wait=True, cancel_futures=True)
+            except TypeError:
+                executor.shutdown(wait=True)
         xbmc.log(f'[SIMKL] Pre-cached {len(items)} show+season details for Up Next', xbmc.LOGINFO)
     except Exception as e:
         xbmc.log(f'[SIMKL] Up Next pre-cache error: {e}', xbmc.LOGERROR)

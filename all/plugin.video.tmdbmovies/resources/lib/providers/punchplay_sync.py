@@ -1326,6 +1326,8 @@ def _enrich_air_dates(rows):
 
     def _one(row):
         try:
+            if _abort_requested():
+                return None
             tid, show_title, season, episode, ep_title, air_date, wc, tc, last_at = row
             if air_date and ep_title:
                 return row
@@ -1346,13 +1348,25 @@ def _enrich_air_dates(rows):
 
     out = []
     try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
-            futs = [ex.submit(_one, r) for r in rows]
+        ex = concurrent.futures.ThreadPoolExecutor(max_workers=5)
+        try:
+            futs = []
+            for r in rows:
+                if _abort_requested():
+                    break
+                futs.append(ex.submit(_one, r))
             for f in concurrent.futures.as_completed(futs, timeout=30):
                 try:
-                    out.append(f.result())
+                    res = f.result()
+                    if res:
+                        out.append(res)
                 except:
                     pass
+        finally:
+            try:
+                ex.shutdown(wait=True, cancel_futures=True)
+            except TypeError:
+                ex.shutdown(wait=True)
     except:
         out = rows
     return out if out else rows
@@ -1377,6 +1391,8 @@ def _last_watched_episode(c, tid):
 
 
 def _sync_up_next(api, c):
+    if _abort_requested():
+        return 0
     try:
         data = api.continue_watching()
     except:
@@ -1387,6 +1403,8 @@ def _sync_up_next(api, c):
     rows = []
     deferred = []
     for it in data:
+        if _abort_requested():
+            return 0
         if not isinstance(it, dict):
             continue
         try:
@@ -1432,6 +1450,8 @@ def _sync_up_next(api, c):
             import concurrent.futures as _cf2
 
             def _fut(d):
+                if _abort_requested():
+                    return None
                 try:
                     sd = _gtd2(d['tid'], 'tv', lightweight=True) or {}
                     nta = sd.get('next_episode_to_air') or {}
@@ -1445,14 +1465,29 @@ def _sync_up_next(api, c):
                 except:
                     return None
 
-            with _cf2.ThreadPoolExecutor(max_workers=5) as _ex2:
-                for _r in _ex2.map(_fut, deferred):
+            _ex2 = _cf2.ThreadPoolExecutor(max_workers=5)
+            try:
+                _futs2 = []
+                for d in deferred:
+                    if _abort_requested():
+                        break
+                    _futs2.append(_ex2.submit(_fut, d))
+                for _f in _futs2:
+                    try:
+                        _r = _f.result()
+                    except Exception:
+                        _r = None
                     if not _r:
                         continue
                     d, s, e, nm, ad, snm = _r
                     rows.append((d['tid'], d['srv_title'] or snm or 'Unknown Show', s, e,
                                  d['ep_title'] or nm, d['air_date'] or ad,
                                  d['watched'], d['avail'], d['last']))
+            finally:
+                try:
+                    _ex2.shutdown(wait=True, cancel_futures=True)
+                except TypeError:
+                    _ex2.shutdown(wait=True)
         except:
             pass
     try:
@@ -1462,13 +1497,31 @@ def _sync_up_next(api, c):
             from resources.lib.api.tmdb_api import get_tmdb_item_details as _gtd
             import concurrent.futures as _cf
             def _nm(tid):
+                if _abort_requested():
+                    return ''
                 try:
                     d = _gtd(str(tid), 'tv', lightweight=True) or {}
                     return str(d.get('name') or '').strip()
                 except:
                     return ''
-            with _cf.ThreadPoolExecutor(max_workers=5) as _ex:
-                _names = {t: n for t, n in _ex.map(lambda r: (r[0], _nm(r[0])), _bad)}
+            _ex = _cf.ThreadPoolExecutor(max_workers=5)
+            try:
+                _futs = []
+                for r in _bad:
+                    if _abort_requested():
+                        break
+                    _futs.append((r[0], _ex.submit(_nm, r[0])))
+                _names = {}
+                for _tid, _f in _futs:
+                    try:
+                        _names[_tid] = _f.result()
+                    except Exception:
+                        pass
+            finally:
+                try:
+                    _ex.shutdown(wait=True, cancel_futures=True)
+                except TypeError:
+                    _ex.shutdown(wait=True)
             rows = [(r[0], _names.get(r[0]) or r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8]) for r in rows]
     except:
         pass
@@ -1541,14 +1594,24 @@ def _sync_up_next(api, c):
             import concurrent.futures as _cf3
             _det = {}
             try:
-                with _cf3.ThreadPoolExecutor(max_workers=10) as _ex:
-                    _fs = {_ex.submit(_ta.get_tmdb_item_details, r[0], 'tv',
-                                      lightweight=True, skip_localization=True): r for r in _stale}
-                    for _f in _fs:
+                _ex3 = _cf3.ThreadPoolExecutor(max_workers=10)
+                try:
+                    _fs = []
+                    for r in _stale:
+                        if _abort_requested():
+                            break
+                        _fs.append((r[0], _ex3.submit(_ta.get_tmdb_item_details, r[0], 'tv',
+                                                      lightweight=True, skip_localization=True)))
+                    for _tid, _f in _fs:
                         try:
-                            _det[_fs[_f][0]] = _f.result(timeout=20)
+                            _det[_tid] = _f.result(timeout=20)
                         except Exception:
-                            _det[_fs[_f][0]] = None
+                            _det[_tid] = None
+                finally:
+                    try:
+                        _ex3.shutdown(wait=True, cancel_futures=True)
+                    except TypeError:
+                        _ex3.shutdown(wait=True)
             except Exception:
                 _det = {}
             _fixed = []
@@ -1581,6 +1644,10 @@ def _sync_up_next(api, c):
             rows = [r for r in rows if id(r) not in _sids] + _fixed
     except Exception as e:
         xbmc.log(f'[PUNCHPLAY] Up Next local correction error: {e}', xbmc.LOGWARNING)
+
+    if _abort_requested():
+        xbmc.log('[PUNCHPLAY] Up Next aborted (Kodi closing) - keeping the previous list', xbmc.LOGINFO)
+        return 0
 
     rows = _enrich_air_dates(rows)
     c.execute("DELETE FROM punchplay_next_episodes")
@@ -1629,6 +1696,8 @@ def get_in_progress_tvshows_from_db():
 
 def _precache_up_next(items):
     try:
+        if _abort_requested():
+            return
         from resources.lib.api import tmdb_api
         import concurrent.futures
         ids = []
@@ -1639,17 +1708,29 @@ def _precache_up_next(items):
         if not ids:
             return
         def _fetch(tid):
+            if _abort_requested():
+                return
             try:
                 tmdb_api.get_tmdb_item_details(tid, 'tv')
             except:
                 pass
-        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
-            futs = [ex.submit(_fetch, t) for t in ids[:50]]
+        ex = concurrent.futures.ThreadPoolExecutor(max_workers=5)
+        try:
+            futs = []
+            for t in ids[:50]:
+                if _abort_requested():
+                    break
+                futs.append(ex.submit(_fetch, t))
             for f in concurrent.futures.as_completed(futs, timeout=20):
                 try:
                     f.result()
                 except:
                     pass
+        finally:
+            try:
+                ex.shutdown(wait=True, cancel_futures=True)
+            except TypeError:
+                ex.shutdown(wait=True)
     except:
         pass
 
