@@ -9,6 +9,7 @@ import base64
 import binascii
 import json
 import re
+import threading
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlencode
@@ -24,6 +25,14 @@ import store
 _DEVICE_CODE_URL = 'https://www.youtube.com/o/oauth2/device/code'
 _TOKEN_URL = 'https://www.youtube.com/o/oauth2/token'
 _TV_BROWSE_URL = 'https://www.youtube.com/youtubei/v1/browse'
+_TV_PLAYLIST_OPTIONS_URL = (
+    'https://www.youtube.com/youtubei/v1/playlist/get_add_to_playlist')
+_TV_EDIT_PLAYLIST_URL = (
+    'https://www.youtube.com/youtubei/v1/browse/edit_playlist')
+_TV_CREATE_PLAYLIST_URL = (
+    'https://www.youtube.com/youtubei/v1/playlist/create')
+_TV_ACCOUNTS_URL = (
+    'https://www.youtube.com/youtubei/v1/account/accounts_list')
 _TV_HOME_URL = 'https://www.youtube.com/tv'
 _MANUAL_ACTIVATE_URL = 'https://yt.be/activate'
 _QR_ACTIVATE_PREFIX = 'https://youtube.com/qr/activate/'
@@ -32,6 +41,7 @@ _SCOPE = ('http://gdata.youtube.com '
 _GRANT_TYPE_DEVICE = 'http://oauth.net/grant_type/device/1.0'
 _PROVIDER_CACHE_SECONDS = 10 * 60 * 60
 _STALE_PROVIDER_SECONDS = 30 * 24 * 60 * 60
+_DEVICE_LOCK = threading.Lock()
 _TV_CLIENT_NAME = 'TVHTML5'
 _TV_CLIENT_NAME_ID = '7'
 _TV_CLIENT_VERSION_FALLBACK = '7.20260901.15.00'
@@ -225,6 +235,7 @@ def _valid_pending(pending):
         return False
     return bool(pending.get('device_code') and pending.get('user_code')
                 and pending.get('client_id') and pending.get('client_secret')
+                and pending.get('scope', _SCOPE) == _SCOPE
                 and expires_at > int(time.time()))
 
 
@@ -233,8 +244,161 @@ def status():
     if pending and not _valid_pending(pending):
         store.clear_oauth_pending()
         pending = {}
-    return {'connected': _valid_token(store.get_oauth_token()),
-            'pending': bool(pending)}
+    token = store.get_oauth_token()
+    return {'connected': _valid_token(token),
+            'pending': bool(pending),
+            'name': (token or {}).get('account_name') or '',
+            'page_id': (token or {}).get('page_id') or ''}
+
+
+def accounts():
+    """Personal and brand channels the linked Google account can use."""
+    payload = _tv_request(
+        access_token(), _TV_ACCOUNTS_URL,
+        extra={'accountReadMask': {'returnOwner': True,
+                                   'returnBrandAccounts': True,
+                                   'returnPersonaAccounts': False}},
+        page_id=_account_page_id())
+    found = []
+    for value in _walk(payload):
+        item = value.get('accountItem')
+        if not isinstance(item, dict):
+            continue
+        name = _text(item.get('accountName'))
+        if not name:
+            continue
+        page_id = ''
+        tokens = _nested(item, 'serviceEndpoint',
+                         'selectActiveIdentityEndpoint', 'supportedTokens')
+        for entry in tokens or []:
+            page_id = _nested(entry, 'pageIdToken').get('pageId') or ''
+            if page_id:
+                break
+        found.append({
+            'name': name,
+            'handle': _text(item.get('channelHandle')),
+            'page_id': str(page_id or ''),
+            'selected': bool(item.get('isSelected')),
+            'brand': bool(page_id),
+        })
+    return found
+
+
+def select_account(page_id, name=''):
+    """Persist the chosen channel; every account request then uses its page id."""
+    token = store.get_oauth_token()
+    if not _valid_token(token):
+        return False
+    token['page_id'] = str(page_id or '')
+    token['account_name'] = str(name or '')
+    token['account_chosen'] = True
+    store.set_oauth_token(token)
+    return True
+
+
+def _account_page_id():
+    try:
+        return str((store.get_oauth_token() or {}).get('page_id') or '')
+    except Exception:
+        return ''
+
+
+class PlaylistOptions(list):
+    """Playlist choices plus whether YouTube offers creating a new one."""
+
+    can_create = False
+
+
+def playlist_options(video_id):
+    """The account's YouTube playlists and whether each already holds the clip."""
+    video_id = str(video_id or '').strip()
+    if not video_id:
+        return PlaylistOptions()
+    payload = _tv_request(
+        access_token(), _TV_PLAYLIST_OPTIONS_URL,
+        extra={'videoIds': [video_id]}, page_id=_account_page_id())
+    found = PlaylistOptions()
+    seen = set()
+    for value in _walk(payload):
+        option = value.get('playlistAddToOptionRenderer')
+        if not isinstance(option, dict):
+            continue
+        playlist_id = str(option.get('playlistId') or '')
+        if not playlist_id or playlist_id == 'WL' or playlist_id in seen:
+            continue
+        seen.add(playlist_id)
+        found.append({
+            'id': playlist_id,
+            'title': _text(option.get('title')) or playlist_id,
+            'contains': str(
+                option.get('containsSelectedVideos') or '').upper() == 'ALL',
+        })
+    # The TV client only offers creation when its menu carries the endpoint;
+    # without it the server rejects playlist/create rather than exposing it.
+    found.can_create = _contains(payload, 'createPlaylistEndpoint')
+    return found
+
+
+def _created_playlist_id(payload):
+    top = str((payload or {}).get('playlistId') or '')
+    if top:
+        return top
+    for node in _walk(payload):
+        if not isinstance(node, dict):
+            continue
+        for key in ('browseEndpoint', 'watchEndpoint'):
+            endpoint = node.get(key)
+            if isinstance(endpoint, dict) and endpoint.get('playlistId'):
+                return str(endpoint['playlistId'])
+        if node.get('playlistId'):
+            return str(node['playlistId'])
+    return ''
+
+
+def create_playlist(title):
+    """Create a private playlist in the signed-in account and return its id."""
+    title = str(title or '').strip()
+    if not title:
+        raise AccountError('Playlist name is empty')
+    payload = _tv_request(
+        access_token(), _TV_CREATE_PLAYLIST_URL,
+        extra={'title': title, 'description': '', 'privacyStatus': 'PRIVATE'},
+        page_id=_account_page_id())
+    playlist_id = _created_playlist_id(payload)
+    if not playlist_id:
+        raise AccountError('YouTube did not return the new playlist id')
+    return playlist_id
+
+
+def edit_video_playlists(video_id, adds=(), removes=()):
+    """Add or remove one clip in the signed-in account's YouTube playlists."""
+    video_id = str(video_id or '').strip()
+    if not video_id:
+        return {'added': 0, 'removed': 0}
+    token = access_token()
+    page_id = _account_page_id()
+    added = removed = 0
+    for playlist_id in adds or ():
+        playlist_id = str(playlist_id or '').strip()
+        if not playlist_id:
+            continue
+        _tv_request(token, _TV_EDIT_PLAYLIST_URL, extra={
+            'playlistId': playlist_id,
+            'actions': [{'action': 'ACTION_ADD_VIDEO',
+                         'addedVideoId': video_id}],
+        }, page_id=page_id)
+        added += 1
+    for playlist_id in removes or ():
+        playlist_id = str(playlist_id or '').strip()
+        if not playlist_id:
+            continue
+        _tv_request(token, _TV_EDIT_PLAYLIST_URL, extra={
+            'playlistId': playlist_id,
+            'actions': [{'action': 'ACTION_REMOVE_VIDEO_BY_VIDEO_ID',
+                         'removedVideoId': video_id}],
+        }, page_id=page_id)
+        removed += 1
+    return {'added': added, 'removed': removed}
 
 
 def pending_device_link():
@@ -254,25 +418,33 @@ def pending_device_link():
 
 
 def start_device_link():
-    provider = tv_provider()
-    status_code, payload = _request(_DEVICE_CODE_URL, json_body={
-        'client_id': provider['client_id'],
-        'device_id': _device_id(),
-        'model_name': 'ytlr::',
-        'scope': _SCOPE,
-    })
-    if (status_code < 200 or status_code >= 300) and \
-            str(payload.get('error') or '') in ('invalid_client',
-                                               'unauthorized_client'):
-        store.clear_auth_provider()
-        provider = tv_provider(force_refresh=True)
-        status_code, payload = _request(_DEVICE_CODE_URL, json_body={
-            'client_id': provider['client_id'],
-            'device_id': _device_id(),
-            'model_name': 'ytlr::',
-            'scope': _SCOPE,
-        })
+    # Two quick "connect" taps used to request two device codes: the second
+    # overwrote the first, so the code the viewer had approved was no longer
+    # the one being polled. Reuse the pending link and create codes under a lock.
+    with _DEVICE_LOCK:
+        pending = store.get_oauth_pending()
+        if _valid_pending(pending):
+            return pending
+
+        def request_code(provider):
+            return _request(_DEVICE_CODE_URL, json_body={
+                'client_id': provider['client_id'],
+                'device_id': _device_id(),
+                'model_name': 'ytlr::',
+                'scope': _SCOPE,
+            })
+
+        provider = tv_provider()
+        status_code, payload = request_code(provider)
+        if (status_code < 200 or status_code >= 300) and \
+                str(payload.get('error') or '') in ('invalid_client',
+                                                   'unauthorized_client'):
+            store.clear_auth_provider()
+            provider = tv_provider(force_refresh=True)
+            status_code, payload = request_code(provider)
     if status_code < 200 or status_code >= 300:
+        _log('device code request failed: HTTP {0} {1}'.format(
+            status_code, _error_message(payload)), xbmc.LOGWARNING, always=True)
         raise AccountError(_error_message(
             payload, 'Could not generate YouTube TV activation code'))
     device_code = payload.get('device_code')
@@ -293,7 +465,7 @@ def start_device_link():
         'scope': _SCOPE,
     }
     store.set_oauth_pending(pending)
-    _log('device code issued for activation')
+    _log('device code issued for activation', always=True)
     return pending
 
 
@@ -317,6 +489,8 @@ def poll_pending_once():
         refresh_token = payload.get('refresh_token')
         if not refresh_token:
             store.clear_oauth_pending()
+            _log('authorisation approved but no refresh token returned',
+                 xbmc.LOGWARNING, always=True)
             return {'state': 'failed',
                     'message': 'YouTube did not return a refresh token'}
         store.set_oauth_token({
@@ -328,7 +502,7 @@ def poll_pending_once():
             'scope': _SCOPE,
         })
         store.clear_oauth_pending()
-        _log('account authorised')
+        _log('account authorised', always=True)
         try:
             from account import qr_login
             qr_login.cleanup()
@@ -344,6 +518,8 @@ def poll_pending_once():
         pending['next_poll_at'] = now + interval
         store.set_oauth_pending(pending)
         return {'state': 'waiting'}
+    _log('token exchange failed: HTTP {0} {1}'.format(
+        status_code, _error_message(payload)), xbmc.LOGWARNING, always=True)
     store.clear_oauth_pending()
     return {'state': 'failed', 'message': _error_message(payload)}
 
@@ -362,6 +538,8 @@ def access_token():
         'grant_type': 'refresh_token',
     })
     if status_code < 200 or status_code >= 300 or not payload.get('access_token'):
+        _log('token refresh failed: HTTP {0} {1}'.format(
+            status_code, _error_message(payload)), xbmc.LOGWARNING, always=True)
         raise AccountError(_error_message(payload, 'Could not refresh YouTube login'))
     token.update({'access_token': payload['access_token'],
                   'expires_at': now + int(payload.get('expires_in', 3600))})
@@ -848,14 +1026,18 @@ def _update_identity(token):
                 break
     except (KeyError, TypeError, IndexError):
         page_id = ''
+    selected_name = _text(selected.get('accountName')) if selected else ''
     stored = store.get_oauth_token()
     if stored:
-        stored['page_id'] = page_id
+        if not stored.get('account_chosen'):
+            stored['page_id'] = page_id
+            if selected_name:
+                stored['account_name'] = selected_name
         stored['account_ready'] = bool(accounts)
         store.set_oauth_token(stored)
     _log('identity resolved: {0} account(s)'.format(len(accounts)),
          always=True)
-    return page_id
+    return stored.get('page_id', page_id) if stored else page_id
 
 
 def _browse(token, browse_id, params='', lang='', country=''):

@@ -126,8 +126,11 @@ def _is_channel(item):
 def _adapt_items(entries):
     items = []
     seen = set()
+    unplayable = store.unplayable_ids()
     for entry in entries or []:
         if entry.get('is_paid') or _is_ad(entry):
+            continue
+        if str(entry.get('video_id') or '') in unplayable:
             continue
         item = adapt(entry)
         if not item:
@@ -474,7 +477,8 @@ class ShelfScreen(Screen):
                          if item and not item.get('payload', {}).get('is_paid')]
                 self.rows = grid_rows(self.title, items)
             if not self.rows:
-                needs_account = (self.source in ('subscriptions', 'library')
+                needs_account = (self.source in
+                                 ('home', 'subscriptions', 'library')
                                  or self.browse_id in (
                                      'FEhistory', 'FEmy_youtube',
                                      'FEplaylist_aggregation'))
@@ -759,9 +763,11 @@ class AccountScreen(Screen):
         actions = []
         if account.get('connected'):
             actions = [
-                {'kind': 'action', 'title': config.T(32125) or 'Sync now',
-                 'icon': 'account', 'action': 'sync',
+                {'kind': 'action', 'title': config.T(32599) or 'Switch YouTube account',
+                 'icon': 'account', 'action': 'switch_account',
                  'plot': account.get('name') or ''},
+                {'kind': 'action', 'title': config.T(32125) or 'Sync now',
+                 'icon': 'account', 'action': 'sync', 'plot': ''},
                 {'kind': 'action', 'title': config.T(32513) or 'Blocked artists',
                  'icon': 'settings', 'action': 'blocked'},
                 {'kind': 'action', 'title': config.T(32126) or 'Disconnect',
@@ -805,54 +811,117 @@ class BlockedArtistsScreen(Screen):
 
 
 class VideoListScreen(Screen):
-    def fetch(self):
+    REST_PAGES = 10
+
+    def __init__(self, title):
+        super().__init__(title)
+        self._seen = set()
+        self._lock = threading.Condition()
+        self._gen = 0
+        self._done = threading.Event()
+        self._done.set()
+        self._worker_gen = None
+
+    def fetch(self, page=1):
         return []
 
     def open(self):
+        with self._lock:
+            self._gen += 1
+            gen = self._gen
+            self._seen = set()
+            self._done.clear()
+            self._worker_gen = None
         try:
-            entries = self.fetch()
+            entries = self.fetch(1)
         except Exception as exc:
             config.log('TV UI {} failed: {}'.format(self.title, exc))
             entries = []
         items = _adapt_items(entries)
+        self._seen.update(_item_key(item) for item in items)
         self.rows = grid_rows(self.title, items)
         if not self.rows:
             self.message = config.T(32545) or 'No videos found'
         return self
+
+    def load_rest(self):
+        with self._lock:
+            gen = self._gen
+            if self._worker_gen == gen:
+                return
+            self._worker_gen = gen
+        try:
+            entries = self.fetch(self.REST_PAGES)
+            fresh = []
+            with self._lock:
+                if gen != self._gen:
+                    return
+                for item in _adapt_items(entries):
+                    key = _item_key(item)
+                    if key in self._seen:
+                        continue
+                    self._seen.add(key)
+                    fresh.append(item)
+                if fresh:
+                    self.rows.extend(grid_rows('', fresh))
+                    self._lock.notify_all()
+        except Exception as exc:
+            config.log('TV UI {} rest failed: {}'.format(self.title, exc))
+        finally:
+            with self._lock:
+                if gen == self._gen:
+                    self._done.set()
+                    self._lock.notify_all()
+                if self._worker_gen == gen:
+                    self._worker_gen = None
+
+    def can_grow(self):
+        return not self._done.is_set()
+
+    def ensure(self, index):
+        deadline = time.time() + 3.0
+        with self._lock:
+            while len(self.rows) <= index and not self._done.is_set():
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    break
+                self._lock.wait(remaining)
 
 
 class TrendingScreen(VideoListScreen):
     def __init__(self):
         super().__init__(config.T(32101) or 'Trending')
 
-    def fetch(self):
+    def fetch(self, page=1):
         query = localization.trending_query(constants.trending_category())
         # Same amount as the prefetch, so the warmed cache key is reused.
         return yt.trending_videos(
-            query, limit=lists.rows_to_fetch(constants.results_per_page()))
+            query,
+            limit=lists.rows_to_fetch(page * constants.results_per_page()))
 
 
 class RandomMusicScreen(VideoListScreen):
     def __init__(self):
         super().__init__(config.T(32102) or 'Random music')
 
-    def fetch(self):
+    def fetch(self, page=1):
         entries = list(yt.trending_videos(
             localization.category_query('music'),
-            limit=max(lists.rows_to_fetch(constants.results_per_page()),
+            limit=max(lists.rows_to_fetch(
+                          page * constants.results_per_page()),
                       _RANDOM_MUSIC_FLOOR)))
         random.SystemRandom().shuffle(entries)
-        return entries[:40]
+        return entries[:max(40, page * constants.results_per_page())]
 
 
 class TrailersScreen(VideoListScreen):
     def __init__(self):
         super().__init__(config.T(32104) or 'Trailers')
 
-    def fetch(self):
+    def fetch(self, page=1):
         return yt.trailer_videos(
             localization.trailer_query(),
-            limit=lists.rows_to_fetch(constants.results_per_page()))
+            limit=lists.rows_to_fetch(page * constants.results_per_page()))
 
 
 class ChartsScreen(Screen):
@@ -1124,7 +1193,7 @@ def rail_entries():
     if _enabled('trailers'):
         add('trailers', config.T(32104) or 'Trailers', 'tv',
             {'type': 'trailers'})
-    if _enabled('explore'):
+    if _enabled('explore') and _enabled('music'):
         add('music', config.T(32540) or 'Music', 'music',
             {'type': 'browse', 'browse_id': 'FEtopics_music'})
     if _enabled('charts'):
@@ -1134,7 +1203,7 @@ def rail_entries():
         for key, label_id, icon_name, browse_id in TOPIC_ROWS:
             if key == 'music':
                 continue
-            if key == 'live' and not _enabled('live'):
+            if not _enabled(key):
                 continue
             add(browse_id, config.T(label_id) or browse_id, icon_name,
                 {'type': 'browse', 'browse_id': browse_id})

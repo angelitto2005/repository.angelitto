@@ -11,6 +11,7 @@ YouTube personalizes (Home, Music, ...) therefore arrive personalized by
 themselves when an account is connected; nothing is made up here.
 """
 import re
+import time
 from urllib.parse import unquote
 
 import config
@@ -84,6 +85,27 @@ def _thumbnail_sources(node):
         if url:
             urls.append(url)
     return urls
+
+
+def _best_image(node):
+    """Largest URL from a thumbnails/sources image node."""
+    if not isinstance(node, dict):
+        return ''
+    best_url = ''
+    best_area = -1
+    for source in list(node.get('thumbnails') or []) + list(
+            node.get('sources') or []):
+        if not isinstance(source, dict) or not source.get('url'):
+            continue
+        try:
+            area = (int(source.get('width') or 0) *
+                    int(source.get('height') or 0))
+        except (TypeError, ValueError):
+            area = 0
+        if area >= best_area:
+            best_area = area
+            best_url = str(source['url'])
+    return best_url
 
 
 def _command_target(command):
@@ -1511,6 +1533,49 @@ def subscription_shelves():
         config.log('tv subscription shelves failed: {}'.format(
             str(exc)[:140]))
         return []
+
+
+_CHANNEL_ART_VERSION = 1
+_CHANNEL_ART_MEMO = {}
+_CHANNEL_ART_RETRY = 120
+
+
+def _channel_header_art(payload):
+    for node in ys._walk(payload):
+        header = node.get('channelHeaderRenderer')
+        if isinstance(header, dict):
+            art = _best_image(header.get('backgroundImage'))
+            if art:
+                return art
+    return ''
+
+
+@cache_function(cache_duration(7 * 24 * 60), stale=True)
+def _cached_channel_art(channel_id, locale, version):
+    client_version, visitor, body = _context(channel_id)
+    art = _channel_header_art(_post(_BROWSE_URL, body, client_version, visitor))
+    if not art:
+        raise ys.AccountError('YouTube TV returned no channel art')
+    return art
+
+
+def channel_art(channel_id):
+    """Wide channel artwork from the TV channel page, cached for a week."""
+    channel_id = str(channel_id or '')
+    if not channel_id.startswith('UC'):
+        return ''
+    now = time.time()
+    cached = _CHANNEL_ART_MEMO.get(channel_id)
+    if cached and (cached[0] or now - cached[1] < _CHANNEL_ART_RETRY):
+        return cached[0]
+    art = ''
+    try:
+        art = _cached_channel_art(
+            channel_id, localization.cache_key(), _CHANNEL_ART_VERSION)
+    except Exception as exc:
+        config.log('tv channel art failed: {}'.format(str(exc)[:120]))
+    _CHANNEL_ART_MEMO[channel_id] = (art, now)
+    return art
 
 
 @cache_function(cache_duration(30), stale=True)

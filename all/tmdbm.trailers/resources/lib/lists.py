@@ -185,8 +185,25 @@ def queue_play_url(entry):
 
 
 def playlist_item(entry):
-    entry = entry or {}
+    entry = dict(entry or {})
     vid = video_id(entry.get('video_id'))
+    # The playlist ListItem is written once, so anything the context row
+    # lacked shows empty for the whole session. The metadata cache already
+    # holds what earlier listings/visits fetched - reading it is free.
+    known = store.get_yt_meta(vid) or {}
+    if known:
+        entry['channel'] = entry.get('channel') or known.get('channel') or ''
+        entry['channel_id'] = (entry.get('channel_id')
+                               or known.get('channel_id') or '')
+        entry['views'] = entry.get('views') or known.get('views') or ''
+        entry['vdate'] = entry.get('vdate') or known.get('published') or ''
+        entry['snippet'] = (entry.get('snippet')
+                            or known.get('description') or '')
+        if not entry.get('duration'):
+            try:
+                entry['duration'] = int(known.get('duration') or 0)
+            except (TypeError, ValueError):
+                pass
     title = clean_title(entry.get('title')) or vid or ''
     li = xbmcgui.ListItem(label=title)
     image = image_url(entry.get('image'), vid)
@@ -323,17 +340,32 @@ def open_channel_window(channel_url, title=''):
     xbmc.executebuiltin('ActivateWindow(Videos,{})'.format(target))
 
 
-def _song_menus(entry, vid, in_watch_later=False):
+def _song_menus(entry, vid, in_watch_later=False, channel_actions=True,
+                play_actions=True):
     entry = entry or {}
     menus = []
+    if play_actions and vid and not entry.get('is_live'):
+        menus.append((
+            '[B][COLOR FF00CED1]{}[/COLOR][/B]'.format(
+                config.T(32588) or 'Play (choose quality)'),
+            'PlayMedia({})'.format(play_url(entry, 'play_quality'))))
+        _audio_on = config.get_bool('audio_only', False)
+        menus.append((
+            '[B][COLOR FF00CED1]{}[/COLOR][/B]'.format(
+                (config.T(32591) or 'Play (with video)') if _audio_on
+                else (config.T(32590) or 'Play (audio only)')),
+            'PlayMedia({})'.format(play_url(
+                entry, 'play_as',
+                {'audio_only': '0' if _audio_on else '1'}))))
     channel_url = ''
     channel_id = _menu_channel_id(entry, vid)
     if channel_id:
         channel_url = 'https://www.youtube.com/channel/' + channel_id
-        menus.append((
-            '[B][COLOR FF00CED1]{}[/COLOR][/B]'.format(config.T(32152)),
-            run_plugin('go_channel', {'channel_url': channel_url,
-                                      'title': entry.get('channel') or ''})))
+        if channel_actions:
+            menus.append((
+                '[B][COLOR FF00CED1]{}[/COLOR][/B]'.format(config.T(32152)),
+                run_plugin('go_channel', {'channel_url': channel_url,
+                                          'title': entry.get('channel') or ''})))
         known = _menu_is_subscribed(channel_url)
         menus.append((
             '[B][COLOR {}]{}[/COLOR][/B]'.format(
@@ -345,9 +377,10 @@ def _song_menus(entry, vid, in_watch_later=False):
                         'image': ''})))
     elif vid:
         # Channel still unknown at build time: the action decides when clicked.
-        menus.append((
-            '[B][COLOR FF00CED1]{}[/COLOR][/B]'.format(config.T(32152)),
-            run_plugin('go_channel', {'video_id': vid})))
+        if channel_actions:
+            menus.append((
+                '[B][COLOR FF00CED1]{}[/COLOR][/B]'.format(config.T(32152)),
+                run_plugin('go_channel', {'video_id': vid})))
         menus.append((
             '[B][COLOR FF00CED1]{}[/COLOR][/B]'.format(config.T(32309)),
             run_plugin('sub_channel', {'video_id': vid})))
@@ -357,6 +390,10 @@ def _song_menus(entry, vid, in_watch_later=False):
                           run_plugin('watch_later_add', entry_params(entry))))
         menus.append(('[B][COLOR yellow]{}[/COLOR][/B]'.format(config.T(32110)),
                       run_plugin('local_playlist_add', entry_params(entry))))
+        menus.append((
+            '[B][COLOR FF00CED1]{}[/COLOR][/B]'.format(
+                config.T(32592) or 'Add to YouTube playlist'),
+            run_plugin('yt_playlist_add', {'video_id': vid})))
         _is_blocked = _menu_is_blocked(vid)
         if _is_blocked:
             menus.append(('[B][COLOR FF00FF7F]{}[/COLOR][/B]'.format(config.T(32157)),
@@ -808,9 +845,11 @@ def entry_params(entry):
     return query
 
 
-def play_url(entry, mode='play'):
+def play_url(entry, mode='play', extra=None):
     query = _with_image(entry_params(entry), entry)
     query['mode'] = mode
+    if extra:
+        query.update(extra)
     return router.BASE_URL + '?' + urlencode(query)
 
 
@@ -1023,6 +1062,15 @@ def artist_from_title(title):
     return artist
 
 
+def filter_unplayable(entries):
+    entries = list(entries or [])
+    ids = store.unplayable_ids()
+    if not ids:
+        return entries
+    return [entry for entry in entries
+            if str((entry or {}).get('video_id') or '') not in ids]
+
+
 def filter_blocked(entries, name_key='channel'):
     """Drop the rows a block rule hides.
 
@@ -1041,11 +1089,14 @@ def filter_blocked(entries, name_key='channel'):
     entries = list(entries or [])
     channel_keys = store.get_blocked_keys(store.KIND_CHANNEL)
     artist_keys = store.get_blocked_keys(store.KIND_ARTIST)
-    if not channel_keys and not artist_keys:
+    unplayable = store.unplayable_ids()
+    if not channel_keys and not artist_keys and not unplayable:
         return entries
     out = []
     for entry in entries:
         entry = entry or {}
+        if str(entry.get('video_id') or '') in unplayable:
+            continue
         artist = artist_from_title(entry.get('title'))
         if artist and store.is_name_blocked(artist, artist_keys):
             continue
@@ -1199,6 +1250,7 @@ def paged(fetch, builder, mode, params=None, page=1, content='videos',
             source = []
             break
         source = raw
+        source = filter_unplayable(source)
         if blocked:
             # before the slice, otherwise a blocked artist shortens the page
             # and the Next page button walks into nothing

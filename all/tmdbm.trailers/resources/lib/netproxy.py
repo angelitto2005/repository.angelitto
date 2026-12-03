@@ -1,4 +1,4 @@
-"""The optional upstream proxy from Settings > Maintenance > Network.
+"""The optional upstream proxy from Settings > Proxy.
 
 Everything the add-on fetches goes through it: YouTube requests, sign-in,
 subtitles, thumbnails and, when enabled, video. Stock Kodi's Python has no
@@ -13,7 +13,7 @@ import socketserver
 import struct
 import threading
 import time
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 from urllib.request import ProxyHandler, build_opener, urlopen as _urlopen
 
 import config
@@ -25,6 +25,8 @@ Proxy = collections.namedtuple(
 _HTTP_PROXY = re.compile(r'^https?://', re.I)
 _IMAGE_HOST = re.compile(
     r'(^|\.)(ytimg|ggpht)\.com$|^[a-z]+\d+\.googleusercontent\.com$')
+_LOCAL_RELAY = re.compile(
+    r'^https?://(?:127\.0\.0\.1|localhost)(?::\d+)?/(.+)$', re.I)
 
 _CACHE = {'ts': 0.0, 'proxy': None}
 _CACHE_SECS = 2.0
@@ -187,13 +189,32 @@ def relay_port():
     return port
 
 
+def _unwrap_relay(url):
+    """The original URL behind one of our old loopback relay addresses.
+
+    Relay addresses are stored in history and list caches, but the service
+    gets a fresh port on every Kodi start. Without this, those saved pictures
+    kept pointing at a dead port and Kodi logged connect/timeout errors.
+    """
+    match = _LOCAL_RELAY.match(url)
+    if not match:
+        return url
+    inner = unquote(match.group(1)).replace('&amp;', '&')
+    if inner.startswith(('http://', 'https://')):
+        return inner
+    return url
+
+
 def relay_image(url):
     """A YouTube picture's loopback relay address; other pictures unchanged."""
     url = str(url or '')
-    if not url or configured() is None:
+    if not url:
         return url
     if url.startswith('//'):
         url = 'https:' + url
+    url = _unwrap_relay(url)
+    if configured() is None:
+        return url
     if _HTTP_PROXY.match(url):
         host = url.split('://', 1)[1].split('/', 1)[0].split('@')[-1]
         host = host.split(':', 1)[0].strip('[]').lower()

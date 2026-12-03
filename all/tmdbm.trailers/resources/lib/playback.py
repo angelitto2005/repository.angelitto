@@ -15,6 +15,12 @@ def _int_or_none(value):
         return None
 
 
+def _bool_or_none(value):
+    if value is None or str(value) == '':
+        return None
+    return str(value).lower() in ('1', 'true', 'yes', 'on')
+
+
 def play_kwargs(params):
     return {
         'title': params.get('title'),
@@ -34,6 +40,8 @@ def play_kwargs(params):
         'dur': _int_or_none(params.get('dur')),
         'snippet': params.get('snippet'),
         'image': params.get('image'),
+        'audio_only': _bool_or_none(params.get('audio_only')),
+        'max_res': _int_or_none(params.get('max_res')),
     }
 
 

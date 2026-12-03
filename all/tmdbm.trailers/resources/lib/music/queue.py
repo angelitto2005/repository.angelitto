@@ -401,6 +401,20 @@ def extend_tracks(entries, started):
     return fresh
 
 
+def update_tracks(tracks, started):
+    """Replace the tracks with enriched metadata, keeping the running order.
+
+    Only when the same queue is still active: a queue that advanced or was
+    re-armed meanwhile must not be overwritten.
+    """
+    state = active()
+    if not state.get('tracks') or state.get('started') != started:
+        return False
+    state['tracks'] = [_compact(track) for track in tracks or []]
+    store.set_state(_QUEUE_KEY, state)
+    return True
+
+
 def active():
     return store.get_state(_QUEUE_KEY)
 

@@ -278,6 +278,59 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         except Exception:
             pass
 
+    def _mpd_path(self, raw):
+        """Map /mpd/<id>.mpd (what Kodi and ISA get) to the temp file.
+
+        A bare URL path instead of /special://temp/...: the latter made
+        Kodi's CCurlFile::Stat on the resolved item wait out its whole 20 s
+        timeout once (kodi.log: 'Stat ... Failed: Timeout was reached'), and
+        the item only opened after that.
+        """
+        if not raw.startswith('mpd/') or not raw.endswith('.mpd'):
+            return None
+        vid = raw[4:-4]
+        if not vid or not all(c.isalnum() or c in '_-' for c in vid):
+            return None
+        return 'special://temp/yt_{}.mpd'.format(vid)
+
+    def _serve_mpd(self, raw, body=True):
+        canonical = self._mpd_path(raw)
+        if canonical:
+            raw = canonical
+        local_path = xbmcvfs.translatePath(raw)
+        payload = _mpd_from_memory(raw)
+        if payload is None and os.path.exists(local_path):
+            try:
+                with open(local_path, 'rb') as f:
+                    payload = f.read()
+            except Exception:
+                payload = None
+        if payload is None:
+            # nothing to serve: a plain 404 keeps ISA and the log calm
+            # instead of an unreadable file raised inside the handler
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/dash+xml')
+        self.send_header('Content-Length', str(len(payload)))
+        self.end_headers()
+        if body:
+            self.wfile.write(payload)
+
+    def do_HEAD(self):
+        raw = self.path.lstrip('/')
+        if raw == '__tmdbm_ping':
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/plain')
+            self.send_header('Content-Length', '2')
+            self.end_headers()
+            return
+        if self._mpd_path(raw) or (raw.startswith('special://')
+                                   and raw.endswith('.mpd')):
+            self._serve_mpd(raw, body=False)
+            return
+        self.send_error(404)
+
     def do_GET(self):
         global _proxy_last_req
         _proxy_last_req = time.time()
@@ -291,25 +344,14 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             self.wfile.write(b'ok')
             return
 
+        if self._mpd_path(raw):
+            self._serve_mpd(raw)
+            return
+
         if raw.startswith('special://'):
             local_path = xbmcvfs.translatePath(raw)
             if raw.endswith('.mpd'):
-                payload = _mpd_from_memory(raw)
-                if payload is None and os.path.exists(local_path):
-                    try:
-                        with open(local_path, 'rb') as f:
-                            payload = f.read()
-                    except Exception:
-                        payload = None
-                if payload is None:
-                    # nothing to serve: a plain 404 keeps ISA and the log calm
-                    # instead of an unreadable file raised inside the handler
-                    self.send_error(404)
-                    return
-                self.send_response(200)
-                self.send_header('Content-Type', 'application/dash+xml')
-                self.end_headers()
-                self.wfile.write(payload)
+                self._serve_mpd(raw)
                 return
 
             if raw.endswith('.m3u8'):
@@ -1945,7 +1987,13 @@ _RES_HEIGHTS = {'720p': 720, '1080p': 1080, '2160p': 2160,
                  '2160p (4k)': 2160}
 
 
+_PLAY_OVERRIDES = {'audio_only': None, 'max_res': None, 'quality': None}
+
+
 def _audio_only():
+    override = _PLAY_OVERRIDES.get('audio_only')
+    if override is not None:
+        return override
     try:
         raw = str(_get_setting('audio_only', '') or '').strip().lower()
         return raw in ('true', '1', 'on', 'yes')
@@ -1965,6 +2013,9 @@ def _max_res_height():
     for it. The screen only decides the Auto mode.
     """
     raw = str(_get_setting('trailer_max_res', '') or '').strip()
+    override = _PLAY_OVERRIDES.get('max_res')
+    if override:
+        return int(override)
     low = raw.lower()
     if low in _RES_HEIGHTS:
         height = _RES_HEIGHTS[low]
@@ -2173,8 +2224,11 @@ def _fps_cache_store(video_id, format_id, fps):
         pass
 
 
-def _build_mpd(data, proxy_base='', video_id=''):
+def _build_mpd(data, proxy_base='', video_id='', subs_base=None):
     from collections import defaultdict
+
+    if subs_base is None:
+        subs_base = proxy_base
 
     duration = data.get('duration', 0) or 0
     if not duration:
@@ -2184,29 +2238,48 @@ def _build_mpd(data, proxy_base='', video_id=''):
                 break
     groups = defaultdict(list)
     audio_only = _audio_only()
+    picked = _PLAY_OVERRIDES.get('quality')
+
+    def _pick_match(fmt):
+        if not picked:
+            return False
+        fid = str(picked.get('format_id') or '')
+        if fid and str(fmt.get('format_id') or '') == fid:
+            return True
+        if fmt.get('height', 0) != picked.get('height'):
+            return False
+        if picked.get('fps') and fmt.get('fps') != picked.get('fps'):
+            return False
+        vc = str(picked.get('vcodec') or '')
+        return bool(vc) and str(fmt.get('vcodec') or '').startswith(vc[:4])
+
     # YouTube has NO h264 above 1080p - 1440p/2160p exist only as VP9 (webm)
     # or AV1. VP9 groups are included ONLY when the user explicitly selects
-    # the 4K cap (opt-in; older/weaker devices should stay on 720/1080).
-    allow_vp9 = _max_res_height() >= 2160
+    # the 4K cap; an explicit per-stream pick overrides the cap.
+    allow_vp9 = picked is not None or _max_res_height() >= 2160
     for fmt in data.get('formats', []):
         if 'container' not in fmt:
             continue
         container = fmt['container']
         if container == 'mp4_dash':
             if fmt['vcodec'] != 'none':
-                if fmt['vcodec'].startswith('av01'):
+                if fmt['vcodec'].startswith('av01') and not _pick_match(fmt):
                     continue
             else:
                 groups['audio/mp4'].append(fmt)
         elif container == 'm4a_dash':
             groups['audio/mp4'].append(fmt)
 
-    cap_height = _max_res_height()
+    cap_height = int(picked.get('height') or 0) if picked else _max_res_height()
     target_height = cap_height
 
     def _is_video_codec(fmt):
         vc = fmt.get('vcodec', 'none')
-        if vc == 'none' or vc.startswith('av01'):
+        if vc == 'none':
+            return False
+        if picked:
+            return _pick_match(fmt)
+        if vc.startswith('av01'):
             return False
         if not allow_vp9 and vc.startswith('vp'):
             return False
@@ -2405,7 +2478,7 @@ def _build_mpd(data, proxy_base='', video_id=''):
 
     captions = _playback_captions(data)
     for index, track in enumerate(captions):
-        url = fix_url(proxy_base + track['url'])
+        url = fix_url(subs_base + track['url'])
         flag = 'yes' if track.get('default') else 'no'
         label = track.get('label') or track.get('lang') or ''
         mpd += ('\n<AdaptationSet id="subs_{i}" contentType="text" '
@@ -2606,16 +2679,27 @@ def _cached_extract(video_id):
         return None
     if not isinstance(data, dict) or not data.get('formats'):
         return None
-    try:
-        ok, _bad = _check_urls_servable(data)
-    except Exception:
-        return None
-    if not ok:
+    # The taint these probes look for is baked into the URL at extraction
+    # time; once a set was verified it stays clean for the life of the cache
+    # file. Re-probing on every playback cost two googlevideo round trips
+    # (~0.3-0.8 s) before the manifest could even be built.
+    if not data.get('_verified_at'):
         try:
-            _os.remove(path)
+            ok, _bad = _check_urls_servable(data)
+        except Exception:
+            return None
+        if not ok:
+            try:
+                _os.remove(path)
+            except Exception:
+                pass
+            return None
+        data['_verified_at'] = time.time()
+        try:
+            with open(path, 'wb') as _fh:
+                _pk.dump(data, _fh)
         except Exception:
             pass
-        return None
     _log('Extraction cache hit: {} ({} formats)'.format(video_id, len(data.get('formats') or [])), always=True)
     return data
 
@@ -2625,6 +2709,9 @@ def _store_extract(video_id, data):
     import pickle as _pk
     if not isinstance(data, dict) or not data.get('formats'):
         return
+    # Every path that reaches here ran _check_urls_servable already (fast
+    # extract, authenticated extract, or a previous cache hit).
+    data.setdefault('_verified_at', time.time())
     try:
         path = _os.path.join(_extract_cache_dir(), '{}.bin'.format(video_id))
         with open(path, 'wb') as _fh:
@@ -2640,6 +2727,96 @@ def _store_extract(video_id, data):
                 pass
     except Exception:
         pass
+
+
+def _codec_family(vcodec):
+    vc = str(vcodec or '').lower()
+    if vc.startswith(('av01', 'av1')):
+        return 'av1'
+    if vc.startswith(('vp9', 'vp09', 'vp8')):
+        return 'vp9'
+    if vc.startswith(('avc', 'h264')):
+        return 'h264'
+    return vc.split('.')[0] or vc
+
+
+def _codec_name(vcodec):
+    family = _codec_family(vcodec)
+    return {'av1': 'AV1', 'vp9': 'VP9', 'h264': 'H.264 (AVC)'}.get(
+        family, str(vcodec or '').upper())
+
+
+def _quality_label(height, fps, vcodec, bitrate):
+    text = '{}p{}'.format(height, fps) if fps and fps > 30 else '{}p'.format(height)
+    codec = _codec_name(vcodec)
+    if codec:
+        text += ' \u2022 ' + codec
+    if bitrate:
+        text += ' \u2022 {:.1f} Mbps'.format(bitrate / 1000000.0)
+    return text
+
+
+def _quality_options_from(data):
+    seen = set()
+    options = []
+    for fmt in data.get('formats', []):
+        if fmt.get('container') not in ('mp4_dash', 'webm_dash'):
+            continue
+        vc = str(fmt.get('vcodec') or 'none')
+        height = int(fmt.get('height') or 0)
+        if vc == 'none' or height <= 0:
+            continue
+        fps = int(fmt.get('fps') or 0)
+        rate = int(fmt.get('bitrate') or 0)
+        key = (height, fps, _codec_family(vc))
+        if key in seen:
+            continue
+        seen.add(key)
+        options.append({
+            'label': _quality_label(height, fps, vc, rate),
+            'quality': {'format_id': str(fmt.get('format_id') or ''),
+                        'height': height, 'fps': fps, 'vcodec': vc},
+            '_rate': rate,
+        })
+    options.sort(key=lambda o: (o['quality']['height'], o['_rate']), reverse=True)
+    for opt in options:
+        opt.pop('_rate', None)
+    return options
+
+
+def quality_options(video_id):
+    """Extract once and list the real video streams for the chooser.
+
+    Returns (data, options). Extraction failures yield empty options and the
+    caller plays normally (same errors as a regular play). Live streams have
+    no adaptive ladder, so they get no list either.
+    """
+    if not video_id:
+        return None, []
+    try:
+        if _gate_remaining(_gate_key()) > 0:
+            return None, []
+    except Exception:
+        pass
+    try:
+        data = _cached_extract(video_id)
+    except Exception:
+        data = None
+    if data is None:
+        try:
+            data = _fast_extract(video_id)
+        except Exception as exc:
+            _log('quality options: extraction failed: {}'.format(str(exc)[:120]),
+                 xbmc.LOGWARNING)
+            data = None
+        if data:
+            try:
+                _store_extract(video_id, data)
+            except Exception:
+                pass
+    if not data or _detect_live_stream(data):
+        return data, []
+    return data, _quality_options_from(data)
 
 
 def _clear_extract_cache():
@@ -2862,7 +3039,14 @@ def play_youtube(video_id, title=None, genre=None, year=None,
                  tmdb_id=None, dbtype=None, season=None, episode_num=None,
                  plot=None, studio=None, tagline=None, lang=None,
                  channel=None, views=None, vdate=None, dur=None, snippet=None,
-                 image=None):
+                 image=None, audio_only=None, max_res=None, quality=None):
+    _PLAY_OVERRIDES['audio_only'] = (
+        bool(audio_only) if audio_only is not None else None)
+    try:
+        _PLAY_OVERRIDES['max_res'] = int(max_res) if max_res else None
+    except (TypeError, ValueError):
+        _PLAY_OVERRIDES['max_res'] = None
+    _PLAY_OVERRIDES['quality'] = quality if isinstance(quality, dict) else None
     _t_start = time.time()
     _cleanup_old_mpd()
     _DIRECT_PLAYBACK[0] = False
@@ -2933,6 +3117,11 @@ def play_youtube(video_id, title=None, genre=None, year=None,
         if permanent:
             _log('Permanent unavailability (private/geo-block); skipping retries',
                  xbmc.LOGWARNING)
+            try:
+                import store as _store
+                _store.mark_unplayable(video_id, last_err)
+            except Exception:
+                pass
             break
         if gated:
             if _proxy_fallback and not _DIRECT_PLAYBACK[0]:
@@ -3044,6 +3233,15 @@ def play_youtube(video_id, title=None, genre=None, year=None,
         (data or {}).get('title', '?'), (data or {}).get('duration', '?')))
 
     li = xbmcgui.ListItem()
+    # Kodi's content lookup HEADs the resolved URL with a 20 s timeout before
+    # OpenFile; when the local proxy thread cannot answer in time the whole
+    # GUI waits out that timeout ("CCurlFile::Stat ... Timeout") and only then
+    # the clip opens. ISA reads the manifest itself, so the lookup is pure
+    # risk - plugin.video.youtube disables it for the same reason.
+    try:
+        li.setContentLookup(False)
+    except Exception:
+        pass
     display_title = (data or {}).get('title') or title or 'Trailer'
     try:
         from lists import clean_title
@@ -3177,12 +3375,24 @@ def play_youtube(video_id, title=None, genre=None, year=None,
         # playback - see start_shared_proxy().
         port = shared_proxy_port() or _start_proxy()
     proxy_base = 'http://127.0.0.1:{}/'.format(port) if port else ''
+    # Segments go straight to googlevideo unless a proxy really has to carry
+    # them: the local hop is Python (one GIL, 64 KB chunks) and only exists to
+    # forward through the configured proxy or to retry tainted URLs. Without a
+    # configured proxy it just adds latency to the start and to every segment,
+    # which is exactly what plugin.video.youtube avoids by rewriting the MPD
+    # only when its relay is enabled.
+    try:
+        _relay_segments = bool(port and not _DIRECT_PLAYBACK[0]
+                               and netproxy.video_enabled())
+    except Exception:
+        _relay_segments = False
+    _stream_base = proxy_base if _relay_segments else ''
     if _is_live_stream:
         mpd, headers = None, {}
     else:
         mpd, headers = _build_mpd(
-            data, '' if _DIRECT_PLAYBACK[0] else proxy_base,
-            video_id) if data else (None, {})
+            data, _stream_base, video_id, subs_base=proxy_base
+        ) if data else (None, {})
     _log('Startup: {:.2f}s from the play request to the stream, {} formats'.format(
         time.time() - _t_start, len((data or {}).get('formats', []))), always=True)
 
@@ -3217,11 +3427,13 @@ def play_youtube(video_id, title=None, genre=None, year=None,
         if hdr_parts:
             li.setProperty('inputstream.adaptive.stream_headers', '&'.join(hdr_parts))
 
-        proxy_url = 'http://127.0.0.1:{}/{}'.format(port, mpd_path)
+        proxy_url = 'http://127.0.0.1:{}/mpd/{}.mpd'.format(port, video_id)
 
         max_height = 0
         max_width = 0
-        cap_h = _max_res_height()
+        _picked = _PLAY_OVERRIDES.get('quality')
+        cap_h = (int(_picked.get('height') or 0) if _picked
+                 else _max_res_height())
         if not _audio_only():
             for fmt in data.get('formats', []):
                 h = fmt.get('height', 0) or 0

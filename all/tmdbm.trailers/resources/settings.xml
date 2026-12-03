@@ -268,6 +268,12 @@
           <constraints><allowempty>true</allowempty></constraints>
           <control type="button" format="action"><close>true</close></control>
         </setting>
+        <setting id="switch_account" type="action" label="32599" help="32056">
+          <level>0</level>
+          <data>RunPlugin(plugin://tmdbm.trailers/?mode=switch_account)</data>
+          <constraints><allowempty>true</allowempty></constraints>
+          <control type="button" format="action"><close>true</close></control>
+        </setting>
         <setting id="disconnect_account" type="action" label="32027" help="32057">
           <level>0</level>
           <data>RunPlugin(plugin://tmdbm.trailers/?mode=logout)</data>
@@ -303,6 +309,31 @@
           <control type="toggle"/>
         </setting>
         <setting id="menu_explore" type="boolean" label="32538" help="32533">
+          <level>0</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="menu_music" type="boolean" label="32540" help="32533">
+          <level>0</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="menu_podcasts" type="boolean" label="32541" help="32533">
+          <level>0</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="menu_gaming" type="boolean" label="32543" help="32533">
+          <level>0</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="menu_news" type="boolean" label="32542" help="32533">
+          <level>0</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="menu_sports" type="boolean" label="32539" help="32533">
           <level>0</level>
           <default>true</default>
           <control type="toggle"/>
@@ -364,34 +395,64 @@
           <level>0</level>
           <default></default>
           <constraints><allowempty>true</allowempty></constraints>
+          <dependencies>
+            <dependency type="visible">
+              <condition operator="!is" setting="proxy_type">none</condition>
+            </dependency>
+          </dependencies>
           <control type="edit" format="string"/>
         </setting>
         <setting id="proxy_port" type="string" label="32580">
           <level>0</level>
           <default>1080</default>
           <constraints><allowempty>true</allowempty></constraints>
+          <dependencies>
+            <dependency type="visible">
+              <condition operator="!is" setting="proxy_type">none</condition>
+            </dependency>
+          </dependencies>
           <control type="edit" format="string"/>
         </setting>
         <setting id="proxy_username" type="string" label="32581" help="32583">
           <level>0</level>
           <default></default>
           <constraints><allowempty>true</allowempty></constraints>
+          <dependencies>
+            <dependency type="visible">
+              <condition operator="!is" setting="proxy_type">none</condition>
+            </dependency>
+          </dependencies>
           <control type="edit" format="string"/>
         </setting>
         <setting id="proxy_password" type="string" label="32582" help="32583">
           <level>0</level>
           <default></default>
           <constraints><allowempty>true</allowempty></constraints>
+          <dependencies>
+            <dependency type="visible">
+              <condition operator="!is" setting="proxy_type">none</condition>
+            </dependency>
+          </dependencies>
           <control type="edit" format="string"><hidden>true</hidden></control>
         </setting>
         <setting id="proxy_video" type="boolean" label="32584" help="32585">
           <level>0</level>
           <default>true</default>
+          <dependencies>
+            <dependency type="visible">
+              <condition operator="!is" setting="proxy_type">none</condition>
+            </dependency>
+          </dependencies>
           <control type="toggle"/>
         </setting>
         <setting id="proxy_fallback" type="boolean" label="32586" help="32587">
           <level>0</level>
           <default>true</default>
+          <dependencies>
+            <dependency type="visible">
+              <condition operator="!is" setting="proxy_type">none</condition>
+            </dependency>
+          </dependencies>
           <control type="toggle"/>
         </setting>
       </group>

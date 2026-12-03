@@ -26,7 +26,7 @@
                 <height>596</height>
                 <aspectratio>scale</aspectratio>
                 <fadetime>250</fadetime>
-                <texture background="true">$INFO[Container(200).ListItem.Art(fanart)]</texture>
+                <texture background="true">$INFO[Window.Property(hero.image)]</texture>
             </control>
             <control type="image">
                 <left>858</left>
@@ -262,6 +262,7 @@
             <orientation>vertical</orientation>
             <onright>200</onright>
             <onleft>100</onleft>
+            <hitrect x="0" y="0" w="130" h="900" />
             <scrolltime>160</scrolltime>
             <itemlayout width="440" height="84">
                 @include:rail_layout@
@@ -303,19 +304,28 @@
             <visible>!String.IsEmpty(Window.Property(busy))</visible>
             <animation effect="fade" start="0" end="100" time="200" delay="250">Visible</animation>
             <control type="image">
-                <left>1640</left>
-                <top>26</top>
-                <width>240</width>
-                <height>52</height>
+                <left>1786</left>
+                <top>28</top>
+                <width>110</width>
+                <height>44</height>
                 <texture border="16" colordiffuse="E6101626">@media@/rounded.png</texture>
             </control>
+            <control type="image">
+                <left>1800</left>
+                <top>39</top>
+                <width>22</width>
+                <height>22</height>
+                <aspectratio>keep</aspectratio>
+                <texture>@media@/spinner.png</texture>
+                <animation effect="rotate" end="360" center="auto" time="1000" loop="true" reversible="false" condition="true">Conditional</animation>
+            </control>
             <control type="label">
-                <left>1640</left>
-                <top>26</top>
-                <width>240</width>
-                <height>52</height>
+                <left>1832</left>
+                <top>28</top>
+                <width>50</width>
+                <height>44</height>
                 <font>@font:tile_meta@</font>
-                <align>center</align>
+                <align>left</align>
                 <aligny>center</aligny>
                 <textcolor>FFFFFFFF</textcolor>
                 <label>$INFO[Window.Property(busy)]</label>

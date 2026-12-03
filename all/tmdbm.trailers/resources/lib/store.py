@@ -20,6 +20,10 @@ _WATCH_LATER = 'watch_later.json'
 _LIBRARY = 'library.json'
 _STATE = 'state.json'
 _OAUTH = 'youtube_oauth.json'
+_UNPLAYABLE = 'unplayable_videos.json'
+_UNPLAYABLE_TTL = 7 * 24 * 3600
+_UNPLAYABLE_CAP = 1000
+_UNPLAYABLE_CACHE = {'stamp': None, 'ids': frozenset(), 'ts': 0.0}
 # The history is read and written from two places at once: a playback that
 # adds a clip and the background fill that completes the rows. Without this
 # the one that writes last wins and a clip can be lost or the rows of the
@@ -111,6 +115,62 @@ def _write_obj(name, payload):
         os.chmod(_path(name), 0o600)
     except OSError:
         pass
+
+
+def _file_stamp(name):
+    try:
+        info = os.stat(_path(name))
+    except OSError:
+        return None
+    return (info.st_mtime_ns, info.st_size)
+
+
+def _unplayable_ts(info):
+    try:
+        return int((info.get('ts') if isinstance(info, dict) else info) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def unplayable_ids():
+    """Clips YouTube reported as removed/private, still within the retry TTL."""
+    stamp = _file_stamp(_UNPLAYABLE)
+    now = time.time()
+    if _UNPLAYABLE_CACHE['stamp'] == stamp and \
+            now - _UNPLAYABLE_CACHE['ts'] < 300:
+        return _UNPLAYABLE_CACHE['ids']
+    ids = set()
+    for video_id, info in _read_obj(_UNPLAYABLE).items():
+        ts = _unplayable_ts(info)
+        if ts and now - ts <= _UNPLAYABLE_TTL:
+            ids.add(str(video_id))
+    ids = frozenset(ids)
+    _UNPLAYABLE_CACHE.update(stamp=stamp, ids=ids, ts=now)
+    return ids
+
+
+def is_unplayable(video_id):
+    return str(video_id or '') in unplayable_ids()
+
+
+def mark_unplayable(video_id, reason=''):
+    video_id = str(video_id or '').strip()
+    if not video_id:
+        return
+    now = int(time.time())
+    clean = {}
+    for vid, info in _read_obj(_UNPLAYABLE).items():
+        ts = _unplayable_ts(info)
+        if ts and now - ts <= _UNPLAYABLE_TTL:
+            clean[str(vid)] = info
+    clean[video_id] = {'ts': now, 'reason': str(reason or '')[:160]}
+    if len(clean) > _UNPLAYABLE_CAP:
+        clean = dict(sorted(
+            clean.items(), key=lambda item: _unplayable_ts(item[1]),
+            reverse=True)[:_UNPLAYABLE_CAP])
+    _write_obj(_UNPLAYABLE, clean)
+    _UNPLAYABLE_CACHE.update(stamp=_file_stamp(_UNPLAYABLE),
+                             ids=frozenset(clean), ts=time.time())
 
 
 def get_searches():

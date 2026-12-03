@@ -484,7 +484,7 @@ def explore(handle, params):
     entries = ytv.guide()
     items = []
     for key, label_id, image, icon_words, fallback_id in _EXPLORE:
-        if key == 'live' and not config.menu_enabled('live'):
+        if not config.menu_enabled(key):
             continue
         entry = {}
         for candidate in entries:
@@ -1775,6 +1775,40 @@ def play(handle, params):
     playback.resolve_play(handle, params)
 
 
+@route('play_as')
+def play_as(handle, params):
+    import playback
+    playback.resolve_play(handle, params, arm=False)
+
+
+@route('play_quality')
+def play_quality(handle, params):
+    import playback
+    import player
+    import lists
+    video_id = lists.video_id(params.get('video_id'))
+    options = []
+    if video_id:
+        try:
+            _data, options = player.quality_options(video_id)
+        except Exception as exc:
+            config.log('quality options failed: {}'.format(exc), xbmc.LOGWARNING)
+    if not options:
+        playback.resolve_play(handle, params, arm=False)
+        return
+    labels = [config.T(32079) or 'Auto'] + [opt['label'] for opt in options]
+    choice = xbmcgui.Dialog().select(
+        config.T(32589) or 'Choose quality', labels)
+    if choice < 0:
+        cancel(handle)
+        return
+    if choice == 0:
+        playback.resolve_play(handle, params, arm=False)
+        return
+    playback.resolve_play(handle, params, arm=False,
+                          extra={'quality': options[choice - 1]['quality']})
+
+
 @route('music_play')
 def music_play(handle, params):
     import playback
@@ -1968,6 +2002,7 @@ def watch_later(handle, params):
     from browse import constants
     entries = _merge_remote(store.get_watch_later(),
                             store.get_library('watch_later_remote'))
+    entries = lists.filter_unplayable(entries)
     _fill_dates_bg(entries, refresh=True)
     page = _page(params)
     per_page = constants.results_per_page()
@@ -2031,6 +2066,7 @@ def local_playlist(handle, params):
     import store
     pid = params.get('pid') or ''
     entries = store.get_local_playlist_tracks(pid)
+    entries = lists.filter_unplayable(entries)
     _fill_dates_bg(entries, refresh=True)
     lists.set_listing('local_playlist', {'pid': pid}, 1)
     lists.set_context(entries)
@@ -2143,6 +2179,86 @@ def local_playlist_add(handle, params):
     cancel(handle)
 
 
+@route('yt_playlist_add')
+def yt_playlist_add(handle, params):
+    from account import youtube_sync
+    video_id = str(params.get('video_id') or '')
+    if not video_id:
+        cancel(handle)
+        return
+    if not youtube_sync.status().get('connected'):
+        _notify(config.T(32177) or 'No YouTube account connected')
+        finish(handle)
+        return
+    try:
+        playlists = youtube_sync.playlist_options(video_id)
+    except Exception as exc:
+        config.log('YouTube playlist options failed: {}'.format(
+            str(exc)[:160]))
+        _notify(config.T(32597) or 'Could not update YouTube playlists')
+        finish(handle)
+        return
+    can_create = bool(getattr(playlists, 'can_create', False))
+    new_index = len(playlists) if can_create else -1
+    labels = [item['title'] for item in playlists]
+    if can_create:
+        labels.append(config.T(32137) or '+ New playlist')
+    preselect = [index for index, item in enumerate(playlists)
+                 if item.get('contains')]
+    try:
+        chosen = xbmcgui.Dialog().multiselect(
+            config.T(32593) or 'YouTube playlists', labels,
+            preselect=preselect)
+        fallback = False
+    except (AttributeError, TypeError, RuntimeError):
+        choice = xbmcgui.Dialog().select(
+            config.T(32593) or 'YouTube playlists', labels)
+        chosen = None if choice is None or choice < 0 else [choice]
+        fallback = True
+    if chosen is None:
+        finish(handle)
+        return
+    picked = set(chosen)
+    adds = [item['id'] for index, item in enumerate(playlists)
+            if index in picked and not item.get('contains')]
+    removes = [] if fallback else [
+        item['id'] for index, item in enumerate(playlists)
+        if index not in picked and item.get('contains')]
+    if can_create and new_index in picked:
+        name = xbmcgui.Dialog().input(
+            config.T(32135) or 'Playlist name') or ''
+        name = name.strip()
+        if name:
+            try:
+                adds.append(youtube_sync.create_playlist(name))
+            except Exception as exc:
+                config.log('YouTube playlist create failed: {}'.format(
+                    str(exc)[:160]))
+                _notify(config.T(32597) or
+                        'Could not update YouTube playlists')
+                finish(handle)
+                return
+    if not adds and not removes:
+        finish(handle)
+        return
+    try:
+        result = youtube_sync.edit_video_playlists(video_id, adds, removes)
+    except Exception as exc:
+        config.log('YouTube playlist update failed: {}'.format(
+            str(exc)[:160]))
+        _notify(config.T(32597) or 'Could not update YouTube playlists')
+        finish(handle)
+        return
+    if result.get('added') and result.get('removed'):
+        message = config.T(32598) or 'YouTube playlists updated'
+    elif result.get('added'):
+        message = config.T(32594) or 'Added to playlist'
+    else:
+        message = config.T(32595) or 'Removed from playlist'
+    _notify(message)
+    finish(handle)
+
+
 @route('local_playlist_remove')
 def local_playlist_remove(handle, params):
     import store
@@ -2227,6 +2343,7 @@ def history(handle, params):
     local = bool(params.get('local'))
     if not local:
         entries = _merge_remote(entries, store.get_library('remote_history'))
+    entries = lists.filter_unplayable(entries)
     _fill_dates_bg(entries, refresh=True)
     page = _page(params)
     per_page = constants.results_per_page()
@@ -2443,6 +2560,9 @@ def my_youtube(handle, params):
         items.append(lists.action_item(
             '[B][COLOR FF00CED1]{}[/COLOR][/B]'.format(config.T(32125)), 'sync_now',
             config.icon('sync'), folder=False))
+        items.append(lists.action_item(
+            '[B][COLOR FF00CED1]{}[/COLOR][/B]'.format(config.T(32599)),
+            'switch_account', config.icon('account'), folder=False))
         items.append(lists.action_item(
             '[B][COLOR FFFF5555]{}[/COLOR][/B]'.format(config.T(32126)), 'logout',
             config.icon('disconnect'), folder=False))
@@ -2851,8 +2971,81 @@ def saved_playlists(handle, params):
     build(handle, items, content='videos')
 
 
+def _acquire_login_lock():
+    import time
+    path = os.path.join(config.ensure_dir(config.ADDON_PROFILE),
+                        'login.lock')
+    try:
+        if time.time() - os.path.getmtime(path) > 120:
+            os.remove(path)
+    except OSError:
+        pass
+    try:
+        handle = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.close(handle)
+        return path
+    except OSError:
+        return ''
+
+
+def _choose_youtube_account():
+    """Let the viewer pick between the personal and brand channels."""
+    from account import youtube_sync
+    try:
+        accounts = youtube_sync.accounts()
+    except Exception as exc:
+        config.log('account list failed: {}'.format(exc))
+        return False
+    if not accounts:
+        return False
+    if len(accounts) == 1:
+        youtube_sync.select_account(accounts[0]['page_id'],
+                                    accounts[0]['name'])
+        return False
+    labels = []
+    preselect = 0
+    for index, item in enumerate(accounts):
+        label = item.get('name') or ''
+        handle = item.get('handle') or ''
+        if handle and handle != label:
+            label = '{} ({})'.format(label, handle)
+        labels.append(label)
+        if item.get('selected'):
+            preselect = index
+    heading = config.T(32600) or 'Choose account'
+    try:
+        choice = xbmcgui.Dialog().select(
+            heading, labels, preselect=preselect)
+    except TypeError:
+        choice = xbmcgui.Dialog().select(heading, labels)
+    if choice is None or choice < 0:
+        return False
+    chosen = accounts[choice]
+    key = (chosen.get('page_id') or '', chosen.get('name') or '')
+    current = (youtube_sync.status().get('page_id') or '',
+               youtube_sync.status().get('name') or '')
+    youtube_sync.select_account(chosen['page_id'], chosen['name'])
+    return key != current
+
+
 @route('login')
 def login(handle, params):
+    lock = _acquire_login_lock()
+    if not lock:
+        config.log('login ignored: a sign-in window is already open',
+                   xbmc.LOGINFO, always=True)
+        finish(handle)
+        return
+    try:
+        _login_flow(handle, params, lock)
+    finally:
+        try:
+            os.remove(lock)
+        except OSError:
+            pass
+
+
+def _login_flow(handle, params, lock):
     import threading
     import time
     import xbmc
@@ -2920,7 +3113,8 @@ def login(handle, params):
             try:
                 res = youtube_sync.poll_pending_once()
             except Exception as exc:
-                config.log('login poll failed: {}'.format(exc))
+                config.log('login poll failed: {}'.format(exc),
+                           xbmc.LOGWARNING, always=True)
                 res = {'state': 'waiting'}
             state = res.get('state')
             if state == 'authorized':
@@ -2943,6 +3137,10 @@ def login(handle, params):
             except Exception:
                 left = 0
             dialog.update(max(0, int(left * 100 / _span)), content)
+            try:
+                os.utime(lock, None)
+            except OSError:
+                pass
             # Abort-aware pause: a plain sleep would hold this thread (and the
             # invocation) for the rest of it after Kodi was asked to stop.
             _mon.waitForAbort(2)
@@ -2959,6 +3157,10 @@ def login(handle, params):
     except Exception:
         pass
     if _result.get('ok'):
+        try:
+            _choose_youtube_account()
+        except Exception:
+            pass
         _notify(config.T(32179))
         _back_to_account(handle)
         try:
@@ -2975,6 +3177,25 @@ def login(handle, params):
         import store
         store.clear_oauth_pending()
     _back_to_account(handle)
+
+
+@route('switch_account')
+def switch_account(handle, params):
+    from account import youtube_sync
+    if not youtube_sync.status().get('connected'):
+        _notify(config.T(32177) or 'No YouTube account connected')
+        finish(handle)
+        return
+    changed = _choose_youtube_account()
+    if changed:
+        _notify(config.T(32601) or 'YouTube account switched')
+        try:
+            import guard
+            guard.worker(_sync_after_login, name='account-switch-sync')
+        except Exception:
+            threading.Thread(target=_sync_after_login,
+                             daemon=True).start()
+    finish(handle)
 
 
 def _safe_bg_refresh(folder_hint=''):
@@ -3246,7 +3467,7 @@ def _build_roots():
     charts_added = False
     if config.menu_enabled('explore'):
         music = next((row for row in _EXPLORE if row[0] == 'music'), None)
-        if music:
+        if music and config.menu_enabled('music'):
             _key, label_id, image, _icon_words, browse_id = music
             label = config.T(label_id)
             add_root(label, 'tv_topic', config.icon(image),
@@ -3257,7 +3478,7 @@ def _build_roots():
         for key, label_id, image, _icon_words, browse_id in _EXPLORE:
             if key == 'music':
                 continue
-            if key == 'live' and not config.menu_enabled('live'):
+            if not config.menu_enabled(key):
                 continue
             label = config.T(label_id)
             add_root(label, 'tv_topic', config.icon(image),

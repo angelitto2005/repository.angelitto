@@ -85,9 +85,11 @@ def _remaining_seconds(player):
 def _own_playback():
     try:
         path = xbmc.getInfoLabel('Player.Filenameandpath') or ''
-        # Resolved clips play from special://temp/yt_<id>.mpd (or the live
-        # .m3u8); only some builds keep the plugin URL in the label.
+        # Resolved clips play from the local /mpd/<id>.mpd manifest (or the
+        # live .m3u8 under special://temp/yt_); only some builds keep the
+        # plugin URL in the label.
         return ('tmdbm.trailers' in path or
+                '/mpd/' in path or
                 'special://temp/yt_' in path)
     except Exception:
         return False
@@ -695,11 +697,102 @@ def _start_pending_playlist():
         else:
             xbmc.Player().play(playlist)
         config.log('Native playlist started: {} tracks'.format(len(tracks)))
+        threading.Thread(target=_hydrate_playlist_meta,
+                         args=(queue.active().get('started'),),
+                         name='tmdbm-playlist-meta', daemon=True).start()
         return True
     except Exception as exc:
         queue.clear()
         config.log('native playlist failed: {}'.format(exc))
         return False
+
+
+_PLAYLIST_HYDRATE = {'busy': False}
+
+
+def _hydrate_playlist_meta(started):
+    """Complete the upcoming OSD playlist rows, after the clip has started.
+
+    The playlist ListItems are written once, when the native playlist starts,
+    so an entry keeps whatever metadata the context carried. Only the rows
+    the TV screen showed were ever described, and a classic listing fills
+    just what fits its deadline - the rest arrive with a channel and a
+    duration and nothing else. Filling them before playback would put N
+    lookups in front of the first frame, so they are fetched here, once the
+    player is up, and the upcoming items are re-added with the full info.
+    """
+    if _PLAYLIST_HYDRATE['busy']:
+        return
+    _PLAYLIST_HYDRATE['busy'] = True
+    try:
+        from music import queue
+        import lists
+        mon = xbmc.Monitor()
+        for _ in range(120):
+            if mon.waitForAbort(0.5):
+                return
+            try:
+                if xbmc.Player().isPlaying():
+                    break
+            except RuntimeError:
+                pass
+        if mon.waitForAbort(2.0):
+            return
+        state = queue.active()
+        tracks = state.get('tracks') or []
+        if state.get('started') != started or len(tracks) < 2:
+            return
+        try:
+            pos = int(xbmc.PlayList(xbmc.PLAYLIST_VIDEO).getposition())
+        except Exception:
+            return
+        if pos < 0 or pos >= len(tracks):
+            return
+        missing = [track for track in tracks[pos + 1:]
+                   if track.get('video_id') and (
+                       not track.get('views') or not track.get('vdate')
+                       or not track.get('snippet'))]
+        if not missing:
+            return
+        filled = lists.fill_missing_meta(missing[:24], timeout=20.0,
+                                         workers=4)
+        by_id = {str(entry.get('video_id') or ''): entry
+                 for entry in filled if entry}
+        if not by_id:
+            return
+        state = queue.active()
+        if state.get('started') != started:
+            return
+        current = state.get('tracks') or []
+        if pos >= len(current):
+            return
+        merged = [by_id.get(str(track.get('video_id') or ''), track)
+                  for track in current]
+        queue.update_tracks(merged, started)
+        playlist = xbmc.PlayList(xbmc.PLAYLIST_VIDEO)
+        try:
+            if int(playlist.getposition()) != pos:
+                return  # the queue moved on; the cache is warm for the next build
+        except Exception:
+            return
+        old_tail = current[pos + 1:]
+        new_tail = merged[pos + 1:]
+        if not old_tail:
+            return
+        for track in reversed(old_tail):
+            try:
+                playlist.remove(lists.queue_play_url(track))
+            except Exception:
+                pass
+        for track in new_tail:
+            playlist.add(lists.queue_play_url(track),
+                         lists.playlist_item(track))
+        config.log('Playlist meta hydrated: {} upcoming rows refreshed'.format(
+            len(new_tail)))
+    except Exception as exc:
+        config.log('playlist meta hydrate failed: {}'.format(exc))
+    finally:
+        _PLAYLIST_HYDRATE['busy'] = False
 
 
 def _sync_native_position():
@@ -1297,11 +1390,12 @@ def _apply_subtitle_plan():
         return
     path = xbmc.getInfoLabel('Player.FilenameAndPath') or ''
     # A resolved plugin item is played as its stream URL, not as the plugin
-    # URL: DASH serves special://temp/yt_<id>.mpd through the local proxy and
-    # live serves special://temp/yt_live_<id>.m3u8. The plugin URL only shows
-    # up on some builds, so both forms are accepted and the plan's video id is
-    # checked against the path that is really playing.
-    is_temp = 'special://temp/yt_' in path
+    # URL: DASH serves /mpd/<id>.mpd through the local proxy (older builds
+    # kept special://temp/yt_<id>.mpd) and live serves
+    # special://temp/yt_live_<id>.m3u8. The plugin URL only shows up on some
+    # builds, so every form is accepted and the plan's video id is checked
+    # against the path that is really playing.
+    is_temp = ('/mpd/' in path or 'special://temp/yt_' in path)
     is_plugin = 'plugin://tmdbm.trailers' in path
     if not (is_temp or is_plugin):
         return

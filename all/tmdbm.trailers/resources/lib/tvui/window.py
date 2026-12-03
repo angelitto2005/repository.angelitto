@@ -1,7 +1,7 @@
 """The add-on's own TV-style window."""
 import threading
+import time
 import traceback
-from urllib.parse import urlencode
 
 import xbmc
 import xbmcgui
@@ -10,6 +10,9 @@ import config
 import lists
 import router
 import store
+
+from browse import tv as ytv
+from browse.constants import show_fanart
 
 from . import model, tiles
 
@@ -24,6 +27,17 @@ ACTION_CONTEXT = (11, 117)
 ACTION_RESUME_PLAYER = (79, 229)
 
 
+def _channel_of(item):
+    target = item.get('target') or {}
+    payload = item.get('payload') or {}
+    for value in (item.get('channel_id'), payload.get('channel_id'),
+                  target.get('channel_id'), target.get('browse_id')):
+        value = str(value or '')
+        if value.startswith('UC'):
+            return value
+    return ''
+
+
 class TVWindow(xbmcgui.WindowXML):
     def __init__(self, *args, **kwargs):
         self.tv_only = bool(kwargs.pop('tv_only', False))
@@ -36,14 +50,48 @@ class TVWindow(xbmcgui.WindowXML):
         self.playing_id = ''
         self.watched = {}
         self._described = set()
+        self._hero_gen = 0
+        self._hero_stop = threading.Event()
+        self._play_gen = 0
+        self._alive = False
 
     def onInit(self):  # noqa: N802
+        self._alive = True
         try:
             self._init()
         except Exception:
             config.log('TV UI failed to open: ' + traceback.format_exc(),
                        xbmc.LOGERROR)
             raise
+        threading.Thread(target=self._watch_hero,
+                         name='tmdbm-tv-hero-watch', daemon=True).start()
+
+    def close(self):
+        # Threads still in flight (metadata, hero, progress) must not touch
+        # controls after Kodi freed them: that is a hard crash, not a
+        # RuntimeError, so they are stopped before the window goes away.
+        self._alive = False
+        self._hero_stop.set()
+        self._play_gen += 1
+        try:
+            super().close()
+        except Exception:
+            pass
+
+    def _watch_hero(self):
+        mon = xbmc.Monitor()
+        last = None
+        while not self._hero_stop.is_set() and not mon.abortRequested():
+            try:
+                item = self._focused_item()
+                key = (item.get('target'), item.get('thumb')) if item else None
+            except Exception:
+                key = None
+            if key != last:
+                last = key
+                self._hero_soon(0)
+            if self._hero_stop.wait(0.3):
+                break
 
     def _first_entry(self):
         first = next((entry for entry in self.entries
@@ -89,6 +137,9 @@ class TVWindow(xbmcgui.WindowXML):
             self._move(-1)
         elif focus == ROWS[0] and action_id == ACTION_RIGHT:
             self._more_items()
+            self._hero_soon()
+        elif focus == ROWS[0] and action_id == ACTION_LEFT:
+            self._hero_soon()
         elif focus == ROWS[0] and action_id in ACTION_CONTEXT:
             self._context_menu()
 
@@ -274,7 +325,60 @@ class TVWindow(xbmcgui.WindowXML):
                                  for item in row.items]
             control.addItems(row.listitems)
             control.selectItem(row.pos if slot == 0 else 0)
+        item = self._focused_item()
+        self.setProperty('hero.image', (item or {}).get('thumb') or '')
+        self._hero_soon(0)
         self._describe_soon()
+
+    def _focused_item(self):
+        row = self._row(0)
+        if not row or not row.items:
+            return None
+        try:
+            position = self.getControl(ROWS[0]).getSelectedPosition()
+        except Exception:
+            return None
+        if 0 <= position < len(row.items):
+            return row.items[position]
+        return None
+
+    def _hero_soon(self, delay=0.12):
+        self._hero_gen += 1
+        gen = self._hero_gen
+
+        def run():
+            if delay:
+                time.sleep(delay)
+            self._update_hero(gen)
+
+        threading.Thread(target=run, name='tmdbm-tv-hero',
+                         daemon=True).start()
+
+    def _update_hero(self, gen):
+        try:
+            if not self._alive or gen != self._hero_gen:
+                return
+            item = self._focused_item()
+            if not item:
+                self.setProperty('hero.image', '')
+                return
+            thumb = item.get('thumb') or ''
+            self.setProperty('hero.image', thumb)
+            if not show_fanart():
+                return
+            channel_id = _channel_of(item)
+            if not channel_id:
+                return
+            art = ytv.channel_art(channel_id)
+            if art:
+                art = lists.image_url(art)
+            if not art or gen != self._hero_gen or not self._alive:
+                return
+            current = self._focused_item()
+            if current and _channel_of(current) == channel_id:
+                self.setProperty('hero.image', art)
+        except Exception as exc:
+            config.log('TV UI hero failed: {}'.format(exc))
 
     def _move(self, step):
         screen = self.screen
@@ -374,6 +478,55 @@ class TVWindow(xbmcgui.WindowXML):
             self.close()
             xbmc.executebuiltin(
                 'RunPlugin({}?mode={})'.format(router.BASE_URL, mode))
+        elif action == 'switch_account':
+            self._switch_account()
+
+    def _switch_account(self):
+        from account import youtube_sync
+        try:
+            accounts = youtube_sync.accounts()
+        except Exception as exc:
+            self._notify(str(exc)[:140])
+            return
+        if not accounts:
+            return
+        labels = []
+        preselect = 0
+        for index, item in enumerate(accounts):
+            label = item.get('name') or ''
+            handle = item.get('handle') or ''
+            if handle and handle != label:
+                label = '{} ({})'.format(label, handle)
+            labels.append(label)
+            if item.get('selected'):
+                preselect = index
+        if len(accounts) > 1:
+            heading = config.T(32600) or 'Choose account'
+            try:
+                choice = xbmcgui.Dialog().select(
+                    heading, labels, preselect=preselect)
+            except TypeError:
+                choice = xbmcgui.Dialog().select(heading, labels)
+            if choice is None or choice < 0:
+                return
+        else:
+            choice = 0
+        chosen = accounts[choice]
+        youtube_sync.select_account(chosen['page_id'], chosen['name'])
+        self._notify(config.T(32601) or 'YouTube account switched')
+        self._reload_current()
+        try:
+            import guard
+            guard.worker(self._sync_account, name='tmdbm-tv-account-sync')
+        except Exception:
+            threading.Thread(target=self._sync_account, daemon=True).start()
+
+    def _sync_account(self):
+        try:
+            from account import youtube_sync
+            youtube_sync.sync_library()
+        except Exception:
+            pass
 
     def _search(self, query):
         if not query:
@@ -393,7 +546,13 @@ class TVWindow(xbmcgui.WindowXML):
             if not player.isPlaying():
                 return False
             path = player.getPlayingFile()
-            return ('special://temp/yt_' in path or
+            # Autoplay moves to the next clip from the service, so
+            # self.playing_id still names the previous one: the manifest URL
+            # is what identifies the stream then. /mpd/ is this add-on's
+            # manifest; without it Back treated a running queue as "nothing
+            # playing" and left the TV UI for home.
+            return ('/mpd/' in path or
+                    'special://temp/yt_' in path or
                     'plugin://tmdbm.trailers' in path or
                     (self.playing_id and self.playing_id in path))
         except RuntimeError:
@@ -402,7 +561,7 @@ class TVWindow(xbmcgui.WindowXML):
     def _resume_player(self):
         xbmc.executebuiltin('ActivateWindow(FullscreenVideo)')
 
-    def _play(self, item):
+    def _play(self, item, audio_only=None, choose=False):
         payload = dict(item.get('payload') or {})
         video_id = str(payload.get('video_id') or
                        (item.get('target') or {}).get('video_id') or '')
@@ -415,12 +574,95 @@ class TVWindow(xbmcgui.WindowXML):
             lists.set_context(videos)
             lists.set_listing('tvui', {
                 'title': self.screen.title if self.screen else ''}, 1)
+        mode, extra = 'play', None
+        if choose:
+            mode = 'play_quality'
+        elif audio_only is not None:
+            mode = 'play_as'
+            extra = {'audio_only': '1' if audio_only else '0'}
+        before = self._playing_file()
+        self._play_gen += 1
+        gen = self._play_gen
         xbmc.executebuiltin('PlayMedia({})'.format(
-            lists.play_url(payload, 'play')))
+            lists.play_url(payload, mode, extra=extra)))
+        if not choose:
+            # Audio only keeps running behind the list the viewer browses;
+            # a video play is an explicit "show me this one" and comes to
+            # the front once its stream is up.
+            _audio = (config.get_bool('audio_only', False)
+                      if audio_only is None else bool(audio_only))
+            self._play_watch(gen, video_id, before, not _audio)
         if not payload.get('is_live'):
             threading.Thread(
-                target=self._follow_playback, args=(video_id,),
-                name='tmdbm-tv-progress').start()
+                target=self._follow_playback, args=(video_id, gen),
+                name='tmdbm-tv-progress', daemon=True).start()
+
+    def _playing_file(self):
+        try:
+            player = xbmc.Player()
+            return player.getPlayingFile() if player.isPlaying() else ''
+        except RuntimeError:
+            return ''
+
+    def _requested_playing(self, video_id, before):
+        """Whether the clip just asked for is the one now playing.
+
+        The pill used to check the generic "is anything playing", which a
+        song already running satisfied: switching tracks never showed it.
+        The requested clip is identified by its id in the manifest URL, or -
+        for the progressive fallback, whose URL has no id - by the stream
+        having changed.
+        """
+        path = self._playing_file()
+        if not path:
+            return False
+        if video_id and video_id in path:
+            return True
+        return not before or path != before
+
+    def _play_watch(self, gen, video_id, before, bring_front):
+        """Show the top-right pill only when the start actually takes a while.
+
+        A cached clip opens in under a second, so the pill appears late and
+        never flashes; a fresh extraction (or a blocked IP retry) gives the
+        viewer the same indicator the listings use while the resolve runs.
+        The chooser is skipped: its own dialog is the feedback.
+        """
+        threading.Thread(target=self._play_loading,
+                         args=(gen, video_id, before, bring_front),
+                         name='tmdbm-tv-play-busy', daemon=True).start()
+
+    def _play_loading(self, gen, video_id, before, bring_front):
+        mon = xbmc.Monitor()
+
+        def started():
+            return gen == self._play_gen and \
+                self._requested_playing(video_id, before)
+
+        if mon.waitForAbort(0.7) or gen != self._play_gen:
+            return
+        try:
+            if started():
+                if bring_front:
+                    self._to_front()
+                return
+            self._busy(True)
+            for _ in range(48):  # 12 s ceiling for a resolve that fails
+                if mon.waitForAbort(0.25) or gen != self._play_gen:
+                    return
+                if started():
+                    if bring_front:
+                        self._to_front()
+                    return
+        finally:
+            self._busy(False)
+
+    def _to_front(self):
+        try:
+            if xbmc.getCondVisibility('Window.IsActive(13000)'):
+                xbmc.executebuiltin('ActivateWindow(FullscreenVideo)')
+        except Exception:
+            pass
 
     def _screen_videos(self):
         videos = []
@@ -440,11 +682,12 @@ class TVWindow(xbmcgui.WindowXML):
                 videos.append(payload)
         return videos
 
-    def _follow_playback(self, video_id):
+    def _follow_playback(self, video_id, gen):
         player = xbmc.Player()
         monitor = xbmc.Monitor()
         for _ in range(120):
-            if monitor.waitForAbort(0.5):
+            if gen != self._play_gen or self._hero_stop.is_set() \
+                    or monitor.waitForAbort(0.5):
                 return
             try:
                 if not player.isPlaying():
@@ -458,7 +701,8 @@ class TVWindow(xbmcgui.WindowXML):
             return
         position = total = 0
         while True:
-            if monitor.waitForAbort(2):
+            if gen != self._play_gen or self._hero_stop.is_set() \
+                    or monitor.waitForAbort(2):
                 return
             try:
                 if not player.isPlaying():
@@ -474,6 +718,8 @@ class TVWindow(xbmcgui.WindowXML):
         else:
             percent = max(1, min(100, int(position * 100 / total)))
         self.watched[video_id] = percent
+        if not self._alive:
+            return
         for screen in self.stack:
             for row in screen.rows:
                 for index, item in enumerate(row.items):
@@ -506,7 +752,7 @@ class TVWindow(xbmcgui.WindowXML):
                 wanted.append((video_id, item, li))
         if wanted:
             threading.Thread(target=self._describe, args=(wanted,),
-                             name='tmdbm-tv-describe').start()
+                             name='tmdbm-tv-describe', daemon=True).start()
 
     def _describe(self, wanted):
         try:
@@ -515,6 +761,9 @@ class TVWindow(xbmcgui.WindowXML):
                 timeout=8.0, workers=8)
         except Exception as exc:
             config.log('TV UI descriptions failed: {}'.format(exc))
+            return
+        if not self._alive:
+            # The window closed while the lookups ran; its controls are gone.
             return
         by_id = {str(entry.get('video_id') or ''): entry
                  for entry in known}
@@ -553,26 +802,46 @@ class TVWindow(xbmcgui.WindowXML):
         payload = item.get('payload') or {}
         video_id = str(payload.get('video_id') or '')
         choices = [(config.T(32159) or 'Play', lambda: self._play(item))]
+        if not payload.get('is_live'):
+            choices.append((
+                config.T(32588) or 'Play (choose quality)',
+                lambda: self._play(item, choose=True)))
+            _audio_on = config.get_bool('audio_only', False)
+            choices.append((
+                (config.T(32591) or 'Play (with video)') if _audio_on
+                else (config.T(32590) or 'Play (audio only)'),
+                lambda: self._play(item, audio_only=not _audio_on)))
         channel_id = item.get('channel_id') or ''
+        if not channel_id:
+            channel_id = lists._menu_channel_id(payload, video_id)
         if channel_id:
+            title = (item.get('channel') or item.get('title') or
+                     config.T(32152) or '')
             choices.append((config.T(32152) or 'Go to Channel',
                             lambda: self._push(model.ShelfScreen(
-                                item.get('channel') or item['title'],
-                                'topic', channel_id))))
-        choices.append((config.T(32155) or 'Add to Watch Later',
-                        lambda: self._watch_later(payload)))
+                                title, 'topic', channel_id))))
+        for label, command in lists._song_menus(
+                payload, video_id, channel_actions=False,
+                play_actions=False):
+            choices.append((label,
+                            lambda command=command:
+                            self._run_context(command)))
         choice = xbmcgui.Dialog().contextmenu(
             [label for label, _ in choices])
         if choice >= 0:
             self._guarded(choices[choice][1])
 
-    def _watch_later(self, payload):
-        params = lists.entry_params(payload)
-        params['mode'] = 'watch_later_add'
-        xbmc.executebuiltin('RunPlugin({}?{})'.format(
-            router.BASE_URL, urlencode(params)))
+    def _run_context(self, command):
+        reload_after = any(token in command for token in (
+            'mode=no_autoplay', 'mode=unblock', 'mode=block_channel',
+            'mode=block_artist'))
+        xbmc.executebuiltin(command, True)
+        if reload_after:
+            self._reload_current()
 
     def _busy(self, on):
+        if not self._alive:
+            return
         try:
             self.setProperty('busy', '...' if on else '')
         except Exception:

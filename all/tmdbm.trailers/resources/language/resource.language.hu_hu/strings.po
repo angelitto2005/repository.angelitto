@@ -1040,3 +1040,59 @@ msgstr "Közvetlen lejátszás, ha a proxy blokkolt"
 msgctxt "#32587"
 msgid "YouTube sometimes refuses a proxy's exit IP. When that happens, use the normal connection for that video. Turn off if all traffic must stay on the proxy."
 msgstr "A YouTube néha elutasítja a proxy kimeneti IP-címét. Ilyenkor az adott videóhoz a normál kapcsolatot használja. Kapcsold ki, ha minden forgalomnak a proxyn kell mennie."
+
+msgctxt "#32588"
+msgid "Play (choose quality)"
+msgstr "Play (choose quality)"
+
+msgctxt "#32589"
+msgid "Choose quality"
+msgstr "Choose quality"
+
+msgctxt "#32590"
+msgid "Play (audio only)"
+msgstr "Play (audio only)"
+
+msgctxt "#32591"
+msgid "Play (with video)"
+msgstr "Play (with video)"
+
+msgctxt "#32592"
+msgid "Add to YouTube playlist"
+msgstr "Add to YouTube playlist"
+
+msgctxt "#32593"
+msgid "YouTube playlists"
+msgstr "YouTube playlists"
+
+msgctxt "#32594"
+msgid "Added to playlist"
+msgstr "Added to playlist"
+
+msgctxt "#32595"
+msgid "Removed from playlist"
+msgstr "Removed from playlist"
+
+msgctxt "#32596"
+msgid "No YouTube playlists found"
+msgstr "No YouTube playlists found"
+
+msgctxt "#32597"
+msgid "Could not update YouTube playlists"
+msgstr "Could not update YouTube playlists"
+
+msgctxt "#32598"
+msgid "YouTube playlists updated"
+msgstr "YouTube playlists updated"
+
+msgctxt "#32599"
+msgid "Switch YouTube account"
+msgstr "Switch YouTube account"
+
+msgctxt "#32600"
+msgid "Choose account"
+msgstr "Choose account"
+
+msgctxt "#32601"
+msgid "YouTube account switched"
+msgstr "YouTube account switched"

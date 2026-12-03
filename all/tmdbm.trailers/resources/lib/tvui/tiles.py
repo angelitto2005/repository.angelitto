@@ -18,7 +18,7 @@ def icon(name):
 
 def _art(li, thumb='', fanart=''):
     thumb = thumb or ''
-    fanart = (fanart or thumb) if show_fanart() else ''
+    fanart = (fanart or thumb) if show_fanart() else thumb
     li.setArt({'icon': thumb, 'thumb': thumb, 'poster': thumb,
                'landscape': thumb, 'fanart': fanart})
 
