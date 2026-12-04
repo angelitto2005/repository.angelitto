@@ -1096,3 +1096,107 @@ msgstr "Alege contul"
 msgctxt "#32601"
 msgid "YouTube account switched"
 msgstr "Contul YouTube a fost schimbat"
+
+msgctxt "#32602"
+msgid "SponsorBlock"
+msgstr "SponsorBlock"
+
+msgctxt "#32603"
+msgid "Skip or mute the parts viewers marked (sponsor messages, intros and so on). Off by default; the lookup is only made when enabled."
+msgstr "Sari sau pune pe mut partile marcate de spectatori (mesaje de sponsor, intro-uri si altele). Oprit implicit; interogarea se face doar cand este activat."
+
+msgctxt "#32604"
+msgid "SponsorBlock categories"
+msgstr "Categorii SponsorBlock"
+
+msgctxt "#32605"
+msgid "Sponsor"
+msgstr "Sponsor"
+
+msgctxt "#32606"
+msgid "Self-promotion"
+msgstr "Autopromovare"
+
+msgctxt "#32607"
+msgid "Interaction reminder"
+msgstr "Cerere de interactiune"
+
+msgctxt "#32608"
+msgid "Intro"
+msgstr "Intro"
+
+msgctxt "#32609"
+msgid "Outro"
+msgstr "Outro"
+
+msgctxt "#32610"
+msgid "Preview / recap"
+msgstr "Prezentare / recapitulare"
+
+msgctxt "#32611"
+msgid "Hook"
+msgstr "Hook"
+
+msgctxt "#32612"
+msgid "Filler"
+msgstr "Umplutura"
+
+msgctxt "#32613"
+msgid "Music off-topic"
+msgstr "Muzica pe langa subiect"
+
+msgctxt "#32614"
+msgid "SponsorBlock action"
+msgstr "Actiune SponsorBlock"
+
+msgctxt "#32615"
+msgid "Skip"
+msgstr "Sari peste"
+
+msgctxt "#32616"
+msgid "Mute"
+msgstr "Pune pe mut"
+
+msgctxt "#32617"
+msgid "Video codec"
+msgstr "Codec video"
+
+msgctxt "#32618"
+msgid "Auto"
+msgstr "Auto"
+
+msgctxt "#32619"
+msgid "H.264 (AVC) only"
+msgstr "Doar H.264 (AVC)"
+
+msgctxt "#32620"
+msgid "VP9 only"
+msgstr "Doar VP9"
+
+msgctxt "#32621"
+msgid "AV1 only"
+msgstr "Doar AV1"
+
+msgctxt "#32622"
+msgid "Allow HDR streams"
+msgstr "Permite streamuri HDR"
+
+msgctxt "#32623"
+msgid "Hide watched videos"
+msgstr "Ascunde videoclipurile vazute"
+
+msgctxt "#32624"
+msgid "Watched threshold (%)"
+msgstr "Prag vazut (%)"
+
+msgctxt "#32625"
+msgid "Subtitle format"
+msgstr "Format subtitrari"
+
+msgctxt "#32626"
+msgid "WebVTT"
+msgstr "WebVTT"
+
+msgctxt "#32627"
+msgid "TTML"
+msgstr "TTML"

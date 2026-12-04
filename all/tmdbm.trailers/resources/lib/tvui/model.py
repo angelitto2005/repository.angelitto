@@ -123,10 +123,31 @@ def _is_channel(item):
         target.get('browse_id') or '').startswith('UC')
 
 
-def _adapt_items(entries):
+def _hidden_watched_ids():
+    """Video ids to leave out of listings (Hide watched). Read fresh: the
+    switch is flipped while the TV UI runs."""
+    try:
+        raw = str(config.file_setting('hide_watched', 'false') or '').strip().lower()
+        if raw not in ('true', '1'):
+            return frozenset()
+        threshold = config.file_setting('hide_watched_threshold', '90')
+        return store.watched_ids(threshold)
+    except Exception:
+        return frozenset()
+
+
+def _is_hidden_watched(item, hidden):
+    if not hidden or not item or item.get('kind') != 'video':
+        return False
+    vid = str((item.get('target') or {}).get('video_id') or '')
+    return bool(vid) and vid in hidden
+
+
+def _adapt_items(entries, hide_watched=True):
     items = []
     seen = set()
     unplayable = store.unplayable_ids()
+    hidden = _hidden_watched_ids() if hide_watched else frozenset()
     for entry in entries or []:
         if entry.get('is_paid') or _is_ad(entry):
             continue
@@ -134,6 +155,8 @@ def _adapt_items(entries):
             continue
         item = adapt(entry)
         if not item:
+            continue
+        if _is_hidden_watched(item, hidden):
             continue
         key = _item_key(item)
         if key in seen:
@@ -591,6 +614,7 @@ class SubscriptionsScreen(Screen):
         videos = []
         channel_keys = set()
         video_keys = set()
+        hidden = _hidden_watched_ids()
         try:
             shelves = ytv.subscription_shelves()
         except Exception as exc:
@@ -602,6 +626,8 @@ class SubscriptionsScreen(Screen):
                     continue
                 item = adapt(entry)
                 if not item:
+                    continue
+                if _is_hidden_watched(item, hidden):
                     continue
                 key = _item_key(item)
                 if _is_channel(item):
@@ -691,13 +717,15 @@ class PlaylistScreen(Screen):
             entries, _ = ytv.mix_page(self.playlist_id)
         if not entries:
             entries = ytv.playlist_entries(self.playlist_id, limit=120)
+        hidden = _hidden_watched_ids()
         items = []
         seen = set()
         for entry in entries:
             if entry.get('is_paid'):
                 continue
             item = adapt(entry)
-            if item and item['target'].get('video_id') not in seen:
+            if (item and not _is_hidden_watched(item, hidden)
+                    and item['target'].get('video_id') not in seen):
                 seen.add(item['target']['video_id'])
                 items.append(item)
         self.rows = grid_rows(config.T(32554) or 'Playlists', items)
@@ -715,13 +743,15 @@ class ShowScreen(Screen):
     def open(self):
         show = ytv.show_page(self.browse_id, self.params)
         episodes = show.get('episodes') or []
+        hidden = _hidden_watched_ids()
         items = []
         seen = set()
         for entry in episodes:
             if entry.get('is_paid'):
                 continue
             item = adapt(entry)
-            if item and item['target'].get('video_id') not in seen:
+            if (item and not _is_hidden_watched(item, hidden)
+                    and item['target'].get('video_id') not in seen):
                 seen.add(item['target']['video_id'])
                 items.append(item)
         title = lists.clean_title(show.get('title') or '') or self.title
@@ -738,11 +768,13 @@ class ShortsScreen(Screen):
 
     def open(self):
         entries = ytv.shorts(30)
+        hidden = _hidden_watched_ids()
         items = []
         seen = set()
         for entry in entries:
             item = adapt(entry)
-            if item and item['target'].get('video_id') not in seen:
+            if (item and not _is_hidden_watched(item, hidden)
+                    and item['target'].get('video_id') not in seen):
                 seen.add(item['target']['video_id'])
                 items.append(item)
         self.rows = grid_rows(self.title, items)
@@ -1082,7 +1114,7 @@ class LibraryScreen(Screen):
 
         watch_entries = (watch.get('items') if watch else
                          store.get_watch_later())
-        items = _adapt_items(watch_entries or [])
+        items = _adapt_items(watch_entries or [], hide_watched=False)
         if items:
             title = (lists.clean_title((watch or {}).get('title') or '')
                      or config.T(32108) or 'Watch Later')
@@ -1096,16 +1128,18 @@ class LibraryScreen(Screen):
             if yours:
                 rows.append(Row(config.T(32553) or 'Your videos', yours))
 
-        local_history = _adapt_items(store.get_history())
+        local_history = _adapt_items(store.get_history(), hide_watched=False)
         if local_history:
             rows.append(Row(config.T(32552) or 'Local history',
                             local_history))
 
         remote_history = []
         if history:
-            remote_history = _adapt_items(history.get('items') or [])
+            remote_history = _adapt_items(history.get('items') or [],
+                                          hide_watched=False)
         elif connected:
-            remote_history = _adapt_items(_topic_items('FEhistory'))
+            remote_history = _adapt_items(_topic_items('FEhistory'),
+                                          hide_watched=False)
         if remote_history:
             rows.append(Row(config.T(32551) or 'YouTube history',
                             remote_history))

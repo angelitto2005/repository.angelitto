@@ -604,6 +604,21 @@ class TVWindow(xbmcgui.WindowXML):
         except RuntimeError:
             return ''
 
+    def _kodi_busy(self):
+        """Kodi's own busy dialog is open for this resolve.
+
+        On Android PlayMedia keeps it up while the plugin extracts, so the
+        skin pill on top would be a second spinner (and Kodi aborts when two
+        busy dialogs overlap). The pill only fills the gap where Kodi shows
+        nothing, which is the Windows timing.
+        """
+        try:
+            return bool(
+                xbmc.getCondVisibility('Window.IsActive(busydialognocancel)') or
+                xbmc.getCondVisibility('Window.IsActive(busydialog)'))
+        except Exception:
+            return False
+
     def _requested_playing(self, video_id, before):
         """Whether the clip just asked for is the one now playing.
 
@@ -641,12 +656,15 @@ class TVWindow(xbmcgui.WindowXML):
 
         if mon.waitForAbort(0.7) or gen != self._play_gen:
             return
+        shown = False
         try:
             if started():
                 if bring_front:
                     self._to_front()
                 return
-            self._busy(True)
+            if not self._kodi_busy():
+                self._busy(True)
+                shown = True
             for _ in range(48):  # 12 s ceiling for a resolve that fails
                 if mon.waitForAbort(0.25) or gen != self._play_gen:
                     return
@@ -654,11 +672,27 @@ class TVWindow(xbmcgui.WindowXML):
                     if bring_front:
                         self._to_front()
                     return
+                busy = self._kodi_busy()
+                if busy and shown:
+                    self._busy(False)
+                    shown = False
+                elif not busy and not shown:
+                    self._busy(True)
+                    shown = True
         finally:
             self._busy(False)
 
     def _to_front(self):
         try:
+            # Kodi opens its own busy dialog for the resolve; activating a
+            # window on top of it is the "busy refusal", so give it a moment
+            # to close first.
+            mon = xbmc.Monitor()
+            for _ in range(20):
+                if not self._kodi_busy():
+                    break
+                if mon.waitForAbort(0.1):
+                    return
             if xbmc.getCondVisibility('Window.IsActive(13000)'):
                 xbmc.executebuiltin('ActivateWindow(FullscreenVideo)')
         except Exception:

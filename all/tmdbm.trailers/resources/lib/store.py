@@ -33,12 +33,19 @@ _HISTORY_LOCK = threading.Lock()
 # changes. It is the one file here that grows with the account and is read once
 # per video while a listing is being completed.
 _LIBRARY_CACHE = {'stamp': None, 'data': None}
+# local_playlists.json holds every local playlist and all their tracks in one
+# file (hundreds of KB); the Local Playlists screen used to parse it on every
+# open, so it gets the same parsed-copy cache as library.json.
+_LOCAL_CACHE = {'stamp': None, 'data': None}
 
 _SEARCHES_CAP = 25
 _HISTORY_CAP = 100
 _SUBS_CAP = 2000
 _BOOKMARKS_CAP = 200
 _WATCH_LATER_CAP = 500
+_WATCHED = 'watched.json'
+_WATCHED_CAP = 5000
+_WATCHED_CACHE = {'stamp': None, 'data': None}
 
 
 def _path(name):
@@ -70,6 +77,15 @@ def _read(name, default):
         _LIBRARY_CACHE['stamp'] = stamp
         _LIBRARY_CACHE['data'] = payload
         return payload
+    if name == _LOCAL_FILE:
+        stamp = _file_stamp(name)
+        if stamp is not None and _LOCAL_CACHE['stamp'] == stamp \
+                and _LOCAL_CACHE['data'] is not None:
+            return _LOCAL_CACHE['data']
+        payload = _read_uncached(name, default)
+        _LOCAL_CACHE['stamp'] = stamp
+        _LOCAL_CACHE['data'] = payload
+        return payload
     return _read_uncached(name, default)
 
 
@@ -93,12 +109,18 @@ def _write(name, payload):
         # the next read go through the cache instead of parsing again
         _LIBRARY_CACHE['data'] = payload
         _LIBRARY_CACHE['stamp'] = _library_stamp()
+    elif name == _LOCAL_FILE:
+        _LOCAL_CACHE['data'] = payload
+        _LOCAL_CACHE['stamp'] = _file_stamp(name)
 
 
 def _unlink(name):
     if name == _LIBRARY:
         _LIBRARY_CACHE['stamp'] = None
         _LIBRARY_CACHE['data'] = None
+    elif name == _LOCAL_FILE:
+        _LOCAL_CACHE['stamp'] = None
+        _LOCAL_CACHE['data'] = None
     try:
         os.remove(_path(name))
     except OSError:
@@ -171,6 +193,74 @@ def mark_unplayable(video_id, reason=''):
     _write_obj(_UNPLAYABLE, clean)
     _UNPLAYABLE_CACHE.update(stamp=_file_stamp(_UNPLAYABLE),
                              ids=frozenset(clean), ts=time.time())
+
+
+def _watched_data():
+    stamp = _file_stamp(_WATCHED)
+    if _WATCHED_CACHE['stamp'] == stamp and _WATCHED_CACHE['data'] is not None:
+        return _WATCHED_CACHE['data']
+    data = _read_obj(_WATCHED)
+    if not isinstance(data, dict):
+        data = {}
+    _WATCHED_CACHE.update(stamp=stamp, data=data)
+    return data
+
+
+def get_watched():
+    return _watched_data()
+
+
+def mark_watched(video_id, pct):
+    """How far a clip was played, as the highest percentage seen. The TV UI
+    hides the ones that reached the threshold; the highest value is kept so a
+    rewatch from the start does not undo an earlier full watch."""
+    video_id = str(video_id or '').strip()
+    if not video_id:
+        return
+    try:
+        pct = max(0, min(100, int(pct)))
+    except (TypeError, ValueError):
+        return
+    if pct < 1:
+        return
+    data = dict(_watched_data())
+    prev = data.get(video_id) or {}
+    try:
+        prev_pct = int(prev.get('pct') or 0)
+    except (TypeError, ValueError):
+        prev_pct = 0
+    if prev and pct <= prev_pct:
+        return
+    data[video_id] = {'pct': max(pct, prev_pct), 'ts': int(time.time())}
+    if len(data) > _WATCHED_CAP:
+        data = dict(sorted(data.items(), key=lambda item: item[1].get('ts', 0)
+                           if isinstance(item[1], dict) else 0,
+                           reverse=True)[:_WATCHED_CAP])
+    _write_obj(_WATCHED, data)
+    _WATCHED_CACHE.update(stamp=_file_stamp(_WATCHED), data=data)
+
+
+def watched_ids(threshold=90):
+    try:
+        threshold = int(threshold)
+    except (TypeError, ValueError):
+        threshold = 90
+    ids = set()
+    for video_id, info in _watched_data().items():
+        if not isinstance(info, dict):
+            continue
+        try:
+            pct = int(info.get('pct') or 0)
+        except (TypeError, ValueError):
+            pct = 0
+        if pct >= threshold:
+            ids.add(str(video_id))
+    return frozenset(ids)
+
+
+def clear_watched():
+    _write_obj(_WATCHED, {})
+    _WATCHED_CACHE.update(stamp=_file_stamp(_WATCHED), data={})
 
 
 def get_searches():

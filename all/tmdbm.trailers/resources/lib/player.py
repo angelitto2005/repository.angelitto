@@ -221,6 +221,8 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             vid = _re.sub(r'[^A-Za-z0-9_-]', '', vid)[:16]
             lang = (query.get('tlang') or query.get('lang') or ['und'])[0]
             lang = _re.sub(r'[^A-Za-z-]', '', lang)[:12] or 'und'
+            fmt = (query.get('fmt') or ['vtt'])[-1].strip().lower()
+            fmt = 'ttml' if fmt == 'ttml' else 'vtt'
             if not vid:
                 return ''
             if cls._subs_cache_dir is None:
@@ -229,7 +231,8 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 os.makedirs(cls._subs_cache_dir, exist_ok=True)
             except OSError:
                 pass
-            return os.path.join(cls._subs_cache_dir, '{}_{}.vtt'.format(vid, lang))
+            return os.path.join(cls._subs_cache_dir,
+                                '{}_{}.{}'.format(vid, lang, fmt))
         except Exception:
             return ''
 
@@ -244,7 +247,9 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             if not payload:
                 return False
             self.send_response(200)
-            self.send_header('Content-Type', 'text/vtt')
+            self.send_header(
+                'Content-Type',
+                'application/ttml+xml' if path.endswith('.ttml') else 'text/vtt')
             self.send_header('Content-Length', str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)
@@ -460,11 +465,17 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                         payload = resp.content
                     except Exception:
                         payload = b''
-                    if payload.startswith(b'WEBVTT'):
+                    ttml = subs_path.endswith('.ttml')
+                    body = payload.lstrip()
+                    good = (body.startswith((b'<?xml', b'<tt')) if ttml
+                            else body.startswith(b'WEBVTT'))
+                    if good:
                         self._store_cached_subs(subs_path, payload)
                     try:
                         self.send_response(200)
-                        self.send_header('Content-Type', 'text/vtt')
+                        self.send_header(
+                            'Content-Type',
+                            'application/ttml+xml' if ttml else 'text/vtt')
                         self.send_header('Content-Length', str(len(payload)))
                         self.end_headers()
                         self.wfile.write(payload)
@@ -1071,6 +1082,11 @@ def _extract_innertube_ios(video_id):
             'ext': sub,
             'protocol': 'https',
         }
+        color = f.get('colorInfo') or {}
+        if (str(color.get('primaries') or '') in ('BT.2020', 'SMPTE_ST_432')
+                or str(color.get('transferCharacteristics') or '') in
+                ('PQ', 'SMPTE_ST_2084', 'HLG', 'ARIB_STD_B67')):
+            fmt['hdr'] = True
         if f.get('contentLength'):
             fmt['filesize'] = int(f['contentLength'])
         if f.get('approxDurationMs'):
@@ -1248,6 +1264,11 @@ def _extract_innertube_tv_auth(video_id):
             'ext': sub,
             'protocol': 'https',
         }
+        color = f.get('colorInfo') or {}
+        if (str(color.get('primaries') or '') in ('BT.2020', 'SMPTE_ST_432')
+                or str(color.get('transferCharacteristics') or '') in
+                ('PQ', 'SMPTE_ST_2084', 'HLG', 'ARIB_STD_B67')):
+            fmt['hdr'] = True
         if f.get('contentLength'):
             fmt['filesize'] = int(f['contentLength'])
         if f.get('approxDurationMs'):
@@ -1332,7 +1353,7 @@ _CONTENT_LANGUAGES = ('pt-PT', 'pt-BR', 'en', 'es', 'fr', 'de', 'it', 'nl',
 
 
 def _subtitle_setting(name, default=''):
-    """A subtitle setting straight from the settings file.
+    """A playback setting straight from the settings file.
 
     These are flipped in the settings dialog while the add-on is running. The
     add-on object keeps what it read when its interpreter was created, and the
@@ -1358,6 +1379,21 @@ def _subtitle_mode():
         return int(raw) if int(raw) in (SUBTITLE_ORIGINAL, SUBTITLE_PREFERRED) else SUBTITLE_OFF
     except (TypeError, ValueError):
         return SUBTITLE_OFF
+
+
+def _subs_format():
+    raw = str(_subtitle_setting('subs_format', '') or '').strip().lower()
+    return 'ttml' if raw == 'ttml' else 'vtt'
+
+
+def _video_codec_pref():
+    raw = str(_subtitle_setting('video_codec', '') or '').strip().lower()
+    return raw if raw in ('auto', 'h264', 'vp9', 'av1') else 'auto'
+
+
+def _allow_hdr():
+    raw = str(_subtitle_setting('allow_hdr', 'true') or '').strip().lower()
+    return raw in ('true', '1', 'on', 'yes')
 
 
 def _preferred_subtitle_lang():
@@ -1390,7 +1426,7 @@ def _subtitle_label(track):
     return (track or {}).get('languageCode') or ''
 
 
-def _subtitle_url(track, translate_to=''):
+def _subtitle_url(track, translate_to='', fmt=None):
     base = (track or {}).get('baseUrl') or ''
     if not base:
         return ''
@@ -1399,7 +1435,7 @@ def _subtitle_url(track, translate_to=''):
         parts = [part for part in base.split('&') if not part.startswith('xosf=')]
         base = '&'.join(parts)
     joiner = '&' if '?' in base else '?'
-    url = '{}{}fmt=vtt'.format(base, joiner)
+    url = '{}{}fmt={}'.format(base, joiner, fmt or _subs_format())
     if translate_to:
         url = '{}&tlang={}'.format(url, translate_to)
     return url
@@ -1457,7 +1493,11 @@ def _probe_subtitle_track(url):
             payload = resp.content if resp.status_code == 200 else b''
         finally:
             resp.close()
-        ok = bool(payload.strip())
+        body = payload.strip()
+        if 'fmt=ttml' in url:
+            ok = body.startswith((b'<?xml', b'<tt'))
+        else:
+            ok = body.startswith(b'WEBVTT')
         if ok:
             _store_probed_subs(url, payload)
         else:
@@ -1513,9 +1553,16 @@ def _captions_for_mode(raw_tracks):
     picked = []
 
     def add(track, translate_to='', default=False):
-        url = _subtitle_url(track, translate_to)
+        fmt = _subs_format()
+        url = _subtitle_url(track, translate_to, fmt)
         if not url:
             return
+        if fmt == 'ttml' and default and not _probe_subtitle_track(url):
+            # Not every YouTube track is served as TTML (some return 404).
+            # Fall back to WebVTT for this track instead of listing one that
+            # draws nothing and delays the open.
+            fmt = 'vtt'
+            url = _subtitle_url(track, translate_to, fmt)
         lang = track.get('languageCode') or ''
         if translate_to:
             label = '{} (auto)'.format(translate_to)
@@ -1530,6 +1577,7 @@ def _captions_for_mode(raw_tracks):
             label = '{} (auto)'.format(label)
         picked.append({'url': url, 'lang': lang or 'und',
                        'label': label or lang,
+                       'format': fmt,
                        'default': bool(default)})
 
     def base_lang(track):
@@ -2239,6 +2287,22 @@ def _build_mpd(data, proxy_base='', video_id='', subs_base=None):
     groups = defaultdict(list)
     audio_only = _audio_only()
     picked = _PLAY_OVERRIDES.get('quality')
+    codec_pref = _video_codec_pref()
+    allow_hdr = _allow_hdr()
+    if codec_pref in ('h264', 'vp9', 'av1'):
+        families = {'h264': ('avc', 'h264'), 'vp9': ('vp',), 'av1': ('av01',)}
+        starts = families[codec_pref]
+
+        def _has_pref(fmt):
+            vc = str(fmt.get('vcodec') or '')
+            return (fmt.get('container') in ('mp4_dash', 'webm_dash')
+                    and vc not in ('', 'none') and vc.startswith(starts)
+                    and (allow_hdr or not fmt.get('hdr')))
+
+        if not any(_has_pref(fmt) for fmt in data.get('formats', [])):
+            _log('No {} stream in this clip; using auto'.format(codec_pref),
+                 always=True)
+            codec_pref = 'auto'
 
     def _pick_match(fmt):
         if not picked:
@@ -2256,7 +2320,8 @@ def _build_mpd(data, proxy_base='', video_id='', subs_base=None):
     # YouTube has NO h264 above 1080p - 1440p/2160p exist only as VP9 (webm)
     # or AV1. VP9 groups are included ONLY when the user explicitly selects
     # the 4K cap; an explicit per-stream pick overrides the cap.
-    allow_vp9 = picked is not None or _max_res_height() >= 2160
+    allow_vp9 = (picked is not None or _max_res_height() >= 2160
+                 or codec_pref in ('vp9', 'any'))
     for fmt in data.get('formats', []):
         if 'container' not in fmt:
             continue
@@ -2278,10 +2343,21 @@ def _build_mpd(data, proxy_base='', video_id='', subs_base=None):
         if vc == 'none':
             return False
         if picked:
+            # An explicit stream pick always wins over the codec preferences.
             return _pick_match(fmt)
-        if vc.startswith('av01'):
+        if fmt.get('hdr') and not allow_hdr:
             return False
-        if not allow_vp9 and vc.startswith('vp'):
+        if codec_pref == 'h264':
+            return vc.startswith(('avc', 'h264'))
+        if codec_pref == 'vp9':
+            return vc.startswith('vp')
+        if codec_pref == 'av1':
+            return vc.startswith('av01')
+        if vc.startswith('av01'):
+            # Auto never picks AV1 (software decode on Windows is too slow);
+            # it is available through the codec setting or a manual pick.
+            return False
+        if not allow_vp9 and vc.startswith('vp') and not fmt.get('hdr'):
             return False
         return True
 
@@ -2416,7 +2492,8 @@ def _build_mpd(data, proxy_base='', video_id='', subs_base=None):
         if (fmt.get('indexRange') and fmt.get('initRange')) \
                 or disc_results.get(id(fmt)):
             mp4_video_heights.add(fmt.get('height', 0))
-    if mp4_video_heights and groups.get('video/webm'):
+    if (codec_pref == 'auto' and not picked and mp4_video_heights
+            and groups.get('video/webm')):
         kept = [fmt for fmt in groups['video/webm']
                 if fmt.get('height', 0) not in mp4_video_heights]
         if len(kept) != len(groups['video/webm']):
@@ -2481,19 +2558,29 @@ def _build_mpd(data, proxy_base='', video_id='', subs_base=None):
         url = fix_url(subs_base + track['url'])
         flag = 'yes' if track.get('default') else 'no'
         label = track.get('label') or track.get('lang') or ''
+        fmt = track.get('format') or ('ttml' if 'fmt=ttml' in track['url'] else 'vtt')
+        if fmt == 'ttml':
+            mime = 'application/ttml+xml'
+            rep = ('\n    <Representation id="subs_{i}">\n'
+                   '        <BaseURL>{url}</BaseURL>\n'
+                   '    </Representation>').format(i=written_sets + index, url=url)
+        else:
+            mime = 'text/vtt'
+            rep = ('\n    <Representation id="subs_{i}" codecs="wvtt" '
+                   'mimeType="text/vtt">\n'
+                   '        <BaseURL>{url}</BaseURL>\n'
+                   '    </Representation>').format(i=written_sets + index, url=url)
         mpd += ('\n<AdaptationSet id="subs_{i}" contentType="text" '
-                'mimeType="text/vtt" lang="{lang}" name="[B]{label}[/B]" '
+                'mimeType="{mime}" lang="{lang}" name="[B]{label}[/B]" '
                 'original="{flag}" default="{flag}">\n'
                 '    <Label>{label}</Label>\n'
                 '    <Role schemeIdUri="urn:mpeg:dash:role:2011" '
-                'value="subtitle"/>\n'
-                '    <Representation id="subs_{i}" codecs="wvtt" '
-                'mimeType="text/vtt">\n'
-                '        <BaseURL>{url}</BaseURL>\n'
-                '    </Representation>\n'
-                '</AdaptationSet>').format(i=written_sets + index,
-                                          lang=track.get('lang') or 'und',
-                                          label=label, flag=flag, url=url)
+                'value="subtitle"/>').format(i=written_sets + index,
+                                             mime=mime,
+                                             lang=track.get('lang') or 'und',
+                                             label=label, flag=flag)
+        mpd += rep
+        mpd += '\n</AdaptationSet>'
         written_sets += 1
     if captions:
         _log('MPD subtitle sets: {}'.format(len(captions)))
@@ -2662,6 +2749,22 @@ def _extract_cache_dir():
     return path
 
 
+def _extract_expiry(data):
+    """The soonest googlevideo URL expiry in an extract, or None."""
+    import re as _re
+    soonest = None
+    for fmt in (data or {}).get('formats') or []:
+        match = _re.search(r'[?&]expire=(\d+)', str(fmt.get('url') or ''))
+        if not match:
+            continue
+        try:
+            stamp = int(match.group(1))
+        except (TypeError, ValueError):
+            continue
+        soonest = stamp if soonest is None else min(soonest, stamp)
+    return soonest
+
+
 def _cached_extract(video_id):
     import os as _os
     import pickle as _pk
@@ -2678,6 +2781,32 @@ def _cached_extract(video_id):
     except Exception:
         return None
     if not isinstance(data, dict) or not data.get('formats'):
+        return None
+    # The file is rewritten on every playback (verified/created stamps), so
+    # its mtime is not the age of the stream URLs. Use the extraction time,
+    # and reject an answer whose googlevideo links already expired: serving
+    # it only produces HTTP 403s and a failed/stalled playback.
+    created = data.get('_created_at')
+    try:
+        created = float(created)
+    except (TypeError, ValueError):
+        created = _os.path.getmtime(path)
+    if time.time() - created > _extract_ttl():
+        _log('Extract cache too old ({}), asking again'.format(video_id),
+             always=True)
+        try:
+            _os.remove(path)
+        except Exception:
+            pass
+        return None
+    expiry = _extract_expiry(data)
+    if expiry and expiry <= time.time() + 300:
+        _log('Extract cache has expired stream URLs ({}), asking again'.format(
+            video_id), always=True)
+        try:
+            _os.remove(path)
+        except Exception:
+            pass
         return None
     # The taint these probes look for is baked into the URL at extraction
     # time; once a set was verified it stays clean for the life of the cache
@@ -2711,6 +2840,7 @@ def _store_extract(video_id, data):
         return
     # Every path that reaches here ran _check_urls_servable already (fast
     # extract, authenticated extract, or a previous cache hit).
+    data.setdefault('_created_at', time.time())
     data.setdefault('_verified_at', time.time())
     try:
         path = _os.path.join(_extract_cache_dir(), '{}.bin'.format(video_id))
@@ -2772,8 +2902,11 @@ def _quality_options_from(data):
         if key in seen:
             continue
         seen.add(key)
+        label = _quality_label(height, fps, vc, rate)
+        if fmt.get('hdr'):
+            label += ' \u2022 HDR'
         options.append({
-            'label': _quality_label(height, fps, vc, rate),
+            'label': label,
             'quality': {'format_id': str(fmt.get('format_id') or ''),
                         'height': height, 'fps': fps, 'vcodec': vc},
             '_rate': rate,
@@ -3202,6 +3335,7 @@ def play_youtube(video_id, title=None, genre=None, year=None,
                                        season=season, excluded={video_id})
                 if alt:
                     data = alt
+                    fresh = True
             if not data:
                 err_msg = 'Extraction failed for ' + video_id
                 _log(err_msg, xbmc.LOGERROR)
@@ -3225,9 +3359,11 @@ def play_youtube(video_id, title=None, genre=None, year=None,
             data = _better
             fresh = True
 
-    if data and not _DIRECT_PLAYBACK[0]:
+    if data and fresh and not _DIRECT_PLAYBACK[0]:
         # Direct stream URLs are bound to the direct exit IP; caching them
-        # would hand proxy playback an URL the proxy cannot fetch.
+        # would hand proxy playback an URL the proxy cannot fetch. A cache
+        # hit is not written again: rewriting resets the file time and kept
+        # expired URLs alive forever.
         _store_extract(video_id, data)
     _log('Title: {} | Duration: {}s'.format(
         (data or {}).get('title', '?'), (data or {}).get('duration', '?')))

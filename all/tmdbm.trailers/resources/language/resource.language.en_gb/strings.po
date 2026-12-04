@@ -1096,3 +1096,107 @@ msgstr "Choose account"
 msgctxt "#32601"
 msgid "YouTube account switched"
 msgstr "YouTube account switched"
+
+msgctxt "#32602"
+msgid "SponsorBlock"
+msgstr "SponsorBlock"
+
+msgctxt "#32603"
+msgid "Skip or mute the parts viewers marked (sponsor messages, intros and so on). Off by default; the lookup is only made when enabled."
+msgstr "Skip or mute the parts viewers marked (sponsor messages, intros and so on). Off by default; the lookup is only made when enabled."
+
+msgctxt "#32604"
+msgid "SponsorBlock categories"
+msgstr "SponsorBlock categories"
+
+msgctxt "#32605"
+msgid "Sponsor"
+msgstr "Sponsor"
+
+msgctxt "#32606"
+msgid "Self-promotion"
+msgstr "Self-promotion"
+
+msgctxt "#32607"
+msgid "Interaction reminder"
+msgstr "Interaction reminder"
+
+msgctxt "#32608"
+msgid "Intro"
+msgstr "Intro"
+
+msgctxt "#32609"
+msgid "Outro"
+msgstr "Outro"
+
+msgctxt "#32610"
+msgid "Preview / recap"
+msgstr "Preview / recap"
+
+msgctxt "#32611"
+msgid "Hook"
+msgstr "Hook"
+
+msgctxt "#32612"
+msgid "Filler"
+msgstr "Filler"
+
+msgctxt "#32613"
+msgid "Music off-topic"
+msgstr "Music off-topic"
+
+msgctxt "#32614"
+msgid "SponsorBlock action"
+msgstr "SponsorBlock action"
+
+msgctxt "#32615"
+msgid "Skip"
+msgstr "Skip"
+
+msgctxt "#32616"
+msgid "Mute"
+msgstr "Mute"
+
+msgctxt "#32617"
+msgid "Video codec"
+msgstr "Video codec"
+
+msgctxt "#32618"
+msgid "Auto"
+msgstr "Auto"
+
+msgctxt "#32619"
+msgid "H.264 (AVC) only"
+msgstr "H.264 (AVC) only"
+
+msgctxt "#32620"
+msgid "VP9 only"
+msgstr "VP9 only"
+
+msgctxt "#32621"
+msgid "AV1 only"
+msgstr "AV1 only"
+
+msgctxt "#32622"
+msgid "Allow HDR streams"
+msgstr "Allow HDR streams"
+
+msgctxt "#32623"
+msgid "Hide watched videos"
+msgstr "Hide watched videos"
+
+msgctxt "#32624"
+msgid "Watched threshold (%)"
+msgstr "Watched threshold (%)"
+
+msgctxt "#32625"
+msgid "Subtitle format"
+msgstr "Subtitle format"
+
+msgctxt "#32626"
+msgid "WebVTT"
+msgstr "WebVTT"
+
+msgctxt "#32627"
+msgid "TTML"
+msgstr "TTML"

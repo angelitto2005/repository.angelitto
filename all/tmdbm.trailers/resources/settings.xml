@@ -258,6 +258,106 @@
           </constraints>
           <control type="list" format="string"/>
         </setting>
+        <setting id="video_codec" type="string" label="32617">
+          <level>0</level>
+          <default>auto</default>
+          <constraints>
+            <options>
+              <option label="32618">auto</option>
+              <option label="32619">h264</option>
+              <option label="32620">vp9</option>
+              <option label="32621">av1</option>
+            </options>
+          </constraints>
+          <control type="list" format="string"/>
+        </setting>
+        <setting id="allow_hdr" type="boolean" label="32622">
+          <level>1</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="subs_format" type="string" label="32625">
+          <level>1</level>
+          <default>vtt</default>
+          <constraints>
+            <options>
+              <option label="32626">vtt</option>
+              <option label="32627">ttml</option>
+            </options>
+          </constraints>
+          <control type="list" format="string"/>
+        </setting>
+        <setting id="hide_watched" type="boolean" label="32623">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="hide_watched_threshold" type="string" label="32624">
+          <level>1</level>
+          <default>90</default>
+          <constraints>
+            <options>
+              <option>50</option>
+              <option>70</option>
+              <option>80</option>
+              <option>90</option>
+              <option>95</option>
+            </options>
+          </constraints>
+          <dependencies>
+            <dependency type="enable">
+              <condition setting="hide_watched" operator="is">true</condition>
+            </dependency>
+          </dependencies>
+          <control type="list" format="string"/>
+        </setting>
+        <setting id="sponsorblock" type="boolean" label="32602" help="32603">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="sponsorblock_categories" type="list[string]" label="32604">
+          <level>0</level>
+          <default>sponsor,selfpromo,interaction</default>
+          <constraints>
+            <options>
+              <option label="32605">sponsor</option>
+              <option label="32606">selfpromo</option>
+              <option label="32607">interaction</option>
+              <option label="32608">intro</option>
+              <option label="32609">outro</option>
+              <option label="32610">preview</option>
+              <option label="32611">hook</option>
+              <option label="32612">filler</option>
+              <option label="32613">music_offtopic</option>
+            </options>
+            <delimiter>,</delimiter>
+          </constraints>
+          <dependencies>
+            <dependency type="enable">
+              <condition setting="sponsorblock" operator="is">true</condition>
+            </dependency>
+          </dependencies>
+          <control type="list" format="string">
+            <multiselect>true</multiselect>
+          </control>
+        </setting>
+        <setting id="sponsorblock_action" type="string" label="32614">
+          <level>0</level>
+          <default>skip</default>
+          <constraints>
+            <options>
+              <option label="32615">skip</option>
+              <option label="32616">mute</option>
+            </options>
+          </constraints>
+          <dependencies>
+            <dependency type="enable">
+              <condition setting="sponsorblock" operator="is">true</condition>
+            </dependency>
+          </dependencies>
+          <control type="list" format="string"/>
+        </setting>
       </group>
     </category>
     <category id="account" label="32001">

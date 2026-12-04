@@ -280,18 +280,35 @@ def start_queue(handle, params):
     The service starts the playlist once this route finished, like NewPipe:
     resolving the clicked card here as well would play it twice.
     """
+    import time as _time
     from music import queue
     import store
 
+    _t0 = _time.time()
+    _marks = []
+
+    def _mark(name):
+        _marks.append('{}={:.2f}'.format(name, _time.time() - _t0))
+
+    def _done():
+        spent = _time.time() - _t0
+        if spent >= 1.5:
+            config.log('start_queue {:.1f}s ({})'.format(
+                spent, ' '.join(_marks)), always=True)
+
     video_id = lists.video_id(params.get('video_id'))
     queue.cancel()
+    _mark('cancel')
     if _arm_local_full(handle, video_id):
+        _mark('local')
+        _done()
         return
     try:
         from browse import constants
         _related_mode = constants.playback_mode() == 'related'
     except Exception:
         _related_mode = False
+    _mark('mode')
     if _related_mode:
         try:
             _route = store.get_state('list_route') or {}
@@ -299,16 +316,24 @@ def start_queue(handle, params):
             _route = {}
         if _route.get('mode') != 'local_playlist':
             if _arm_related(handle, video_id, params):
+                _mark('related')
+                _done()
                 return
     tracks, found = queue.build_context_queue(video_id)
+    _mark('context')
     if not found:
         tracks = queue.build_music_queue(video_id)
+    _mark('music')
     kept = [track for track in tracks if track.get('video_id') != video_id]
     if not kept:
+        _done()
         return resolve_play(handle, params)
     clear_tmdb_autoplay()
     _arm_queue(tracks, video_id, 'next' if found else 'music',
                current=_current_entry(params, video_id), pending=True,
                listing=store.get_state('list_route') if found else None)
+    _mark('arm')
     xbmcplugin.setResolvedUrl(handle, False, xbmcgui.ListItem())
+    _mark('resolved')
+    _done()
     return None

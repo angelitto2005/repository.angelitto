@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import threading
 import time
@@ -82,6 +83,24 @@ def _remaining_seconds(player):
     return None
 
 
+def _kodi_busy():
+    """Kodi's own busy dialog is open (plugin resolve, directory load).
+
+    Kodi aborts the whole application when a second busy dialog is shown
+    while one is running ("Logic error due to two concurrent busydialogs").
+    Starting the native playlist or advancing the queue from the service
+    while a PlayMedia resolve still shows its dialog is exactly that race -
+    it only needs a slow device (Android) to lose it. Wait for the dialog
+    to close instead; the pending queue stays intact for the next poll.
+    """
+    try:
+        return bool(
+            xbmc.getCondVisibility('Window.IsActive(busydialognocancel)') or
+            xbmc.getCondVisibility('Window.IsActive(busydialog)'))
+    except Exception:
+        return False
+
+
 def _own_playback():
     try:
         path = xbmc.getInfoLabel('Player.Filenameandpath') or ''
@@ -93,6 +112,155 @@ def _own_playback():
                 'special://temp/yt_' in path)
     except Exception:
         return False
+
+
+_VIDEO_ID_RE = re.compile(r'/mpd/([A-Za-z0-9_-]{6,})\.mpd')
+_LIVE_ID_RE = re.compile(r'special://temp/yt_([A-Za-z0-9_-]+)\.')
+_WATCH = {'id': '', 'pct': 0, 'last': 0.0}
+
+
+def _playing_video_id(path):
+    path = str(path or '')
+    match = _VIDEO_ID_RE.search(path) or _LIVE_ID_RE.search(path)
+    return match.group(1) if match else ''
+
+
+def _flush_watch():
+    vid = _WATCH['id']
+    pct = _WATCH['pct']
+    _WATCH.update(id='', pct=0, last=0.0)
+    if not vid or not pct:
+        return
+    try:
+        import store
+        store.mark_watched(vid, pct)
+    except Exception as exc:
+        config.log('watch progress save failed: {}'.format(exc))
+
+
+def _track_watch(player):
+    """Remember how far the current clip was played, for Hide watched. The
+    file is written at most every 20 seconds; the last sample covers a stop
+    in between."""
+    try:
+        path = player.getPlayingFile()
+    except Exception:
+        path = ''
+    vid = _playing_video_id(path)
+    if not vid:
+        if _WATCH['id']:
+            _flush_watch()
+        return
+    if vid != _WATCH['id']:
+        _flush_watch()
+        _WATCH['id'] = vid
+    try:
+        total = float(player.getTotalTime())
+        elapsed = float(player.getTime())
+    except Exception:
+        return
+    if total <= 0:
+        return
+    pct = int(100 * max(0.0, min(elapsed, total)) / total)
+    if pct > _WATCH['pct']:
+        _WATCH['pct'] = pct
+    now = time.time()
+    if _WATCH['pct'] and now - _WATCH['last'] >= 20:
+        _WATCH['last'] = now
+        try:
+            import store
+            store.mark_watched(vid, _WATCH['pct'])
+        except Exception:
+            pass
+
+
+def _watch_finish(observer):
+    try:
+        vid = _playing_video_id(observer.getPlayingFile())
+    except Exception:
+        vid = ''
+    vid = vid or _WATCH['id']
+    if vid:
+        try:
+            import store
+            store.mark_watched(vid, 100)
+        except Exception:
+            pass
+    _WATCH.update(id='', pct=0, last=0.0)
+
+
+def _set_mute(mute):
+    try:
+        xbmc.executeJSONRPC(
+            '{"jsonrpc":"2.0","method":"Application.SetMute",'
+            '"params":{"mute":%s},"id":1}' % ('true' if mute else 'false'))
+        return True
+    except Exception:
+        return False
+
+
+def _sponsor_start(player):
+    try:
+        import sponsorblock
+        if not sponsorblock.enabled():
+            return
+        path = player.getPlayingFile()
+    except Exception:
+        return
+    vid = _playing_video_id(path)
+    if not vid:
+        return
+    threading.Thread(target=_sponsor_watch, args=(player, vid, path),
+                     name='tmdbm-sponsorblock', daemon=True).start()
+
+
+def _sponsor_watch(player, video_id, path):
+    try:
+        import sponsorblock
+        segments = sponsorblock.fetch(video_id)
+        if not segments:
+            return
+        action = sponsorblock.action()
+    except Exception as exc:
+        config.log('SponsorBlock start failed: {}'.format(exc))
+        return
+    config.log('SponsorBlock: {} segment(s), action {}'.format(
+        len(segments), action), always=True)
+    was_muted = xbmc.getCondVisibility('Player.Muted')
+    muted = False
+    segments = list(segments)
+    try:
+        while segments or muted:
+            try:
+                if not player.isPlaying() or player.getPlayingFile() != path:
+                    break
+                now = float(player.getTime())
+            except Exception:
+                break
+            if action == 'mute':
+                inside = next((seg for seg in segments
+                               if seg[0] <= now < seg[1]), None)
+                if inside and not muted:
+                    muted = _set_mute(True)
+                elif not inside and muted:
+                    if not was_muted:
+                        _set_mute(False)
+                    muted = False
+            else:
+                for seg in segments:
+                    if seg[0] <= now < seg[1]:
+                        segments.remove(seg)
+                        try:
+                            player.seekTime(seg[1] + 0.2)
+                        except Exception:
+                            pass
+                        config.log('SponsorBlock: skipped {:.1f}s'.format(
+                            seg[1] - seg[0]), always=True)
+                        break
+            xbmc.sleep(500)
+    finally:
+        if muted and not was_muted:
+            _set_mute(False)
 
 
 def _show_up_next(player, shown):
@@ -399,7 +567,14 @@ class _Observer(xbmc.Player):
         self._native_end_at = 0.0
         self.was_playing = False
 
+    def onAVStarted(self):  # noqa: N802 (Kodi API)
+        try:
+            _sponsor_start(self)
+        except Exception as exc:
+            config.log('SponsorBlock hook failed: {}'.format(exc))
+
     def onPlayBackEnded(self):
+        _watch_finish(self)
         self._ended_at = time.time()
         try:
             from music import queue as _q
@@ -422,6 +597,7 @@ class _Observer(xbmc.Player):
         _play_next(self, 'callback')
 
     def onPlayBackStopped(self):
+        _flush_watch()
         # Kodi fires Stopped right after Ended when nothing is queued in the
         # Kodi playlist, so a stop that belongs to a natural end is not a Stop.
         ended = self._ended_at
@@ -541,6 +717,9 @@ def _play_next(observer, why):
     loop, so autoplay does not depend on the playback-ended event alone."""
     from music import queue
     if not queue.is_active():
+        return False
+    if _kodi_busy():
+        config.log('Queue advance deferred ({}): Kodi busy dialog open'.format(why))
         return False
     with _ADVANCE_LOCK:
         now = time.time()
@@ -665,8 +844,13 @@ def _native_active():
     return _native_state() is not None
 
 
+_PLAYLIST_INITIAL = 8
+
+
 def _start_pending_playlist():
     from music import queue
+    if _kodi_busy():
+        return False
     tracks = queue.consume_pending()
     if not tracks:
         return False
@@ -678,8 +862,13 @@ def _start_pending_playlist():
         import lists
         playlist = xbmc.PlayList(xbmc.PLAYLIST_VIDEO)
         playlist.clear()
+        # Only the first few rows are added before playback ('the queue is
+        # filled in the background after the first frame): building hundreds
+        # of ListItems here used to put seconds between the click and the
+        # stream on a long listing.
+        initial = min(len(tracks), max(_PLAYLIST_INITIAL, pos + 1))
         items = []
-        for track in tracks:
+        for track in tracks[:initial]:
             li = lists.playlist_item(track)
             playlist.add(lists.queue_play_url(track), li)
             items.append(li)
@@ -696,9 +885,10 @@ def _start_pending_playlist():
                 xbmc.Player().play(playlist)
         else:
             xbmc.Player().play(playlist)
-        config.log('Native playlist started: {} tracks'.format(len(tracks)))
+        config.log('Native playlist started: {} of {} tracks'.format(
+            len(items), len(tracks)))
         threading.Thread(target=_hydrate_playlist_meta,
-                         args=(queue.active().get('started'),),
+                         args=(queue.active().get('started'), initial),
                          name='tmdbm-playlist-meta', daemon=True).start()
         return True
     except Exception as exc:
@@ -710,16 +900,14 @@ def _start_pending_playlist():
 _PLAYLIST_HYDRATE = {'busy': False}
 
 
-def _hydrate_playlist_meta(started):
-    """Complete the upcoming OSD playlist rows, after the clip has started.
+def _hydrate_playlist_meta(started, initial=0):
+    """Complete the native playlist after the clip has started.
 
-    The playlist ListItems are written once, when the native playlist starts,
-    so an entry keeps whatever metadata the context carried. Only the rows
-    the TV screen showed were ever described, and a classic listing fills
-    just what fits its deadline - the rest arrive with a channel and a
-    duration and nothing else. Filling them before playback would put N
-    lookups in front of the first frame, so they are fetched here, once the
-    player is up, and the upcoming items are re-added with the full info.
+    Only the first few rows are added before playback so the stream opens at
+    once. Here, once the player is up, the upcoming rows are described (the
+    TV screen only described what it showed) and the rest of the queue is
+    appended. The playlist ListItems are written once, which is why the rows
+    added here carry the filled metadata directly.
     """
     if _PLAYLIST_HYDRATE['busy']:
         return
@@ -742,8 +930,9 @@ def _hydrate_playlist_meta(started):
         tracks = state.get('tracks') or []
         if state.get('started') != started or len(tracks) < 2:
             return
+        playlist = xbmc.PlayList(xbmc.PLAYLIST_VIDEO)
         try:
-            pos = int(xbmc.PlayList(xbmc.PLAYLIST_VIDEO).getposition())
+            pos = int(playlist.getposition())
         except Exception:
             return
         if pos < 0 or pos >= len(tracks):
@@ -752,43 +941,49 @@ def _hydrate_playlist_meta(started):
                    if track.get('video_id') and (
                        not track.get('views') or not track.get('vdate')
                        or not track.get('snippet'))]
-        if not missing:
-            return
-        filled = lists.fill_missing_meta(missing[:24], timeout=20.0,
-                                         workers=4)
-        by_id = {str(entry.get('video_id') or ''): entry
-                 for entry in filled if entry}
-        if not by_id:
-            return
-        state = queue.active()
+        if missing:
+            filled = lists.fill_missing_meta(missing[:24], timeout=20.0,
+                                             workers=4)
+            by_id = {str(entry.get('video_id') or ''): entry
+                     for entry in filled if entry}
+            if by_id:
+                current = queue.active()
+                if current.get('started') == started:
+                    now_tracks = current.get('tracks') or []
+                    merged = [by_id.get(str(track.get('video_id') or ''), track)
+                              for track in now_tracks]
+                    queue.update_tracks(merged, started)
+                    state = queue.active()
+                    tracks = state.get('tracks') or []
         if state.get('started') != started:
             return
-        current = state.get('tracks') or []
-        if pos >= len(current):
-            return
-        merged = [by_id.get(str(track.get('video_id') or ''), track)
-                  for track in current]
-        queue.update_tracks(merged, started)
-        playlist = xbmc.PlayList(xbmc.PLAYLIST_VIDEO)
         try:
-            if int(playlist.getposition()) != pos:
-                return  # the queue moved on; the cache is warm for the next build
+            size = int(playlist.size())
         except Exception:
+            size = initial
+        if initial and size >= initial and initial < len(tracks):
+            added = 0
+            for track in tracks[initial:]:
+                playlist.add(lists.queue_play_url(track),
+                             lists.playlist_item(track))
+                added += 1
+            config.log('Playlist filled: {} rows added'.format(added))
             return
-        old_tail = current[pos + 1:]
-        new_tail = merged[pos + 1:]
-        if not old_tail:
+        # A short queue was added whole; replace the upcoming ListItems with
+        # the rows that were just described.
+        if pos >= len(tracks) - 1:
             return
+        old_tail = tracks[pos + 1:]
         for track in reversed(old_tail):
             try:
                 playlist.remove(lists.queue_play_url(track))
             except Exception:
                 pass
-        for track in new_tail:
+        for track in old_tail:
             playlist.add(lists.queue_play_url(track),
                          lists.playlist_item(track))
         config.log('Playlist meta hydrated: {} upcoming rows refreshed'.format(
-            len(new_tail)))
+            len(old_tail)))
     except Exception as exc:
         config.log('playlist meta hydrate failed: {}'.format(exc))
     finally:
@@ -1609,6 +1804,10 @@ def run():
                 observer.was_playing = False
             if observer.was_playing:
                 _was_in_fullscreen()
+                try:
+                    _track_watch(player)
+                except Exception as exc:
+                    config.log('watch tracking failed: {}'.format(exc))
             if remaining is not None and 0 < remaining <= _UP_NEXT_SECONDS * 2:
                 wait = _POLL_SECONDS_NEAR_END
         except Exception as exc:
