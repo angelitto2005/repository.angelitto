@@ -3971,6 +3971,7 @@ def play_with_rollover(streams, start_index, tmdb_id, c_type, season, episode, i
             return
         try:
             stream = streams[i]
+            pack_file = ''
             url = stream.get('url', '')
 
             _why_fake = _fake_stream_reason(stream, _allow_iso)
@@ -4172,18 +4173,29 @@ def play_with_rollover(streams, start_index, tmdb_id, c_type, season, episode, i
                 _record_usenet_outcome(_usenet_indexer, True)
                 url = _usenet_url
                 log(f"[PLAYER] Usenet ready: {url}")
+                _pack_record = {}
                 try:
-                    _served_name = urllib.parse.unquote(url.split('?', 1)[0].rsplit('/', 1)[-1])
-                    if _served_name and '.' in _served_name:
-                        pack_file = _served_name
-                        log(f"[PLAYER] Usenet file: {pack_file}")
-                except Exception:
-                    pass
-                try:
-                    import json as _pack_json
                     from resources.lib.usenet import config as _pack_config
                     _pack_key = _pack_config.nzb_key(_usenet_nzb)
                     _pack_record = _pack_config.release_records().get(_pack_key) or {}
+                except Exception:
+                    pass
+                _pack_episodes = _pack_record.get('per_episode') or {}
+                try:
+                    from resources.lib.playback.results_window import is_season_pack
+                    _named_pack = bool(is_season_pack(stream.get('name') or ''))
+                except Exception:
+                    _named_pack = False
+                if len(_pack_episodes) > 1 or _named_pack:
+                    try:
+                        _served_name = urllib.parse.unquote(url.split('?', 1)[0].rsplit('/', 1)[-1])
+                        if _served_name and '.' in _served_name:
+                            pack_file = _served_name
+                            log(f"[PLAYER] Usenet pack file: {pack_file}")
+                    except Exception:
+                        pass
+                try:
+                    import json as _pack_json
                     if _pack_record.get('pack') and _pack_record.get('per_episode'):
                         win.setProperty('tmdbmovies.usenet_continue', _pack_json.dumps({
                             'url': _usenet_nzb,
@@ -4575,16 +4587,15 @@ def play_with_rollover(streams, start_index, tmdb_id, c_type, season, episode, i
                 if len(_stream_label) > 130:
                     _stream_label = _stream_label[:127] + "..."
                 if _stream_label:
-                    _source_tag = ('  ·  ' + _indexer) if _indexer else ''
                     if current_stream.get('_continue_pack'):
                         # No row number: this episode was not picked from a list.
-                        enriched += (f"\n[COLOR FF20B2AA]Continuing pack"
-                                     f"{_source_tag}:[/COLOR] [B][COLOR FFCCCCFF]{_stream_label}[/COLOR][/B]")
+                        enriched += (f"\n[COLOR FF20B2AA]Continuing pack:"
+                                     f"[/COLOR] [B][COLOR FFCCCCFF]{_stream_label}[/COLOR][/B]")
                     else:
                         # The number is the row in THIS episode's list: every episode
                         # has its own cached list, so the pack sits at a different row.
-                        enriched += (f"\n[COLOR FF20B2AA]Source {valid_index + 1}/{len(streams)}"
-                                     f"{_source_tag}:[/COLOR] [B][COLOR FFCCCCFF]{_stream_label}[/COLOR][/B]")
+                        enriched += (f"\n[COLOR FF20B2AA]Source {valid_index + 1}/{len(streams)}:"
+                                     f"[/COLOR] [B][COLOR FFCCCCFF]{_stream_label}[/COLOR][/B]")
                     if _size or _quality:
                         enriched += f"  • [B][COLOR yellow]{_size}[/COLOR][/B] • [B][COLOR {c_qual}]{_quality}[/COLOR][/B]" if _size and _quality else ""
                 if pack_file:

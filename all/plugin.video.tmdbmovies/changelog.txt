@@ -1,3 +1,7 @@
+1.1.382
+- The file name in OSD Info appears only for packs.
+- OSD Info shows "Source x/y: release name", without the indexer tag.
+
 1.1.381
 - Kodi closes at once during the Up Next sync (Trakt, MDBList, Simkl, PunchPlay): pending requests are cancelled on shutdown.
 

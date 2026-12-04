@@ -961,7 +961,10 @@ class ResultsWindow(xbmcgui.WindowXMLDialog):
                 parts.append(f"[COLOR lime][B]{size}[/B][/COLOR]")
 
             if is_nzb and _is_tv_meta:
-                if _release.get('pack') or is_season_pack(raw_name):
+                # 'pack' singur nu inseamna pachet: engine-ul il pune si la
+                # release-urile cu nume generic, ca sa le poata refolosi la
+                # episodul urmator (open pack). Conteaza episoadele gasite.
+                if len(_release.get('per_episode') or {}) > 1 or is_season_pack(raw_name):
                     parts.append("[COLOR FFFF8C00][B]SEASON PACK[/B][/COLOR]")
                 elif is_show_pack(raw_name):
                     parts.append("[COLOR FFFF8C00][B]SHOW PACK[/B][/COLOR]")

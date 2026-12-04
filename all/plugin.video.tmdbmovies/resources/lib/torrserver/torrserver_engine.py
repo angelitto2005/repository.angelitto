@@ -407,12 +407,13 @@ def _do_preload(ts, info_hash, file_id, title):
         pass
 
 def _do_buffer_and_play(ts, info_hash, file_id, file_path, file_size, title,
-                        ui_window, ce, platform):
+                        ui_window, ce, platform, is_pack=False):
     bitrate = _estimate_bitrate(file_size)
-    try:
-        xbmcgui.Window(10000).setProperty('tmdbmovies.torrserver_file', os.path.basename(file_path))
-    except:
-        pass
+    if is_pack:
+        try:
+            xbmcgui.Window(10000).setProperty('tmdbmovies.torrserver_file', os.path.basename(file_path))
+        except:
+            pass
     ui_window.update_status("Preparing file...", "", os.path.basename(file_path))
     if ce.is_set():
         return
@@ -561,7 +562,7 @@ def _worker_phase1(ts, magnet_uri, item_info, ui_window, platform, title, poster
         if 'bdmv' in file_path.lower() or len(files) > 50:
             pass
         _do_buffer_and_play(ts, info_hash, file_id, file_path, file_size,
-                            title, ui_window, ce, platform)
+                            title, ui_window, ce, platform, is_pack=(len(significant) > 1))
     except Exception as e:
         log("Worker EXCEPTIE: %s" % str(e))
     finally:
@@ -580,7 +581,7 @@ def _worker_phase2(ts, info_hash, chosen, title, ui_window, platform):
         file_size = chosen.get('length', 0)
         log("Pack: fisier ales manual: '%s'" % file_path)
         _do_buffer_and_play(ts, info_hash, file_id, file_path, file_size,
-                            title, ui_window, ce, platform)
+                            title, ui_window, ce, platform, is_pack=True)
     except Exception as e:
         log("Worker2 EXCEPTIE: %s" % str(e))
     finally:
