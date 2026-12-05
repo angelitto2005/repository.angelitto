@@ -355,6 +355,9 @@ def _is_instant_source(s):
     """
     if classify_stream_source(s) not in ('aio', 'stremio'):
         return True
+    if s.get('usenet'):
+        # An NZB starts immediately: our engine reads the articles itself.
+        return True
     info = s.get('info') or {}
     if info.get('is_cached') or info.get('is_cloud'):
         return True
@@ -405,7 +408,8 @@ def _autoplay_tier(s):
     # Usenet direct: providerul dedicat sau un manifest de usenet pus intr-un
     # slot custom1-5 (provider_id = customN, dar numele manifestului contine
     # "usenet").
-    if pid in ('usenet', 'usenet_nzb') or 'usenet' in addon or 'usenet' in src_prov:
+    if (pid in ('usenet', 'usenet_nzb') or 'usenet' in addon or 'usenet' in src_prov
+            or bool(s.get('usenet'))):
         return _AUTOPLAY_TIERS.index('usenet')
 
     for srv in ('premiumize', 'torbox', 'realdebrid', 'offcloud', 'alldebrid'):

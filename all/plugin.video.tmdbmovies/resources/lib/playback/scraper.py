@@ -5209,11 +5209,36 @@ def scrape_aiostreams(imdb_id, content_type, season=None, episode=None):
         ep_num = int(episode or 1)
         results = _fetch(f"{imdb_id}:{season}:{ep_num}")
 
+    _aio_errors = 0
     for item in results:
         try:
             if 'p2p' in str(item.get('type', '')).lower(): continue
-            play_url = item.get('url', '')
-            if not play_url or not play_url.startswith('http'): continue
+            play_url = str(item.get('url') or '')
+            # Stremio NNTP (AIO): no play URL, only the NZB link. AIO serves these
+            # through its own engine; we open the NZB with our own Usenet engine.
+            nzb_url = ''
+            if not play_url:
+                _kind = ('%s %s' % (item.get('type') or '', item.get('service') or '')).lower()
+                _candidate = str(item.get('nzbUrl') or '').strip()
+                if _candidate.startswith('http') and ('usenet' in _kind or 'nntp' in _kind):
+                    nzb_url = _candidate
+            if not nzb_url and (not play_url or not play_url.startswith('http')): continue
+            usenet_meta = None
+            if nzb_url:
+                _age_days = -1
+                try: _age_days = int(item.get('age'))
+                except (TypeError, ValueError): pass
+                _age_text = ''
+                if _age_days >= 0:
+                    _age_text = ('%.1fy' % (_age_days / 365.25)) if _age_days >= 365 else ('%dd' % _age_days)
+                _provider_name = ''
+                try:
+                    from resources.lib.usenet import config as _usenet_config
+                    _provider_name = _usenet_config.active_provider_name() or ''
+                except Exception:
+                    _provider_name = ''
+                usenet_meta = {'nzb_url': nzb_url, 'indexer': '', 'provider_name': _provider_name,
+                               'age_days': _age_days, 'age_text': _age_text, 'size': 0, 'grabs': 0}
 
             parsed = item.get('parsedFile', {})
             bh = item.get('behaviorHints', {})
@@ -5340,9 +5365,9 @@ def scrape_aiostreams(imdb_id, content_type, season=None, episode=None):
             if not release_group:
                 release_group = _extract_release_group(title)
             
-            streams.append({
+            _stream = {
                 'name': title,
-                'url': play_url if '|' in play_url else f"{play_url}|{_AIO_UA_HEADERS}",
+                'url': '' if usenet_meta else (play_url if '|' in play_url else f"{play_url}|{_AIO_UA_HEADERS}"),
                 'quality': res_tag,
                 'title': title,
                 'size': size_str,
@@ -5359,8 +5384,29 @@ def scrape_aiostreams(imdb_id, content_type, season=None, episode=None):
                     'releaseGroup': release_group,
                     'quality': res_tag,
                 }
-            })
-        except: continue
+            }
+            if usenet_meta:
+                usenet_meta['indexer'] = indexer or source_addon or 'Indexer'
+                usenet_meta['size'] = int(size_bytes or 0)
+                _stream['usenet'] = usenet_meta
+                _stream['direct'] = False
+                # AIO's `cached` says the release sits in its engine, not in a debrid:
+                # the NZB is read by our own Usenet provider, so no debrid badge.
+                _stream['info']['is_cached'] = False
+                _stream['info']['is_cloud'] = False
+                _stream['info']['debrid_service'] = ''
+                _stream['info']['provider_name'] = usenet_meta.get('provider_name') or ''
+                _stream['info']['grabs'] = 0
+                _stream['info']['age_days'] = usenet_meta['age_days']
+                _stream['info']['age_text'] = usenet_meta['age_text']
+            streams.append(_stream)
+        except Exception as _aio_exc:
+            _aio_errors += 1
+            if _aio_errors <= 3:
+                log('[AIO] item skipped: %s' % _aio_exc, xbmc.LOGWARNING)
+            continue
+    if _aio_errors:
+        log('[AIO] %d result(s) skipped by a parser error' % _aio_errors, xbmc.LOGWARNING)
     return streams
 
 

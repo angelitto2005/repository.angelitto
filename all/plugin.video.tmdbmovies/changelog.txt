@@ -1,6 +1,10 @@
+1.1.383
+- AIO Streams Usenet sources now appear and open through the add-on's own Usenet engine.
+- Unreadable AIO results are counted and logged instead of silently skipped.
+- Reuse Language Invoker is automatically restored from settings on every Kodi startup.
+
 1.1.382
 - The file name in OSD Info appears only for packs.
-- OSD Info shows "Source x/y: release name", without the indexer tag.
 
 1.1.381
 - Kodi closes at once during the Up Next sync (Trakt, MDBList, Simkl, PunchPlay): pending requests are cancelled on shutdown.
@@ -22,50 +26,51 @@
 - Addresses written to the Kodi log by the addon are masked: a login inside a URL and the token/key/signature query values are replaced with ***, so a log shared for support does not expose the account.
 
 1.1.374
-- A right-click on an EasyNews row in the source list (EasyNews Direct, EasyNews++ or an AIO row) offers to play that source with seek or without seek, whichever is the opposite of the "Play Without Seek" switch, so a cold source can be started the other way without changing the setting. Indexers, HTTP, P2P and debrid rows do not show it.
-- The choice lasts for that playback only, including its automatic retry and the next source on rollover. EasyNews Direct now follows the "Play Without Seek" switch too, instead of always seeking, so the menu option is just the quick way to start one release the other way.
-- Closing Kodi is immediate again: the automatic sync stops as soon as shutdown is requested, in the Local Up Next rebuild and in the TMDb phase (watchlist pages, personal lists, Up Next), instead of keeping the Python thread busy and holding the window in Task Manager for up to a minute.
-- The active watched-provider check now runs when the addon is opened (once per 5 minutes) instead of at Kodi startup. During an add-on update the settings can still read empty, so the old startup check could show a false "Trakt is not connected - connect or switch to Kodi (Local)" dialog even though Trakt was connected.
-- On a source refresh the old EasyNews Direct rows are replaced by the new ones instead of being kept next to them, so each release appears once with a working link.
+- EasyNews rows now offer a one-time play with or without seek via right-click, without changing settings.
+- The playback choice persists through retries and source rollover. EasyNews Direct now also respects the "Play Without Seek" setting.
+- Kodi shutdown is no longer delayed by automatic sync tasks.
+- Watched-provider checks now run when opening the add-on (every 5 minutes), avoiding false Trakt connection warnings during startup.
+- EasyNews Direct rows are refreshed instead of duplicated, ensuring one working link per release.
 
 1.1.373
-- Binge "Autoplay" plays the next episode straight from the same pack NZB, without the source search and the indexers: the member inside the NZB already on disk is opened at once when the display filters would keep it, and the normal listing runs otherwise. "Not now" and "Choose source" are unchanged.
-- The "Continuing pack" line shows where the episode sits in the pack ("8.93 GB of 80.54 GB") and the clean release name is used for the player label and the subtitles.
-- After a film stops, the Usenet release kept open for an instant restart gives its buffered articles back (and its provider connections after five minutes idle); the plan stays, so the next open is still fast. The free memory is measured on Android and logged as [MEMORY].
+- Binge Autoplay now plays the next episode directly from the same NZB, skipping source search when possible.
+- "Continuing pack" shows the episode's position in the pack, with clean release names used for playback and subtitles.
+- Stopped Usenet releases now release buffered articles and idle connections while keeping the plan for faster restarts. Android memory usage is also logged as `[MEMORY]`.
 
 1.1.372
-- Releases posted as a 7z inside a stored RAR now play too: the outer volumes are read as one stream, the inner 7z set (one file or .7z.001-.7z.NNN) is read through the volume headers and the film is mapped out of it, checked byte for byte on WinRAR archives. Nested RAR now also works when the inner archive is a single volume.
-- A play attempt is now a token shared by the service and every plugin window, so a slow preparation that finishes after the user picked another source is dropped instead of opening over the new playback.
-- A season pack whose post name has no SxxExx is still continued by binge: the engine records the episode it located inside the archive, so the next episode is served from the same NZB instead of another source.
-- A 7z encoded header split into several folders is decoded folder by folder at its real pack offsets, instead of being refused as an unsupported layout.
+- Nested 7z archives inside RAR volumes are now supported, including split 7z sets and single-volume nested RARs.
+- Playback attempts now use shared tokens, preventing outdated preparations from interrupting a newly selected source.
+- Binge now continues season packs even when the release name lacks SxxExx information.
+- Split 7z encoded headers are now decoded folder by folder at their correct archive offsets.
 
 1.1.371
-- Releases posted as a RAR inside a stored RAR now play: the outer archive's files are read in order and the inner volumes are streamed straight from the plan, for one outer volume or many, checked byte for byte, instead of being refused.
-- An episode a season pack already gave us is kept and served at once: the next play reads one article and builds the same parts instead of walking up to 25 volume headers, which cuts prepare to about 1.2 s per episode on the 43 volume Percy Jackson pack.
-- Volume headers are read in short parallel batches while an episode is located, so the walk waits on one round trip per batch rather than one per volume.
+- Nested RAR archives are now supported, including multi-volume archives streamed directly from the outer RAR.
+- Binge reuses previously located episodes, reducing preparation time to around 1.2 seconds per episode.
+- Volume headers are now fetched in parallel batches, significantly speeding up episode detection.
 
 1.1.370
-- "Allow full-disc ISO" now plays the film instead of the image: the disc filesystem is read (ISO9660 and UDF, Blu-ray metadata partitions included) and only the feature is streamed - the biggest BDMV/STREAM clip, or the main VIDEO_TS title with its VOBs joined in order - from an ISO posted as one file or kept inside a RAR/7z set.
-- An image with no video inside is refused with a clear reason, and a plan cached before the option was on is no longer reused.
+- Full-disc ISO playback now extracts and streams only the main feature from ISO9660/UDF images, including Blu-ray and DVD discs, whether standalone or inside RAR/7z archives.
+- Images without playable video are rejected with a clear reason, and cached plans are refreshed when "Allow full-disc ISO" is enabled.
 
 1.1.369
-- Season packs posted as one multi-volume RAR now also find episodes that start later inside a volume: the file headers are walked in order instead of checking only the first one, and every continuation volume is checked by name before it is used. RAR4 sets are covered too, and a missing first volume is refused with a clear reason.
+- Multi-volume RAR season packs now correctly locate episodes starting later in a volume, with all continuation volumes verified by name.
+- RAR4 archives are also supported, and missing first volumes are rejected with a clear error.
 
 1.1.368
-- Season packs posted as one multi-volume RAR now serve the requested episode directly: the file headers are read from the volume starts, so the player no longer reads the whole season or starts the first episode. Stored RAR4/RAR5 only; compressed sets and nested archives are refused with a clear reason.
-- With availability checking on, a Usenet release starts after a quick sample (first article and 40 spread articles, 3 s at most) instead of waiting 15-20 s for a full check. A release gone at the start is still refused at once; deeper gaps are left to the player's retry.
-- When availability checking is on, the source list shows saved verdicts at once: COMPLETE when every article was found, MISSING when the release is gone, and no misleading 100% while a check is still unfinished.
-- The preview only checks NZBs already saved on disk; it never asks an indexer for an NZB, and a folder full of old NZBs cannot start a long pass.
-- Dolby Vision profile is read from the first megabytes for Usenet and EasyNews Direct and cached; FEL, MEL or P7 appears after REMUX, without duplicating the existing DV tag.
-- Turning "Dolby Vision profile" off now stops the read and hides FEL/MEL/P7; availability is now just Do not check / When I play a source.
-- An EasyNews Direct probe that returns no data is no longer remembered for two weeks, so FEL can appear on the next try.
+- Multi-volume RAR season packs now play the requested episode directly. Stored RAR4/RAR5 are supported; compressed and nested archives are rejected with a clear reason.
+- Usenet playback starts after a quick availability sample (up to 3 seconds), instead of waiting 15–20 seconds for a full check.
+- Source lists now show saved availability verdicts immediately: COMPLETE, MISSING or pending.
+- NZB previews only check files already saved locally, avoiding unnecessary indexer requests and long scans.
+- Dolby Vision profiles (FEL/MEL/P7) are detected and cached for Usenet and EasyNews Direct, appearing after REMUX without duplicate tags.
+- Disabling "Dolby Vision profile" stops detection and hides profile tags. Availability options are simplified to "Do not check" and "When I play a source".
+- Empty EasyNews Direct probes are no longer cached for two weeks, allowing FEL detection on the next attempt.
 
 1.1.367
-- A stop no longer keeps Kodi waiting: the list refresh, the pre-build wait, a modal dialog and the container update now share a single six second budget after the stop instead of adding up, so the source list comes back at once even when a dialog was left open.
-- The binge and rating dialogs are shown by the service now, not by the play call, so an open dialog no longer holds the player script and closing Kodi with it on screen no longer reports that the script did not stop.
-- A placeholder answer is rejected before playback: HTML and JSON pages, download-in-progress clips, files under 20 MB and downloading.mp4 links are skipped to the next source, while HLS playlists and real video headers are kept.
-- With the local watched status, finishing an episode no longer drops the show from TMDb Up Next: the per-mark rebuild did not count the local library as a source pool, so the show was deleted from the TMDb list while it stayed in the local Up Next.
-- The list behind the player is refreshed again after a stop in the addon's own window: the plugin name could come back empty while Kodi was still re-initialising the media window, so the single refresh was skipped and the list kept the old resume point until it was re-opened.
+- Stopping playback now restores the source list within a shared six-second limit, even when dialogs are open.
+- Binge and rating dialogs are now handled by the service, preventing playback scripts and Kodi shutdown from getting stuck.
+- Invalid playback sources are now filtered out, including HTML/JSON pages, incomplete downloads, files under 20 MB and fake MP4 links.
+- Locally watched episodes no longer cause shows to disappear from TMDb Up Next.
+- The add-on's source list now refreshes correctly after playback stops, restoring the latest resume position.
 
 1.1.366
 - EasyNews Direct uses the audio language and posting date, so the Dutch The Perfect Lie no longer appears next to the Korean one, while English releases without an episode title are kept.
