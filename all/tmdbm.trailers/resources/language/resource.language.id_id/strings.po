@@ -1096,3 +1096,203 @@ msgstr "Choose account"
 msgctxt "#32601"
 msgid "YouTube account switched"
 msgstr "YouTube account switched"
+
+msgctxt "#32628"
+msgid "Focus colour (TV interface)"
+msgstr "Warna fokus (antarmuka TV)"
+
+msgctxt "#32629"
+msgid "Colour of the frame around the focused tile."
+msgstr "Warna bingkai di sekitar item yang difokuskan."
+
+msgctxt "#32630"
+msgid "White"
+msgstr "Putih"
+
+msgctxt "#32631"
+msgid "Cyan"
+msgstr "Sian"
+
+msgctxt "#32632"
+msgid "Sky blue"
+msgstr "Biru langit"
+
+msgctxt "#32633"
+msgid "Mint"
+msgstr "Mint"
+
+msgctxt "#32634"
+msgid "Amber"
+msgstr "Ambar"
+
+msgctxt "#32635"
+msgid "Pink"
+msgstr "Merah muda"
+
+msgctxt "#32636"
+msgid "Lavender"
+msgstr "Lavender"
+
+msgctxt "#32637"
+msgid "Red"
+msgstr "Merah"
+
+msgctxt "#32638"
+msgid "Steel"
+msgstr "Baja"
+
+msgctxt "#32639"
+msgid "Resume from {}"
+msgstr "Lanjutkan dari {}"
+
+msgctxt "#32640"
+msgid "Play from start"
+msgstr "Putar dari awal"
+
+msgctxt "#32641"
+msgid "Like"
+msgstr "Suka"
+
+msgctxt "#32642"
+msgid "Dislike"
+msgstr "Tidak suka"
+
+msgctxt "#32643"
+msgid "Rating saved"
+msgstr "Penilaian disimpan"
+
+msgctxt "#32644"
+msgid "Comments"
+msgstr "Komentar"
+
+msgctxt "#32645"
+msgid "No comments"
+msgstr "Tidak ada komentar"
+
+msgctxt "#32646"
+msgid "Comments order"
+msgstr "Urutan komentar"
+
+msgctxt "#32647"
+msgid "Top comments"
+msgstr "Komentar teratas"
+
+msgctxt "#32648"
+msgid "Newest first"
+msgstr "Terbaru dulu"
+
+msgctxt "#32649"
+msgid "Order of the comments in the comments page."
+msgstr "Urutan komentar di halaman komentar."
+
+msgctxt "#32650"
+msgid "Rate"
+msgstr "Nilai"
+
+msgctxt "#32651"
+msgid "and more"
+msgstr "dan lainnya"
+
+msgctxt "#32602"
+msgid "SponsorBlock"
+msgstr "SponsorBlock"
+
+msgctxt "#32603"
+msgid "Skip or mute the parts viewers marked (sponsor messages, intros and so on). Off by default; the lookup is only made when enabled."
+msgstr "Lewati atau bisukan bagian yang ditandai penonton (pesan sponsor, intro, dan lainnya). Nonaktif secara default; pencarian hanya dilakukan saat diaktifkan."
+
+msgctxt "#32604"
+msgid "SponsorBlock categories"
+msgstr "Kategori SponsorBlock"
+
+msgctxt "#32605"
+msgid "Sponsor"
+msgstr "Sponsor"
+
+msgctxt "#32606"
+msgid "Self-promotion"
+msgstr "Promosi diri"
+
+msgctxt "#32607"
+msgid "Interaction reminder"
+msgstr "Pengingat interaksi"
+
+msgctxt "#32608"
+msgid "Intro"
+msgstr "Intro"
+
+msgctxt "#32609"
+msgid "Outro"
+msgstr "Outro"
+
+msgctxt "#32610"
+msgid "Preview / recap"
+msgstr "Pratinjau / ringkasan"
+
+msgctxt "#32611"
+msgid "Hook"
+msgstr "Pancingan"
+
+msgctxt "#32612"
+msgid "Filler"
+msgstr "Isian"
+
+msgctxt "#32613"
+msgid "Music off-topic"
+msgstr "Musik di luar topik"
+
+msgctxt "#32614"
+msgid "SponsorBlock action"
+msgstr "Aksi SponsorBlock"
+
+msgctxt "#32615"
+msgid "Skip"
+msgstr "Lewati"
+
+msgctxt "#32616"
+msgid "Mute"
+msgstr "Bisukan"
+
+msgctxt "#32617"
+msgid "Video codec"
+msgstr "Codec video"
+
+msgctxt "#32618"
+msgid "Auto"
+msgstr "Otomatis"
+
+msgctxt "#32619"
+msgid "H.264 (AVC) only"
+msgstr "Hanya H.264 (AVC)"
+
+msgctxt "#32620"
+msgid "VP9 only"
+msgstr "Hanya VP9"
+
+msgctxt "#32621"
+msgid "AV1 only"
+msgstr "Hanya AV1"
+
+msgctxt "#32622"
+msgid "Allow HDR streams"
+msgstr "Izinkan aliran HDR"
+
+msgctxt "#32623"
+msgid "Hide watched videos"
+msgstr "Sembunyikan video yang sudah ditonton"
+
+msgctxt "#32624"
+msgid "Watched threshold (%)"
+msgstr "Ambang batas ditonton (%)"
+
+msgctxt "#32625"
+msgid "Subtitle format"
+msgstr "Format subtitel"
+
+msgctxt "#32626"
+msgid "WebVTT"
+msgstr "WebVTT"
+
+msgctxt "#32627"
+msgid "TTML"
+msgstr "TTML"

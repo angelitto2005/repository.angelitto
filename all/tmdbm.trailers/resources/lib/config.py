@@ -422,7 +422,8 @@ SNAPSHOT_KEYS = ('ip_family', 'content_country', 'content_language',
                   'trending_query_custom', 'hide_shorts', 'ui_language',
                  'prefetch_lists', 'start_in_tv', 'image_quality',
                  'audio_only', 'show_fanart', 'proxy_type', 'proxy_host',
-                 'proxy_port', 'proxy_video', 'proxy_fallback')
+                 'proxy_port', 'proxy_video', 'proxy_fallback',
+                 'tvui_focus_color')
 _SNAP_RAW = ['']
 _SNAP_DATA = [None]
 _RPC_WORKS = [None]

@@ -14,9 +14,10 @@ import store
 from browse import tv as ytv
 from browse.constants import show_fanart
 
-from . import model, tiles
+from . import model, skin, tiles
 
 RAIL = 100
+RAIL_OPEN = 101
 ROWS = (200, 201)
 LOOKAHEAD = 2
 MORE_AT = 2
@@ -25,6 +26,9 @@ ACTION_BACK = (9, 10, 92)
 ACTION_LEFT, ACTION_RIGHT, ACTION_UP, ACTION_DOWN = 1, 2, 3, 4
 ACTION_CONTEXT = (11, 117)
 ACTION_RESUME_PLAYER = (79, 229)
+
+PLOT_SCROLL = 'plot.scroll'  # set while the description may scroll
+PLOT_SETTLE = 0.3           # seconds the scroll condition stays off after a move
 
 
 def _channel_of(item):
@@ -54,6 +58,9 @@ class TVWindow(xbmcgui.WindowXML):
         self._hero_stop = threading.Event()
         self._play_gen = 0
         self._alive = False
+        self._focus_key = None
+        self._plot_timer = None
+        self._owners = set()
 
     def onInit(self):  # noqa: N802
         self._alive = True
@@ -73,6 +80,9 @@ class TVWindow(xbmcgui.WindowXML):
         self._alive = False
         self._hero_stop.set()
         self._play_gen += 1
+        if self._plot_timer:
+            self._plot_timer.cancel()
+            self._plot_timer = None
         try:
             super().close()
         except Exception:
@@ -81,6 +91,7 @@ class TVWindow(xbmcgui.WindowXML):
     def _watch_hero(self):
         mon = xbmc.Monitor()
         last = None
+        ticks = 0
         while not self._hero_stop.is_set() and not mon.abortRequested():
             try:
                 item = self._focused_item()
@@ -90,6 +101,12 @@ class TVWindow(xbmcgui.WindowXML):
             if key != last:
                 last = key
                 self._hero_soon(0)
+            ticks += 1
+            self._sync_rail()
+            if ticks % 4 == 0:
+                # Focus colour changed in Settings while this window is open
+                # applies without closing it (cheap: the file is mtime-cached).
+                self._apply_focus_color()
             if self._hero_stop.wait(0.3):
                 break
 
@@ -103,6 +120,7 @@ class TVWindow(xbmcgui.WindowXML):
         return first
 
     def _init(self):
+        self._apply_focus_color()
         if self.stack:
             for screen in self.stack:
                 for row in screen.rows:
@@ -144,8 +162,8 @@ class TVWindow(xbmcgui.WindowXML):
             self._context_menu()
 
     def onClick(self, control_id):  # noqa: N802
-        if control_id == RAIL:
-            position = self.getControl(RAIL).getSelectedPosition()
+        if control_id in (RAIL, RAIL_OPEN):
+            position = self.getControl(control_id).getSelectedPosition()
             if 0 <= position < len(self.entries):
                 self._guarded(self._open_entry, self.entries[position])
         elif control_id == ROWS[0]:
@@ -160,16 +178,61 @@ class TVWindow(xbmcgui.WindowXML):
         self._fill_rail()
 
     def _fill_rail(self):
-        control = self.getControl(RAIL)
-        control.reset()
         current = 0
         for index, entry in enumerate(self.entries):
-            item = tiles.rail_item(entry)
             if self.current_entry and entry['id'] == self.current_entry:
-                item.setProperty('current', '1')
                 current = index
-            control.addItem(item)
-        control.selectItem(current)
+                break
+        for control_id in (RAIL, RAIL_OPEN):
+            control = self.getControl(control_id)
+            control.reset()
+            for entry in self.entries:
+                item = tiles.rail_item(entry)
+                if self.current_entry and entry['id'] == self.current_entry:
+                    item.setProperty('current', '1')
+                control.addItem(item)
+            control.selectItem(current)
+
+    def _sync_rail(self):
+        """Keep the two rail lists on the same entry: they are one menu."""
+        try:
+            focus = self.getFocusId()
+            if focus not in (RAIL, RAIL_OPEN):
+                return
+            other = RAIL_OPEN if focus == RAIL else RAIL
+            position = self.getControl(focus).getSelectedPosition()
+            if self.getControl(other).getSelectedPosition() != position:
+                self.getControl(other).selectItem(position)
+        except Exception:
+            pass
+
+    def _apply_focus_color(self):
+        # The tile frame is drawn once per colour and the matching one is
+        # shown through this property, so the setting applies without a
+        # re-render of the TV window XML.
+        try:
+            key = skin.focus_color_key()
+        except Exception:
+            key = 'white'
+        if key == self._focus_key:
+            return
+        self._focus_key = key
+        try:
+            self.setProperty('focus.color', key)
+        except Exception:
+            pass
+
+    def _restart_plot_scroll(self):
+        # Kodi counts the description's pause from when its scroll condition
+        # turns true, not from when the text changes: the condition goes off
+        # for a moment after each move, so every description gets the pause.
+        if self._plot_timer:
+            self._plot_timer.cancel()
+        self.clearProperty(PLOT_SCROLL)
+        self._plot_timer = threading.Timer(
+            PLOT_SETTLE, self.setProperty, (PLOT_SCROLL, '1'))
+        self._plot_timer.daemon = True
+        self._plot_timer.start()
 
     def _screen_for_entry(self, entry):
         target = entry.get('target') or {}
@@ -212,6 +275,7 @@ class TVWindow(xbmcgui.WindowXML):
                 return
             if now_tv_only:
                 self.tv_only = True
+            self._apply_focus_color()
             self._reload_current()
             return
         screen = self._screen_for_entry(entry)
@@ -265,7 +329,7 @@ class TVWindow(xbmcgui.WindowXML):
         self._start_loading(screen)
 
     def _back(self, focus):
-        if focus == RAIL or not self.entries:
+        if focus in (RAIL, RAIL_OPEN) or not self.entries:
             self._leave_root()
         elif len(self.stack) > 1:
             self.stack.pop()
@@ -309,7 +373,8 @@ class TVWindow(xbmcgui.WindowXML):
 
     def _show_rows(self):
         screen = self.screen
-        self.setProperty('screen.title', screen.title if screen else '')
+        self.setProperty('screen.title',
+                         lists.clean_title(screen.title) if screen else '')
         self.setProperty('message', '' if not screen or screen.rows
                          else (screen.message or config.T(32545) or
                                'No videos found'))
@@ -317,7 +382,8 @@ class TVWindow(xbmcgui.WindowXML):
             control = self.getControl(control_id)
             control.reset()
             row = self._row(slot)
-            self.setProperty('row%d.title' % slot, row.title if row else '')
+            self.setProperty('row%d.title' % slot,
+                             lists.clean_title(row.title) if row else '')
             if not row:
                 continue
             if row.listitems is None:
@@ -343,6 +409,9 @@ class TVWindow(xbmcgui.WindowXML):
         return None
 
     def _hero_soon(self, delay=0.12):
+        self._restart_plot_scroll()
+        # Retry descriptions that a previous lookup left incomplete.
+        self._describe_soon()
         self._hero_gen += 1
         gen = self._hero_gen
 
@@ -364,6 +433,7 @@ class TVWindow(xbmcgui.WindowXML):
                 return
             thumb = item.get('thumb') or ''
             self.setProperty('hero.image', thumb)
+            self._owner_soon(item, gen)
             if not show_fanart():
                 return
             channel_id = _channel_of(item)
@@ -379,6 +449,48 @@ class TVWindow(xbmcgui.WindowXML):
                 self.setProperty('hero.image', art)
         except Exception as exc:
             config.log('TV UI hero failed: {}'.format(exc))
+
+    def _owner_soon(self, item, gen):
+        """A mix or playlist tile carries no channel: read its videos' ones."""
+        payload = item.get('payload') or {}
+        if item.get('kind') != 'playlist' or payload.get('channel_id'):
+            return
+        playlist_id = str((item.get('target') or {}).get('playlist_id') or '')
+        if not playlist_id or playlist_id in self._owners:
+            return
+        self._owners.add(playlist_id)
+
+        def run():
+            names = model.playlist_channels(
+                playlist_id, video_id=model.thumb_video_id(payload))
+            if not names:
+                self._owners.discard(playlist_id)
+                return
+            if not self._alive:
+                return
+            label = ', '.join(names[:2])
+            if len(names) > 2 or playlist_id.startswith('RD'):
+                label += ', ' + (config.T(32651) or 'and more')
+            line = '[COLOR FF00CED1]{}[/COLOR]'.format(label)
+            payload['channel'] = names[0]
+            item['channel'] = names[0]
+            model.rebuild_meta(item)
+            item['meta_line'] = line
+            try:
+                row = self._row(0)
+                position = self.getControl(ROWS[0]).getSelectedPosition()
+                if (row and row.listitems and 0 <= position < len(row.listitems)
+                        and position < len(row.items)
+                        and row.items[position] is item):
+                    li = row.listitems[position]
+                    li.setProperty('meta_line', line)
+                    li.setProperty('meta_color', item.get('meta_color') or '')
+                    li.setLabel2(item.get('meta') or '')
+            except Exception:
+                pass
+
+        threading.Thread(target=run, name='tmdbm-tv-owner',
+                         daemon=True).start()
 
     def _move(self, step):
         screen = self.screen
@@ -425,6 +537,13 @@ class TVWindow(xbmcgui.WindowXML):
             self._search(item['title'])
         elif kind == 'video':
             self._play(item)
+        elif kind == 'comment':
+            self._comment_dialog(item)
+        elif kind == 'sort':
+            screen = self.screen
+            if isinstance(screen, model.CommentsScreen):
+                screen.set_order(item.get('order') or 'top')
+                self._show_rows()
         elif kind == 'playlist':
             self._push(model.PlaylistScreen(
                 item['title'], target.get('playlist_id') or ''))
@@ -439,6 +558,26 @@ class TVWindow(xbmcgui.WindowXML):
             screen = model.screen_for_browse(
                 browse_id, target.get('params') or '', item['title'])
             self._push(screen)
+
+    def _comment_dialog(self, item):
+        """Open a comment in its own window; the arrows move between them."""
+        from .comment_dialog import CommentDialog
+        comments_list = []
+        screen = self.screen
+        if isinstance(screen, model.CommentsScreen):
+            for row in screen.rows:
+                for entry in row.items:
+                    if entry.get('kind') == 'comment':
+                        comments_list.append(entry)
+        index = next((position for position, entry
+                      in enumerate(comments_list) if entry is item), 0)
+        dialog = CommentDialog(
+            'comment_dialog.xml', config.ADDON_PATH, 'Default', '1080i',
+            comments=comments_list, index=index)
+        try:
+            dialog.doModal()
+        finally:
+            del dialog
 
     def _action(self, item):
         action = item.get('action')
@@ -580,6 +719,19 @@ class TVWindow(xbmcgui.WindowXML):
         elif audio_only is not None:
             mode = 'play_as'
             extra = {'audio_only': '1' if audio_only else '0'}
+        resume = self._resume_at(item)
+        if resume and not choose:
+            # Same choice the YouTube TV client offers on a partly played
+            # clip; cancelling the menu leaves the row alone.
+            choice = xbmcgui.Dialog().contextmenu([
+                (config.T(32639) or 'Resume from {}').format(
+                    lists.duration_label(resume)),
+                config.T(32640) or 'Play from start'])
+            if choice < 0:
+                return
+            if choice == 0:
+                extra = dict(extra or {})
+                extra['start'] = str(resume)
         before = self._playing_file()
         self._play_gen += 1
         gen = self._play_gen
@@ -603,6 +755,17 @@ class TVWindow(xbmcgui.WindowXML):
             return player.getPlayingFile() if player.isPlaying() else ''
         except RuntimeError:
             return ''
+
+    def _resume_at(self, item):
+        """Seconds to resume from, when this clip was left part way in."""
+        try:
+            pct = int(item.get('watched_pct') or 0)
+            duration = int(item.get('duration') or 0)
+        except (TypeError, ValueError):
+            return 0
+        if pct < 1 or pct >= 95 or duration <= 0:
+            return 0
+        return max(1, duration * pct // 100)
 
     def _kodi_busy(self):
         """Kodi's own busy dialog is open for this resolve.
@@ -780,7 +943,8 @@ class TVWindow(xbmcgui.WindowXML):
                 if not video_id or video_id in self._described:
                     continue
                 if payload.get('channel') and payload.get('snippet') and \
-                        payload.get('vdate'):
+                        payload.get('vdate') and not lists._date_is_channel(
+                            payload):
                     continue
                 self._described.add(video_id)
                 wanted.append((video_id, item, li))
@@ -792,9 +956,11 @@ class TVWindow(xbmcgui.WindowXML):
         try:
             known = lists.fill_missing_meta(
                 [item['payload'] for _, item, _ in wanted],
-                timeout=8.0, workers=8)
+                timeout=20.0, workers=16)
         except Exception as exc:
             config.log('TV UI descriptions failed: {}'.format(exc))
+            for video_id, _item, _li in wanted:
+                self._described.discard(video_id)
             return
         if not self._alive:
             # The window closed while the lookups ran; its controls are gone.
@@ -808,13 +974,30 @@ class TVWindow(xbmcgui.WindowXML):
                 continue
             item['payload'].update(found)
             model.refresh_item(item)
+            payload = item.get('payload') or {}
+            if not payload.get('vdate') or not payload.get('snippet'):
+                # The lookup came back without the missing fields (a failure
+                # parked for an hour, or a clip that has none): let a later
+                # pass try again instead of hiding it for this whole session.
+                self._described.discard(video_id)
             try:
                 li.setProperty('plot', item.get('plot') or '')
+                li.setProperty('meta_line', item.get('meta_line') or '')
+                li.setProperty('meta_color', item.get('meta_color') or '')
                 li.setLabel2(item.get('meta') or '')
             except Exception:
                 pass
 
     def _context_menu(self):
+        screen = self.screen
+        if isinstance(screen, model.CommentsScreen):
+            choice = xbmcgui.Dialog().contextmenu([
+                config.T(32647) or 'Top comments',
+                config.T(32648) or 'Newest first'])
+            if choice >= 0:
+                screen.set_order('top' if choice == 0 else 'newest')
+                self._show_rows()
+            return
         row = self._row(0)
         position = self.getControl(ROWS[0]).getSelectedPosition()
         if not row or not 0 <= position < len(row.items):
@@ -854,6 +1037,12 @@ class TVWindow(xbmcgui.WindowXML):
             choices.append((config.T(32152) or 'Go to Channel',
                             lambda: self._push(model.ShelfScreen(
                                 title, 'topic', channel_id))))
+        choices.append((config.T(32650) or 'Rate',
+                        lambda: self._rate_menu(video_id)))
+        choices.append((config.T(32644) or 'Comments',
+                        lambda: self._push(model.CommentsScreen(
+                            config.T(32644) or 'Comments', video_id,
+                            thumb=item.get('thumb') or ''))))
         for label, command in lists._song_menus(
                 payload, video_id, channel_actions=False,
                 play_actions=False):
@@ -873,6 +1062,30 @@ class TVWindow(xbmcgui.WindowXML):
         if reload_after:
             self._reload_current()
 
+    def _rate_menu(self, video_id):
+        """Rate opens a small menu of its own, like the resume one."""
+        choice = xbmcgui.Dialog().contextmenu([
+            '[B][COLOR FF00FF7F]{}[/COLOR][/B]'.format(config.T(32641) or 'Like'),
+            '[B][COLOR FFFF5555]{}[/COLOR][/B]'.format(config.T(32642) or 'Dislike')])
+        if choice < 0:
+            return
+        self._rate(video_id, 'like' if choice == 0 else 'dislike')
+
+    def _rate(self, video_id, status):
+        """Like or dislike on the connected account, off the UI thread."""
+        def run():
+            try:
+                from account import youtube_sync
+                saved = youtube_sync.rate_video(video_id, status)
+            except Exception as exc:
+                self._notify(str(exc)[:140])
+                return
+            if saved:
+                self._notify(config.T(32643) or 'Rating saved')
+
+        threading.Thread(target=run, name='tmdbm-tv-rate',
+                         daemon=True).start()
+
     def _busy(self, on):
         if not self._alive:
             return
@@ -882,9 +1095,12 @@ class TVWindow(xbmcgui.WindowXML):
             pass
 
     def _notify(self, message):
-        xbmcgui.Dialog().notification(
-            config.ADDON.getAddonInfo('name'), message,
-            xbmcgui.NOTIFICATION_ERROR, 4000)
+        try:
+            xbmcgui.Dialog().notification(
+                config.ADDON.getAddonInfo('name'), message,
+                config.addon_icon(), 4000, sound=False)
+        except Exception:
+            pass
 
     def _guarded(self, function, *args):
         self._busy(True)

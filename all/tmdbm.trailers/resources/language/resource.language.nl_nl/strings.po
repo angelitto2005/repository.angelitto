@@ -1096,3 +1096,203 @@ msgstr "Choose account"
 msgctxt "#32601"
 msgid "YouTube account switched"
 msgstr "YouTube account switched"
+
+msgctxt "#32628"
+msgid "Focus colour (TV interface)"
+msgstr "Focuskleur (TV-interface)"
+
+msgctxt "#32629"
+msgid "Colour of the frame around the focused tile."
+msgstr "Kleur van het kader rond de gefocuste tegel."
+
+msgctxt "#32630"
+msgid "White"
+msgstr "Wit"
+
+msgctxt "#32631"
+msgid "Cyan"
+msgstr "Cyaan"
+
+msgctxt "#32632"
+msgid "Sky blue"
+msgstr "Hemelblauw"
+
+msgctxt "#32633"
+msgid "Mint"
+msgstr "Munt"
+
+msgctxt "#32634"
+msgid "Amber"
+msgstr "Amber"
+
+msgctxt "#32635"
+msgid "Pink"
+msgstr "Roze"
+
+msgctxt "#32636"
+msgid "Lavender"
+msgstr "Lavendel"
+
+msgctxt "#32637"
+msgid "Red"
+msgstr "Rood"
+
+msgctxt "#32638"
+msgid "Steel"
+msgstr "Staal"
+
+msgctxt "#32639"
+msgid "Resume from {}"
+msgstr "Hervatten vanaf {}"
+
+msgctxt "#32640"
+msgid "Play from start"
+msgstr "Vanaf begin afspelen"
+
+msgctxt "#32641"
+msgid "Like"
+msgstr "Vind ik leuk"
+
+msgctxt "#32642"
+msgid "Dislike"
+msgstr "Vind ik niet leuk"
+
+msgctxt "#32643"
+msgid "Rating saved"
+msgstr "Beoordeling opgeslagen"
+
+msgctxt "#32644"
+msgid "Comments"
+msgstr "Reacties"
+
+msgctxt "#32645"
+msgid "No comments"
+msgstr "Geen reacties"
+
+msgctxt "#32646"
+msgid "Comments order"
+msgstr "Volgorde van reacties"
+
+msgctxt "#32647"
+msgid "Top comments"
+msgstr "Populairste reacties"
+
+msgctxt "#32648"
+msgid "Newest first"
+msgstr "Nieuwste eerst"
+
+msgctxt "#32649"
+msgid "Order of the comments in the comments page."
+msgstr "Volgorde van de reacties op de reactiepagina."
+
+msgctxt "#32650"
+msgid "Rate"
+msgstr "Beoordelen"
+
+msgctxt "#32651"
+msgid "and more"
+msgstr "en meer"
+
+msgctxt "#32602"
+msgid "SponsorBlock"
+msgstr "SponsorBlock"
+
+msgctxt "#32603"
+msgid "Skip or mute the parts viewers marked (sponsor messages, intros and so on). Off by default; the lookup is only made when enabled."
+msgstr "Sla de door kijkers gemarkeerde delen over of demp ze (sponsorberichten, intro's enzovoort). Standaard uit; de opzoeking gebeurt alleen als het aan staat."
+
+msgctxt "#32604"
+msgid "SponsorBlock categories"
+msgstr "SponsorBlock-categorieën"
+
+msgctxt "#32605"
+msgid "Sponsor"
+msgstr "Sponsor"
+
+msgctxt "#32606"
+msgid "Self-promotion"
+msgstr "Eigen promotie"
+
+msgctxt "#32607"
+msgid "Interaction reminder"
+msgstr "Interactieherinnering"
+
+msgctxt "#32608"
+msgid "Intro"
+msgstr "Intro"
+
+msgctxt "#32609"
+msgid "Outro"
+msgstr "Outro"
+
+msgctxt "#32610"
+msgid "Preview / recap"
+msgstr "Voorbeeld / samenvatting"
+
+msgctxt "#32611"
+msgid "Hook"
+msgstr "Aandachttrekker"
+
+msgctxt "#32612"
+msgid "Filler"
+msgstr "Opvulling"
+
+msgctxt "#32613"
+msgid "Music off-topic"
+msgstr "Muziek buiten onderwerp"
+
+msgctxt "#32614"
+msgid "SponsorBlock action"
+msgstr "SponsorBlock-actie"
+
+msgctxt "#32615"
+msgid "Skip"
+msgstr "Overslaan"
+
+msgctxt "#32616"
+msgid "Mute"
+msgstr "Dempen"
+
+msgctxt "#32617"
+msgid "Video codec"
+msgstr "Videocodec"
+
+msgctxt "#32618"
+msgid "Auto"
+msgstr "Automatisch"
+
+msgctxt "#32619"
+msgid "H.264 (AVC) only"
+msgstr "Alleen H.264 (AVC)"
+
+msgctxt "#32620"
+msgid "VP9 only"
+msgstr "Alleen VP9"
+
+msgctxt "#32621"
+msgid "AV1 only"
+msgstr "Alleen AV1"
+
+msgctxt "#32622"
+msgid "Allow HDR streams"
+msgstr "HDR-streams toestaan"
+
+msgctxt "#32623"
+msgid "Hide watched videos"
+msgstr "Bekeken video's verbergen"
+
+msgctxt "#32624"
+msgid "Watched threshold (%)"
+msgstr "Drempel voor bekeken (%)"
+
+msgctxt "#32625"
+msgid "Subtitle format"
+msgstr "Ondertitelformaat"
+
+msgctxt "#32626"
+msgid "WebVTT"
+msgstr "WebVTT"
+
+msgctxt "#32627"
+msgid "TTML"
+msgstr "TTML"

@@ -12,7 +12,8 @@ import config
 import lists
 import store
 from account import youtube_sync
-from browse import constants, localization
+from browse import comments, constants, localization
+from browse import meta as ymeta
 from browse import tv as ytv
 from browse import yt
 
@@ -214,38 +215,104 @@ def _duration(value):
         return 0
 
 
-def _meta(entry, kind):
-    channel = lists.clean_title(entry.get('channel') or '')
+def _channel_name(entry):
+    return lists.clean_title(
+        entry.get('channel') or entry.get('owner') or
+        entry.get('channel_name') or '')
+
+
+def _meta_parts(entry, kind):
+    channel = _channel_name(entry)
     if kind == 'video':
-        parts = [channel, entry.get('views') or '', entry.get('vdate') or '']
-    else:
-        parts = [channel, entry.get('count') or '']
-    return ' • '.join(str(part) for part in parts if part)
+        date = ('' if lists._date_is_channel(entry)
+                else config.relative_date(lists.entry_date(entry)))
+        return [(channel, 'FF00CED1'), (date, 'FFFF69B4')]
+    return [(channel, 'FF00CED1'),
+            (str(entry.get('count') or ''), 'FFFFD700')]
 
 
-def _plot(entry, kind):
-    channel = lists.clean_title(entry.get('channel') or '')
-    stats = []
-    if entry.get('views'):
-        stats.append(str(entry['views']))
-    if entry.get('vdate'):
-        stats.append(str(entry['vdate']))
+def _meta(entry, kind):
+    return ' • '.join(text for text, _color in _meta_parts(entry, kind) if text)
+
+
+def _meta_color(entry, kind):
+    """The same line with the channel and date coloured like the classic UI."""
+    parts = ['[COLOR {}]{}[/COLOR]'.format(color, text)
+             for text, color in _meta_parts(entry, kind) if text]
+    return ' • '.join(parts) if parts else _meta(entry, kind)
+
+
+def _info(entry, kind):
+    """The hero's one-line details, coloured like the classic list rows."""
+    channel = _channel_name(entry)
+    views = entry.get('views') or ''
+    date = ('' if lists._date_is_channel(entry)
+            else config.relative_date(lists.entry_date(entry)))
+    if date and date in views:
+        date = ''
+    parts = []
+    if channel:
+        parts.append('[COLOR FF00CED1]{}[/COLOR]'.format(channel))
+    if views:
+        parts.append('[COLOR FFFFD700]{}[/COLOR]'.format(views))
+    if date:
+        parts.append('[COLOR FFFF69B4]{}[/COLOR]'.format(date))
     if kind == 'video' and entry.get('duration'):
         label = lists.duration_label(entry.get('duration'))
         if label:
-            stats.append(label)
+            parts.append('[COLOR FF87CEEB]{}[/COLOR]'.format(label))
     if kind != 'video' and entry.get('count'):
-        stats.append(str(entry['count']))
-    snippet = lists.clean_title(entry.get('snippet') or '',
-                                single_line=False)
-    lines = []
-    if channel:
-        lines.append(channel)
-    if stats:
-        lines.append(' • '.join(stats))
-    if snippet:
-        lines.append(snippet)
-    return '\n'.join(lines)
+        parts.append('[COLOR FFFFD700]{}[/COLOR]'.format(entry['count']))
+    return ' • '.join(parts)
+
+
+def _plot(entry, kind):
+    return lists.clean_title(entry.get('snippet') or '',
+                             single_line=False)
+
+
+def rebuild_meta(item):
+    """Recompute a tile's lines after its payload gained fields."""
+    payload = item.get('payload') or {}
+    kind = item.get('kind') or 'video'
+    item['meta'] = _meta(payload, kind)
+    item['meta_color'] = _meta_color(payload, kind)
+    item['meta_line'] = _info(payload, kind)
+    return item
+
+
+def _cached_meta(entry, video_id):
+    """Merge what the metadata store already knows, without a network call.
+
+    Rows are drawn before the background fill finishes, so a clip whose
+    details were fetched earlier would otherwise show them empty until the
+    next visit.
+    """
+    merged = dict(entry)
+    try:
+        known = store.get_yt_meta(video_id) or {}
+    except Exception:
+        known = {}
+    if known:
+        merged['channel'] = merged.get('channel') or known.get('channel') or ''
+        merged['channel_id'] = (merged.get('channel_id')
+                                or known.get('channel_id') or '')
+        merged['views'] = merged.get('views') or known.get('views') or ''
+        if not merged.get('vdate') or lists._date_is_channel(merged):
+            # A date that is really the channel name is no date: take the
+            # stored one instead.
+            merged['vdate'] = known.get('published') or ''
+        if not merged.get('duration'):
+            merged['duration'] = known.get('duration') or 0
+        merged['snippet'] = (merged.get('snippet')
+                             or known.get('description') or '')
+    if not merged.get('watched_pct'):
+        try:
+            watched = (store.get_watched() or {}).get(video_id) or {}
+            merged['watched_pct'] = int(watched.get('pct') or 0)
+        except Exception:
+            pass
+    return merged
 
 
 def _video(entry):
@@ -255,12 +322,15 @@ def _video(entry):
     title = lists.clean_title(entry.get('title') or '') or video_id
     if title == video_id:
         return None
+    entry = _cached_meta(entry, video_id)
     return {
         'kind': 'video',
         'title': title,
         'thumb': lists.image_url(entry.get('image'), video_id),
         'fanart': lists.image_url(entry.get('image'), video_id),
         'meta': _meta(entry, 'video'),
+        'meta_color': _meta_color(entry, 'video'),
+        'meta_line': _info(entry, 'video'),
         'plot': _plot(entry, 'video'),
         'duration': _duration(entry.get('duration')),
         'live': bool(entry.get('is_live')),
@@ -276,22 +346,26 @@ def _video(entry):
 
 
 def _playlist_plot(entry):
-    channel = lists.clean_title(
-        entry.get('channel') or entry.get('owner') or
-        entry.get('channel_name') or '')
-    lines = []
-    if channel:
-        lines.append(channel)
-    else:
-        lines.append(config.T(32194) or 'Playlist')
-    if entry.get('count'):
-        lines.append('{} {}'.format(
-            entry['count'], config.T(32117) or 'Videos'))
-    snippet = lists.clean_title(entry.get('snippet') or '',
-                                single_line=False)
-    if snippet:
-        lines.append(snippet)
-    return '\n'.join(lines)
+    return lists.clean_title(entry.get('snippet') or '',
+                             single_line=False)
+
+
+def _known_channel(entry):
+    """The owner of a playlist, from its fields or the store of a video it shows."""
+    channel = _channel_name(entry)
+    channel_id = str(entry.get('channel_id') or '')
+    if channel and channel_id:
+        return channel, channel_id
+    video_id = _thumb_video_id(entry)
+    if video_id:
+        known = {}
+        try:
+            known = store.get_yt_meta(video_id) or {}
+        except Exception:
+            known = {}
+        channel = channel or str(known.get('channel') or '')
+        channel_id = channel_id or str(known.get('channel_id') or '')
+    return channel, channel_id
 
 
 def _playlist(entry):
@@ -299,12 +373,20 @@ def _playlist(entry):
     if not playlist_id:
         return None
     title = lists.clean_title(entry.get('title') or '') or playlist_id
+    channel, channel_id = _known_channel(entry)
+    entry = dict(entry)
+    if channel:
+        entry['channel'] = channel
+    if channel_id:
+        entry['channel_id'] = channel_id
     return {
         'kind': 'playlist',
         'title': title,
         'thumb': lists.image_url(entry.get('image')),
         'fanart': lists.image_url(entry.get('image')),
         'meta': _meta(entry, 'playlist'),
+        'meta_color': _meta_color(entry, 'playlist'),
+        'meta_line': _info(entry, 'playlist'),
         'plot': _playlist_plot(entry),
         'target': {'type': 'playlist', 'playlist_id': playlist_id},
         'payload': dict(entry),
@@ -324,6 +406,8 @@ def _channel(entry):
         'thumb': lists.image_url(entry.get('image')),
         'fanart': lists.image_url(entry.get('image')),
         'meta': _meta(entry, 'channel'),
+        'meta_color': _meta_color(entry, 'channel'),
+        'meta_line': _info(entry, 'channel'),
         'plot': _plot(entry, 'channel'),
         'avatar': True,
         'target': {'type': 'channel', 'channel_id': channel_id},
@@ -342,6 +426,8 @@ def _browse(entry):
         'thumb': lists.image_url(entry.get('image')),
         'fanart': lists.image_url(entry.get('image')),
         'meta': _meta(entry, 'browse'),
+        'meta_color': _meta_color(entry, 'browse'),
+        'meta_line': _info(entry, 'browse'),
         'plot': _plot(entry, 'browse'),
         'avatar': browse_id.startswith('UC'),
         'target': {'type': 'browse', 'browse_id': browse_id,
@@ -400,6 +486,8 @@ def refresh_item(item):
     item['thumb'] = lists.image_url(payload.get('image'), payload['video_id'])
     item['fanart'] = item['thumb']
     item['meta'] = _meta(payload, 'video')
+    item['meta_color'] = _meta_color(payload, 'video')
+    item['meta_line'] = _info(payload, 'video')
     item['plot'] = _plot(payload, 'video')
     item['duration'] = _duration(payload.get('duration'))
     item['channel'] = payload.get('channel') or ''
@@ -1161,6 +1249,153 @@ def screen_for_source(source, title=''):
     if source == 'subscriptions':
         return SubscriptionsScreen(title)
     return ShelfScreen(title, source or 'topic')
+
+
+def _comments_order():
+    try:
+        value = str(config.file_setting('comments_sort', '0') or '0')
+    except Exception:
+        value = '0'
+    return comments.NEWEST if value.strip() == '1' else comments.TOP
+
+
+def _comment_item(comment, thumb=''):
+    author = lists.clean_title(comment.get('author') or '')
+    text = lists.clean_title(comment.get('text') or '', single_line=False)
+    head = [part for part in (author,
+                             comment.get('published') or '',
+                             comment.get('likes') or '') if part]
+    meta = ' • '.join(part for part in (comment.get('published') or '',
+                                       comment.get('likes') or '') if part)
+    return {
+        'kind': 'comment',
+        'title': author,
+        'thumb': thumb,
+        'meta': meta,
+        'plot': text,
+        'comment_head': ' • '.join(head),
+        'comment_text': text,
+        'comment_thumb': comment.get('thumb') or '',
+        'payload': dict(comment),
+        'target': {},
+    }
+
+
+def _sort_item(order, active, thumb=''):
+    label = ((config.T(32647) or 'Top comments') if order == 'top'
+             else (config.T(32648) or 'Newest first'))
+    return {
+        'kind': 'sort',
+        'title': '[COLOR {}]{}[/COLOR]'.format(
+            'FF00CED1' if order == active else 'FF8C97AD', label),
+        'thumb': thumb,
+        'order': order,
+        'target': {},
+    }
+
+
+class CommentsScreen(Screen):
+    """A video's comments, four to a row, the next page loading near the end."""
+
+    def __init__(self, title, video_id, thumb=''):
+        super().__init__(title)
+        self.video_id = video_id
+        self.thumb = thumb
+        self.order = _comments_order()
+        self._token = None
+        self._more = True
+
+    def set_order(self, order):
+        """Switch Top / Newest from the buttons, and keep it for next time."""
+        self.order = (comments.NEWEST if order == comments.NEWEST
+                      else comments.TOP)
+        try:
+            config.ADDON.setSetting(
+                'comments_sort', '1' if self.order == comments.NEWEST else '0')
+        except Exception:
+            pass
+        self.open()
+
+    def open(self):
+        self.rows = []
+        self.message = ''
+        self._token = None
+        self._more = True
+        try:
+            found, token = comments.comments_page(self.video_id, self.order)
+        except Exception as exc:
+            config.log('TV UI comments failed: {}'.format(exc))
+            found, token = [], None
+        self._token = token
+        self._more = bool(token)
+        items = [_comment_item(comment, self.thumb) for comment in found]
+        if items:
+            first = Row('', [_sort_item('top', self.order, self.thumb),
+                             _sort_item('newest', self.order, self.thumb)])
+            self.rows = [first] + grid_rows(
+                config.T(32644) or 'Comments', items)
+        if not items:
+            self.message = config.T(32645) or 'No comments'
+        return self
+
+    def can_grow(self):
+        return self._more
+
+    def ensure(self, index):
+        if index + 2 < len(self.rows) or not self._more or not self._token:
+            return
+        try:
+            found, token = comments.comments_page(
+                self.video_id, token=self._token)
+        except Exception as exc:
+            config.log('TV UI comments failed: {}'.format(exc))
+            self._more = False
+            return
+        self._token = token
+        self._more = bool(token)
+        items = [_comment_item(comment, self.thumb) for comment in found]
+        if items:
+            self.rows.extend(grid_rows('', items))
+
+
+def thumb_video_id(entry):
+    """The video id inside a thumbnail URL, '' when it has none."""
+    return _thumb_video_id(entry)
+
+
+def playlist_channels(playlist_id, video_id='', limit=8):
+    """Channel names of a playlist's first videos, unique, in order.
+
+    A mix tile carries no channel of its own; its videos do.
+    """
+    names = []
+    try:
+        entries = ytv.playlist_videos(playlist_id, limit=limit) or []
+    except Exception as exc:
+        config.log('TV UI playlist owner failed: {}'.format(exc))
+        entries = []
+    for entry in entries:
+        name = _channel_name(entry)
+        if name and name not in names:
+            names.append(name)
+    if not names:
+        candidates = [video_id]
+        candidates += [entry.get('video_id') for entry in entries]
+        for candidate in candidates:
+            if not candidate:
+                continue
+            try:
+                known = store.get_yt_meta(candidate) or {}
+                if not known.get('channel'):
+                    known = ymeta.full_entry_meta(candidate) or {}
+            except Exception:
+                known = {}
+            if known.get('channel'):
+                names.append(str(known['channel']))
+                break
+    config.log('TV UI playlist owner {}: {}'.format(playlist_id, names),
+               always=not names)
+    return names
 
 
 def screen_for_browse(browse_id, params='', title=''):

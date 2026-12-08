@@ -31,6 +31,9 @@ _BAD_RANGES = (
     (0x3040, 0x30FF), (0x1100, 0x11FF),
     (0x3130, 0x318F), (0xAC00, 0xD7AF),
     (0xE000, 0xF8FF), (0xE0000, 0xE007F),
+    (0x0E00, 0x0E7F),
+    (0x2500, 0x25FF),
+    (0xFF00, 0xFFEF),
 )
 _SILENT_RANGES = (
     (0x200B, 0x200F), (0x2028, 0x2029), (0x20D0, 0x20FF),
@@ -443,6 +446,16 @@ def _year_only(value):
     return text.isdigit() and len(text) == 4
 
 
+def _date_is_channel(entry):
+    """A date that is really the channel name (a mis-read metadata line)."""
+    entry = entry or {}
+    date = str(entry_date(entry) or '').strip()
+    channel = str(entry.get('channel') or '').strip()
+    if not date or not channel:
+        return False
+    return date == channel or date in channel or channel in date
+
+
 def fill_missing_meta(entries, timeout=5.0, return_healed=False, workers=8):
     from browse import meta
     from concurrent.futures import ThreadPoolExecutor, wait
@@ -461,7 +474,8 @@ def fill_missing_meta(entries, timeout=5.0, return_healed=False, workers=8):
                     or not (entry or {}).get('snippet')
                     or not (entry or {}).get('title')
                     or not entry_date(entry or {})
-                    or _year_only(entry_date(entry or {})))]
+                    or _year_only(entry_date(entry or {}))
+                    or _date_is_channel(entry or {}))]
     if not pending:
         return (entries, 0) if return_healed else entries
 
@@ -497,7 +511,8 @@ def fill_missing_meta(entries, timeout=5.0, return_healed=False, workers=8):
         # serving the same empty value for the whole store TTL. A bare year
         # is the year of the film, not the date of the clip, and counts as
         # no date at all.
-        _entry_date = str(entry_date(entry) or '')
+        _entry_date = ('' if _date_is_channel(entry)
+                       else str(entry_date(entry) or ''))
         _info_date = str(info.get('published') or '') if info else ''
         _entry_year = _year_only(_entry_date)
         _info_year = _year_only(_info_date)
@@ -512,7 +527,9 @@ def fill_missing_meta(entries, timeout=5.0, return_healed=False, workers=8):
             merged['channel'] = merged.get('channel') or info.get('channel') or ''
             merged['channel_id'] = merged.get('channel_id') or info.get('channel_id') or ''
             merged['views'] = merged.get('views') or info.get('views') or ''
-            merged['vdate'] = entry_date(merged) or info.get('published') or ''
+            merged['vdate'] = ('' if _date_is_channel(merged)
+                               else entry_date(merged)) \
+                or info.get('published') or ''
             if not merged.get('duration'):
                 try:
                     merged['duration'] = int(info.get('duration') or 0)
@@ -586,7 +603,9 @@ def fill_missing_meta(entries, timeout=5.0, return_healed=False, workers=8):
         merged['channel'] = merged.get('channel') or info.get('channel') or ''
         merged['channel_id'] = merged.get('channel_id') or info.get('channel_id') or ''
         merged['views'] = merged.get('views') or info.get('views') or ''
-        merged['vdate'] = entry_date(merged) or info.get('published') or ''
+        merged['vdate'] = ('' if _date_is_channel(merged)
+                           else entry_date(merged)) \
+            or info.get('published') or ''
         if not merged.get('duration'):
             try:
                 merged['duration'] = int(info.get('duration') or 0)
@@ -739,6 +758,15 @@ def append_next_page(listing, started, per_page):
     return queue.extend_tracks([_queue_entry(entry) for entry in entries], started)
 
 
+def _plain_thumb(stem):
+    """A thumbnail name that still loads without its signed query.
+
+    Custom covers (hq720_custom_1.jpg) exist only with the query YouTube
+    signed them with: dropping it is a 404 and an empty tile.
+    """
+    return stem in ('hq720', 'maxresdefault', 'oar', 'oar2', 'sar')
+
+
 def _video_thumb(url, quality):
     match = _THUMB_RE.match(url)
     if not match:
@@ -749,7 +777,7 @@ def _video_thumb(url, quality):
         return url if stem == 'default' else head + 'mqdefault.jpg'
     if stem in ('default', 'mqdefault'):
         return head + 'hqdefault.jpg'
-    if query and stem.startswith(('hq720', 'maxres', 'oar', 'sar')):
+    if query and _plain_thumb(stem):
         return head + name
     return url
 
@@ -767,8 +795,7 @@ def full_thumbnail(url):
     if not match:
         return _relay_art(url)
     head, name, query = match.groups()
-    if query and name.split('.', 1)[0].startswith(
-            ('hq720', 'maxres', 'oar', 'sar')):
+    if query and _plain_thumb(name.split('.', 1)[0]):
         return _relay_art(head + name)
     return _relay_art(url)
 
@@ -857,7 +884,8 @@ def video_info(entry):
     """Info column of a video row: identical to the TMDb Movies one."""
     channel = entry.get('channel') or ''
     views = entry.get('views') or ''
-    date = config.relative_date(entry_date(entry))
+    date = '' if _date_is_channel(entry) \
+        else config.relative_date(entry_date(entry))
     if date and date in views:
         date = ''
     lines = []

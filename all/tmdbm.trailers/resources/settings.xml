@@ -82,6 +82,35 @@
           <default>true</default>
           <control type="toggle"/>
         </setting>
+        <setting id="tvui_focus_color" type="integer" label="32628" help="32629">
+          <level>0</level>
+          <default>7</default>
+          <constraints>
+            <options>
+              <option label="32630">0</option>
+              <option label="32631">1</option>
+              <option label="32632">2</option>
+              <option label="32633">3</option>
+              <option label="32634">4</option>
+              <option label="32635">5</option>
+              <option label="32636">6</option>
+              <option label="32637">7</option>
+              <option label="32638">8</option>
+            </options>
+          </constraints>
+          <control type="spinner" format="integer"/>
+        </setting>
+        <setting id="comments_sort" type="integer" label="32646" help="32649">
+          <level>0</level>
+          <default>0</default>
+          <constraints>
+            <options>
+              <option label="32647">0</option>
+              <option label="32648">1</option>
+            </options>
+          </constraints>
+          <control type="spinner" format="integer"/>
+        </setting>
       </group>
       <group id="localisation" label="32003">
         <setting id="content_country" type="string" label="32013" help="32043">

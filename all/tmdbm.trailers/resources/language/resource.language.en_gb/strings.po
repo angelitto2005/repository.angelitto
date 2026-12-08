@@ -1200,3 +1200,99 @@ msgstr "WebVTT"
 msgctxt "#32627"
 msgid "TTML"
 msgstr "TTML"
+
+msgctxt "#32628"
+msgid "Focus colour (TV interface)"
+msgstr "Focus colour (TV interface)"
+
+msgctxt "#32629"
+msgid "Colour of the frame around the focused tile."
+msgstr "Colour of the frame around the focused tile."
+
+msgctxt "#32630"
+msgid "White"
+msgstr "White"
+
+msgctxt "#32631"
+msgid "Cyan"
+msgstr "Cyan"
+
+msgctxt "#32632"
+msgid "Sky blue"
+msgstr "Sky blue"
+
+msgctxt "#32633"
+msgid "Mint"
+msgstr "Mint"
+
+msgctxt "#32634"
+msgid "Amber"
+msgstr "Amber"
+
+msgctxt "#32635"
+msgid "Pink"
+msgstr "Pink"
+
+msgctxt "#32636"
+msgid "Lavender"
+msgstr "Lavender"
+
+msgctxt "#32637"
+msgid "Red"
+msgstr "Red"
+
+msgctxt "#32638"
+msgid "Steel"
+msgstr "Steel"
+
+msgctxt "#32639"
+msgid "Resume from {}"
+msgstr "Resume from {}"
+
+msgctxt "#32640"
+msgid "Play from start"
+msgstr "Play from start"
+
+msgctxt "#32641"
+msgid "Like"
+msgstr "Like"
+
+msgctxt "#32642"
+msgid "Dislike"
+msgstr "Dislike"
+
+msgctxt "#32643"
+msgid "Rating saved"
+msgstr "Rating saved"
+
+msgctxt "#32644"
+msgid "Comments"
+msgstr "Comments"
+
+msgctxt "#32645"
+msgid "No comments"
+msgstr "No comments"
+
+msgctxt "#32646"
+msgid "Comments order"
+msgstr "Comments order"
+
+msgctxt "#32647"
+msgid "Top comments"
+msgstr "Top comments"
+
+msgctxt "#32648"
+msgid "Newest first"
+msgstr "Newest first"
+
+msgctxt "#32649"
+msgid "Order of the comments in the comments page."
+msgstr "Order of the comments in the comments page."
+
+msgctxt "#32650"
+msgid "Rate"
+msgstr "Rate"
+
+msgctxt "#32651"
+msgid "and more"
+msgstr "and more"

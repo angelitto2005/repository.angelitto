@@ -21,17 +21,72 @@ MEDIA = os.path.join(config.ADDON_PATH, 'resources', 'tv', 'media')
 FALLBACK = 'font13'
 
 ROLES = {
-    'hero_title': (42, True),
-    'hero_plot': (26, False),
+    'hero_title': (50, True),
+    'hero_meta': (20, False),
+    'hero_plot': (27, False),
     'screen_title': (27, True),
-    'row_title': (31, True),
-    'tile_title': (24, False),
-    'tile_meta': (21, False),
-    'rail': (28, False),
-    'badge': (19, True),
+    'row_title': (33, True),
+    'tile_title': (25, False),
+    'tile_meta': (25, False),
+    'rail': (30, False),
+    'badge': (20, True),
 }
 UNSUITABLE = re.compile(
     r'mono|clock|weather|flag|italic|thin|light|symbol|icon', re.I)
+
+# Focus frame colour, in the order of the tvui_focus_color setting. The TV
+# window draws one frame per colour and shows the one matching the focus.color
+# window property, so a change applies without re-rendering the XML.
+FOCUS_ORDER = ('white', 'cyan', 'sky', 'mint', 'amber', 'pink', 'lavender',
+               'red', 'steel')
+FOCUS_COLORS = {
+    'white': 'FFFFFFFF',
+    'cyan': 'FF00CED1',
+    'sky': 'FF33CCFF',
+    'mint': 'FF6AFB92',
+    'amber': 'FFFFB300',
+    'pink': 'FFFF6E9C',
+    'lavender': 'FFA46BFF',
+    'red': 'FFF70D1A',
+    'steel': 'FF8C97AD',
+}
+
+
+def focus_color_key():
+    # Read the file first: the settings dialog writes it on close, while the
+    # add-on object and the service snapshot can still hold the old value.
+    value = config.file_setting('tvui_focus_color', '')
+    if value == '':
+        value = config.get_setting('tvui_focus_color', '0')
+    try:
+        index = int(value or 0)
+    except (TypeError, ValueError):
+        index = 0
+    if not 0 <= index < len(FOCUS_ORDER):
+        index = 0
+    return FOCUS_ORDER[index]
+
+
+def _color_condition(key):
+    if key == 'white':
+        # Nothing set yet must not leave the focus invisible.
+        return ('String.IsEqual(Window.Property(focus.color),white) | '
+                'String.IsEmpty(Window.Property(focus.color))')
+    return 'String.IsEqual(Window.Property(focus.color),{})'.format(key)
+
+
+def _expand_colors(match):
+    block = match.group(1)
+    out = []
+    for key in FOCUS_ORDER:
+        out.append(block.replace('@colorhex@', FOCUS_COLORS[key])
+                   .replace('@colorcond@', _color_condition(key)))
+    return ''.join(out)
+
+
+def _forcolors(text):
+    return re.sub(r'@forcolors@(.*?)@colorend@', _expand_colors, text,
+                  flags=re.S)
 
 
 def pick_fonts(fonts, roles=None):
@@ -149,7 +204,11 @@ def read_fonts(path, fontset, height, includes=None):
 def _skin_font_file():
     skin_path = xbmcvfs.translatePath('special://skin/')
     root = ET.parse(os.path.join(skin_path, 'addon.xml')).getroot()
-    for res in root.iter('res'):
+    # A skin lists several resolutions, the one it marks default first. That
+    # is the one a 16:9 screen gets; the first listed can be another (Estuary
+    # lists 4:3 at 1440 lines first, which made every font pick 3/4 size).
+    for res in sorted(root.iter('res'),
+                      key=lambda res: res.get('default') != 'true'):
         path = os.path.join(skin_path, res.get('folder', ''), 'Font.xml')
         if os.path.exists(path):
             return path, int(res.get('height') or 1080)
@@ -209,6 +268,7 @@ def render(template, fonts, media, icon):
                   lambda match: includes.get(match.group(1), ''), text)
     text = re.sub(r'@font:(\w+)@',
                   lambda match: fonts.get(match.group(1), FALLBACK), text)
+    text = _forcolors(text)
     media = media.replace('\\', '/')
     icon = icon.replace('\\', '/')
     return text.replace('@media@', media).replace('@icon@', icon)
@@ -216,11 +276,13 @@ def render(template, fonts, media, icon):
 
 def _prepare_signature(template_path):
     """Everything that changes the rendered TV XML, without parsing it."""
+    height = 1080
     try:
-        path, _height = _skin_font_file()
+        path, height = _skin_font_file()
     except (OSError, ET.ParseError, ValueError, TypeError):
         path = ''
-    parts = [TEMPLATE, MEDIA, str(_fontset()), path,
+    parts = [TEMPLATE, MEDIA, str(_fontset()), path, str(height),
+             repr(sorted(ROLES.items())), repr(FOCUS_ORDER),
              '{:.6f}'.format(os.path.getmtime(template_path))]
     folder = os.path.dirname(path) if path else ''
     try:

@@ -1,8 +1,5 @@
 <?xml version='1.0' encoding='utf-8'?>
-<addon id="tmdbm.trailers"
-       version="1.0.46"
-       name="[B][COLOR FF00CED1]TMDbM [COLOR FFF70D1A]Trailers[/COLOR][/B]"
-       provider-name="[B][COLOR FF6AFB92]Angelitto[/COLOR][/B]">
+<addon id="tmdbm.trailers" version="1.0.47" name="[B][COLOR FF00CED1]TMDbM [COLOR FFF70D1A]Trailers[/COLOR][/B]" provider-name="[B][COLOR FF6AFB92]Angelitto[/COLOR][/B]">
     <requires>
         <import addon="xbmc.python" version="3.0.0" />
         <import addon="script.module.requests" version="2.22.0" />
@@ -18,7 +15,7 @@
         <description lang="en">[B][COLOR FF00CED1]YouTube browser and player[/COLOR][/B]
 [COLOR FFFFFFFF]Search, Home, Shorts, Subscriptions, Library and YouTube topics (Sports, Music, Podcasts, News, Gaming, Movies &amp; TV, Live) directly in the main menu, with twelve shelf folders per page, ten videos per shelf page and all YouTube shelf pages, plus Trending, Trailers, charts, random music with autoplay and My YouTube (QR login). Pure-Python playback - no third-party binaries, original audio, up to 4K. The TV interface opens the same YouTube shelves, search, channels and playback in a full-screen TV layout with a sidebar and two rows of tiles.[/COLOR]</description>
         <summary lang="en">Full YouTube browser with Home, Shorts, Subscriptions, Library, topic folders and all their shelf pages, search, music queue, account sync and pure-Python playback. Includes the full-screen TV interface with YouTube's sidebar and shelves.</summary>
-        <reuselanguageinvoker>true</reuselanguageinvoker>
+        <reuselanguageinvoker>false</reuselanguageinvoker>
         <language />
         <license>MIT</license>
         <platform>all</platform>

@@ -1200,3 +1200,99 @@ msgstr "WebVTT"
 msgctxt "#32627"
 msgid "TTML"
 msgstr "TTML"
+
+msgctxt "#32628"
+msgid "Focus colour (TV interface)"
+msgstr "Culoarea ramei (interfata TV)"
+
+msgctxt "#32629"
+msgid "Colour of the frame around the focused tile."
+msgstr "Culoarea ramei din jurul elementului focusat."
+
+msgctxt "#32630"
+msgid "White"
+msgstr "Alb"
+
+msgctxt "#32631"
+msgid "Cyan"
+msgstr "Cyan"
+
+msgctxt "#32632"
+msgid "Sky blue"
+msgstr "Albastru cer"
+
+msgctxt "#32633"
+msgid "Mint"
+msgstr "Menta"
+
+msgctxt "#32634"
+msgid "Amber"
+msgstr "Ambra"
+
+msgctxt "#32635"
+msgid "Pink"
+msgstr "Roz"
+
+msgctxt "#32636"
+msgid "Lavender"
+msgstr "Lavanda"
+
+msgctxt "#32637"
+msgid "Red"
+msgstr "Rosu"
+
+msgctxt "#32638"
+msgid "Steel"
+msgstr "Gri otel"
+
+msgctxt "#32639"
+msgid "Resume from {}"
+msgstr "Continua de la {}"
+
+msgctxt "#32640"
+msgid "Play from start"
+msgstr "Reda de la inceput"
+
+msgctxt "#32641"
+msgid "Like"
+msgstr "Apreciaza"
+
+msgctxt "#32642"
+msgid "Dislike"
+msgstr "Nu-mi place"
+
+msgctxt "#32643"
+msgid "Rating saved"
+msgstr "Aprecierea a fost salvata"
+
+msgctxt "#32644"
+msgid "Comments"
+msgstr "Comentarii"
+
+msgctxt "#32645"
+msgid "No comments"
+msgstr "Niciun comentariu"
+
+msgctxt "#32646"
+msgid "Comments order"
+msgstr "Ordinea comentariilor"
+
+msgctxt "#32647"
+msgid "Top comments"
+msgstr "Cele mai apreciate"
+
+msgctxt "#32648"
+msgid "Newest first"
+msgstr "Cele mai noi"
+
+msgctxt "#32649"
+msgid "Order of the comments in the comments page."
+msgstr "Ordinea comentariilor in pagina de comentarii."
+
+msgctxt "#32650"
+msgid "Rate"
+msgstr "Apreciaza"
+
+msgctxt "#32651"
+msgid "and more"
+msgstr "si altele"

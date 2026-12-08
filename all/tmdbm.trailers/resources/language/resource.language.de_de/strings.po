@@ -1096,3 +1096,203 @@ msgstr "Choose account"
 msgctxt "#32601"
 msgid "YouTube account switched"
 msgstr "YouTube account switched"
+
+msgctxt "#32628"
+msgid "Focus colour (TV interface)"
+msgstr "Fokusfarbe (TV-Oberfläche)"
+
+msgctxt "#32629"
+msgid "Colour of the frame around the focused tile."
+msgstr "Farbe des Rahmens um die fokussierte Kachel."
+
+msgctxt "#32630"
+msgid "White"
+msgstr "Weiß"
+
+msgctxt "#32631"
+msgid "Cyan"
+msgstr "Cyan"
+
+msgctxt "#32632"
+msgid "Sky blue"
+msgstr "Himmelblau"
+
+msgctxt "#32633"
+msgid "Mint"
+msgstr "Minze"
+
+msgctxt "#32634"
+msgid "Amber"
+msgstr "Bernstein"
+
+msgctxt "#32635"
+msgid "Pink"
+msgstr "Rosa"
+
+msgctxt "#32636"
+msgid "Lavender"
+msgstr "Lavendel"
+
+msgctxt "#32637"
+msgid "Red"
+msgstr "Rot"
+
+msgctxt "#32638"
+msgid "Steel"
+msgstr "Stahl"
+
+msgctxt "#32639"
+msgid "Resume from {}"
+msgstr "Fortsetzen ab {}"
+
+msgctxt "#32640"
+msgid "Play from start"
+msgstr "Von Anfang abspielen"
+
+msgctxt "#32641"
+msgid "Like"
+msgstr "Gefällt mir"
+
+msgctxt "#32642"
+msgid "Dislike"
+msgstr "Gefällt mir nicht"
+
+msgctxt "#32643"
+msgid "Rating saved"
+msgstr "Bewertung gespeichert"
+
+msgctxt "#32644"
+msgid "Comments"
+msgstr "Kommentare"
+
+msgctxt "#32645"
+msgid "No comments"
+msgstr "Keine Kommentare"
+
+msgctxt "#32646"
+msgid "Comments order"
+msgstr "Kommentarreihenfolge"
+
+msgctxt "#32647"
+msgid "Top comments"
+msgstr "Top-Kommentare"
+
+msgctxt "#32648"
+msgid "Newest first"
+msgstr "Neueste zuerst"
+
+msgctxt "#32649"
+msgid "Order of the comments in the comments page."
+msgstr "Reihenfolge der Kommentare auf der Kommentarseite."
+
+msgctxt "#32650"
+msgid "Rate"
+msgstr "Bewerten"
+
+msgctxt "#32651"
+msgid "and more"
+msgstr "und mehr"
+
+msgctxt "#32602"
+msgid "SponsorBlock"
+msgstr "SponsorBlock"
+
+msgctxt "#32603"
+msgid "Skip or mute the parts viewers marked (sponsor messages, intros and so on). Off by default; the lookup is only made when enabled."
+msgstr "Überspringt oder schaltet die von Zuschauern markierten Teile stumm (Sponsor-Hinweise, Intros usw.). Standardmäßig aus; die Abfrage erfolgt erst, wenn es aktiviert ist."
+
+msgctxt "#32604"
+msgid "SponsorBlock categories"
+msgstr "SponsorBlock-Kategorien"
+
+msgctxt "#32605"
+msgid "Sponsor"
+msgstr "Sponsor"
+
+msgctxt "#32606"
+msgid "Self-promotion"
+msgstr "Eigenwerbung"
+
+msgctxt "#32607"
+msgid "Interaction reminder"
+msgstr "Interaktionserinnerung"
+
+msgctxt "#32608"
+msgid "Intro"
+msgstr "Intro"
+
+msgctxt "#32609"
+msgid "Outro"
+msgstr "Outro"
+
+msgctxt "#32610"
+msgid "Preview / recap"
+msgstr "Vorschau / Rückblick"
+
+msgctxt "#32611"
+msgid "Hook"
+msgstr "Hook"
+
+msgctxt "#32612"
+msgid "Filler"
+msgstr "Füllmaterial"
+
+msgctxt "#32613"
+msgid "Music off-topic"
+msgstr "Musik (off-topic)"
+
+msgctxt "#32614"
+msgid "SponsorBlock action"
+msgstr "SponsorBlock-Aktion"
+
+msgctxt "#32615"
+msgid "Skip"
+msgstr "Überspringen"
+
+msgctxt "#32616"
+msgid "Mute"
+msgstr "Stummschalten"
+
+msgctxt "#32617"
+msgid "Video codec"
+msgstr "Videocodec"
+
+msgctxt "#32618"
+msgid "Auto"
+msgstr "Automatisch"
+
+msgctxt "#32619"
+msgid "H.264 (AVC) only"
+msgstr "Nur H.264 (AVC)"
+
+msgctxt "#32620"
+msgid "VP9 only"
+msgstr "Nur VP9"
+
+msgctxt "#32621"
+msgid "AV1 only"
+msgstr "Nur AV1"
+
+msgctxt "#32622"
+msgid "Allow HDR streams"
+msgstr "HDR-Streams erlauben"
+
+msgctxt "#32623"
+msgid "Hide watched videos"
+msgstr "Gesehene Videos ausblenden"
+
+msgctxt "#32624"
+msgid "Watched threshold (%)"
+msgstr "Schwelle für „gesehen" (%)"
+
+msgctxt "#32625"
+msgid "Subtitle format"
+msgstr "Untertitelformat"
+
+msgctxt "#32626"
+msgid "WebVTT"
+msgstr "WebVTT"
+
+msgctxt "#32627"
+msgid "TTML"
+msgstr "TTML"

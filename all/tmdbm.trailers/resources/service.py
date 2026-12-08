@@ -558,6 +558,53 @@ def _error_stop(observer=None):
         return False
 
 
+_START_TOLERANCE = 2.0  # seconds: StartOffset already applied, do not seek again
+
+
+def _start_at(player):
+    """Seek to the start time the plugin asked for.
+
+    Kodi ignores StartOffset on the item a plugin resolves when the item it
+    was asked to play carried none (a favourite, Player.Open), so the plugin
+    leaves the time in a window property and this seeks once it plays.
+    """
+    import json
+    window = xbmcgui.Window(10000)
+    raw = window.getProperty('tmdbm.start_at')
+    if not raw:
+        return
+    try:
+        wanted = json.loads(raw)
+    except ValueError:
+        window.clearProperty('tmdbm.start_at')
+        return
+    video_id = str(wanted.get('v') or '')
+    try:
+        seconds = float(wanted.get('t') or 0)
+        stamp = float(wanted.get('ts') or 0)
+    except (TypeError, ValueError):
+        stamp = 0
+        seconds = 0
+    if seconds <= 0:
+        return
+    if stamp and time.time() - stamp > 120:
+        # Waited too long for its video: a later replay must not seek to it.
+        window.clearProperty('tmdbm.start_at')
+        return
+    try:
+        path = player.getPlayingFile()
+    except RuntimeError:
+        return  # playback already ended
+    if video_id and video_id not in path:
+        return  # another item started first: keep it for the requested one
+    window.clearProperty('tmdbm.start_at')
+    try:
+        if abs(player.getTime() - seconds) > _START_TOLERANCE:
+            player.seekTime(seconds)
+    except RuntimeError:
+        pass
+
+
 class _Observer(xbmc.Player):
 
     def __init__(self):
@@ -568,6 +615,10 @@ class _Observer(xbmc.Player):
         self.was_playing = False
 
     def onAVStarted(self):  # noqa: N802 (Kodi API)
+        try:
+            _start_at(self)
+        except Exception as exc:
+            config.log('Start-at hook failed: {}'.format(exc))
         try:
             _sponsor_start(self)
         except Exception as exc:

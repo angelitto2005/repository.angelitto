@@ -995,6 +995,19 @@ def _tv_request(token, url, browse_id='', params='', extra=None, page_id='',
     return payload
 
 
+def rate_video(video_id, status):
+    """Like, dislike or clear a video's rating on the connected account."""
+    video_id = str(video_id or '').strip()
+    endpoint = {'like': 'like/like', 'dislike': 'like/dislike',
+                'none': 'like/removeLike'}.get(str(status or ''))
+    if not video_id or not endpoint:
+        return False
+    token = access_token()
+    _tv_request(token, 'https://www.youtube.com/youtubei/v1/' + endpoint,
+                extra={'target': {'videoId': video_id}})
+    return True
+
+
 def _account_items(payload):
     try:
         contents = payload.get('contents') or []

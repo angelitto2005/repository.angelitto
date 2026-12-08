@@ -42,22 +42,46 @@
                 <height>302</height>
                 <texture colordiffuse="FF0B0F1A">@media@/fade_v.png</texture>
             </control>
-            <control type="textbox">
-                <autoscroll>false</autoscroll>
+            <control type="label">
                 <left>180</left>
-                <top>66</top>
+                <top>70</top>
                 <width>900</width>
-                <height>210</height>
+                <height>120</height>
+                <aligny>center</aligny>
+                <scroll>true</scroll>
+                <visible>Control.HasFocus(200)</visible>
                 <font>@font:hero_title@</font>
                 <textcolor>FFFFFFFF</textcolor>
                 <label>$INFO[Container(200).ListItem.Label]</label>
             </control>
-            <control type="textbox">
-                <autoscroll delay="4000" time="8000" repeat="8000">true</autoscroll>
+            <control type="label">
                 <left>180</left>
-                <top>280</top>
+                <top>70</top>
+                <width>900</width>
+                <height>120</height>
+                <aligny>center</aligny>
+                <visible>!Control.HasFocus(200)</visible>
+                <font>@font:hero_title@</font>
+                <textcolor>FFFFFFFF</textcolor>
+                <scroll>false</scroll>
+                <label>$INFO[Container(200).ListItem.Label]</label>
+            </control>
+            <control type="label">
+                <left>180</left>
+                <top>228</top>
                 <width>820</width>
-                <height>156</height>
+                <height>32</height>
+                <font>@font:hero_meta@</font>
+                <textcolor>FF8C97AD</textcolor>
+                <visible>!String.IsEmpty(Container(200).ListItem.Property(meta_line))</visible>
+                <label>$INFO[Container(200).ListItem.Property(meta_line)]</label>
+            </control>
+            <control type="textbox">
+                <autoscroll delay="5000" time="3000" repeat="10000">Control.HasFocus(200) + !String.IsEmpty(Window.Property(plot.scroll))</autoscroll>
+                <left>180</left>
+                <top>266</top>
+                <width>820</width>
+                <height>196</height>
                 <font>@font:hero_plot@</font>
                 <textcolor>FFB4BED2</textcolor>
                 <label>$INFO[Container(200).ListItem.Property(plot)]</label>
@@ -76,7 +100,7 @@
 
         <control type="label">
             <left>180</left>
-            <top>466</top>
+            <top>474</top>
             <width>1500</width>
             <height>48</height>
             <font>@font:row_title@</font>
@@ -85,9 +109,9 @@
         </control>
         <control type="fixedlist" id="200">
             <left>160</left>
-            <top>516</top>
+            <top>534</top>
             <width>1760</width>
-            <height>340</height>
+            <height>321</height>
             <orientation>horizontal</orientation>
             <focusposition>0</focusposition>
             <scrolltime tween="cubic" easing="out">220</scrolltime>
@@ -95,71 +119,100 @@
             <onright>noop</onright>
             <onup>200</onup>
             <ondown>200</ondown>
-            <itemlayout width="424" height="340">
+            <itemlayout width="408" height="321">
                 @include:tile_layout@
                 <control type="label">
                     <left>20</left>
-                    <top>250</top>
-                    <width>400</width>
+                    <top>239</top>
+                    <width>368</width>
                     <height>36</height>
                     <font>@font:tile_title@</font>
                     <visible>!String.IsEqual(ListItem.Property(text_tile),1)</visible>
                     <textcolor>FFC8D0E0</textcolor>
+                    <scroll>false</scroll>
                     <label>$INFO[ListItem.Label]</label>
                 </control>
                 <control type="label">
                     <left>20</left>
-                    <top>292</top>
-                    <width>400</width>
+                    <top>279</top>
+                    <width>368</width>
                     <height>32</height>
                     <font>@font:tile_meta@</font>
                     <textcolor>FF8C97AD</textcolor>
+                    <scroll>false</scroll>
                     <label>$INFO[ListItem.Label2]</label>
                 </control>
             </itemlayout>
-            <focusedlayout width="424" height="340">
+            <focusedlayout width="408" height="321">
                 <control type="group">
-                    <animation effect="zoom" start="100" end="105" center="220,122"
-                               time="160" tween="cubic" easing="out"
+                    <animation effect="zoom" start="100" end="103" center="204,119"
+                               time="150" tween="cubic" easing="out"
                                condition="Control.HasFocus(200)">Conditional</animation>
                     @include:tile_layout@
+                    @forcolors@
                     <control type="image">
-                        <left>12</left>
-                        <top>2</top>
-                        <width>416</width>
-                        <height>241</height>
-                        <visible>Control.HasFocus(200) + !String.IsEqual(ListItem.Property(round),1)</visible>
-                        <texture border="20" colordiffuse="FFFFFFFF">@media@/focus.png</texture>
+                        <left>17</left>
+                        <top>13</top>
+                        <width>374</width>
+                        <height>213</height>
+                        <visible>Control.HasFocus(200) + !String.IsEqual(ListItem.Property(round),1) + [@colorcond@]</visible>
+                        <texture border="20" colordiffuse="@colorhex@">@media@/focus_outline.png</texture>
                     </control>
+                    @colorend@
+                    @forcolors@
                     <control type="image">
-                        <left>99</left>
-                        <top>2</top>
-                        <width>241</width>
-                        <height>241</height>
-                        <visible>Control.HasFocus(200) + String.IsEqual(ListItem.Property(round),1)</visible>
-                        <texture colordiffuse="FFFFFFFF">@media@/focus_round.png</texture>
+                        <left>92</left>
+                        <top>8</top>
+                        <width>223</width>
+                        <height>223</height>
+                        <visible>Control.HasFocus(200) + String.IsEqual(ListItem.Property(round),1) + [@colorcond@]</visible>
+                        <texture colordiffuse="@colorhex@">@media@/focus_round.png</texture>
                     </control>
+                    @colorend@
                 </control>
                 <control type="label">
                     <left>20</left>
-                    <top>256</top>
-                    <width>400</width>
+                    <top>239</top>
+                    <width>368</width>
                     <height>36</height>
                     <font>@font:tile_title@</font>
-                    <visible>!String.IsEqual(ListItem.Property(text_tile),1)</visible>
+                    <visible>Control.HasFocus(200) + !String.IsEqual(ListItem.Property(text_tile),1)</visible>
                     <textcolor>FFFFFFFF</textcolor>
                     <scroll>true</scroll>
                     <label>$INFO[ListItem.Label]</label>
                 </control>
                 <control type="label">
                     <left>20</left>
-                    <top>292</top>
-                    <width>400</width>
+                    <top>239</top>
+                    <width>368</width>
+                    <height>36</height>
+                    <font>@font:tile_title@</font>
+                    <visible>!Control.HasFocus(200) + !String.IsEqual(ListItem.Property(text_tile),1)</visible>
+                    <textcolor>FFFFFFFF</textcolor>
+                    <scroll>false</scroll>
+                    <label>$INFO[ListItem.Label]</label>
+                </control>
+                <control type="label">
+                    <left>20</left>
+                    <top>279</top>
+                    <width>368</width>
                     <height>32</height>
                     <font>@font:tile_meta@</font>
-                    <visible>!String.IsEqual(ListItem.Property(text_tile),1)</visible>
+                    <visible>Control.HasFocus(200)</visible>
                     <textcolor>FF8C97AD</textcolor>
-                    <label>$INFO[ListItem.Label2]</label>
+                    <scroll>true</scroll>
+                    <label>$INFO[ListItem.Property(meta_color)]</label>
+                </control>
+                <control type="label">
+                    <left>20</left>
+                    <top>279</top>
+                    <width>368</width>
+                    <height>32</height>
+                    <font>@font:tile_meta@</font>
+                    <visible>!Control.HasFocus(200)</visible>
+                    <textcolor>FF8C97AD</textcolor>
+                    <scroll>false</scroll>
+                    <label>$INFO[ListItem.Property(meta_color)]</label>
                 </control>
             </focusedlayout>
         </control>
@@ -168,7 +221,7 @@
             <animation effect="fade" end="55" time="0" condition="true">Conditional</animation>
             <control type="label">
                 <left>180</left>
-                <top>866</top>
+                <top>895</top>
                 <width>1500</width>
                 <height>48</height>
                 <font>@font:row_title@</font>
@@ -177,21 +230,21 @@
             </control>
             <control type="fixedlist" id="201">
                 <left>160</left>
-                <top>916</top>
+                <top>955</top>
                 <width>1760</width>
-                <height>340</height>
+                <height>321</height>
                 <orientation>horizontal</orientation>
                 <focusposition>0</focusposition>
                 <onup>200</onup>
                 <ondown>200</ondown>
                 <onleft>200</onleft>
                 <onright>200</onright>
-                <itemlayout width="424" height="340">
+                <itemlayout width="408" height="321">
                     @include:tile_layout@
                     <control type="label">
                         <left>20</left>
-                        <top>250</top>
-                        <width>400</width>
+                        <top>239</top>
+                        <width>368</width>
                         <height>36</height>
                         <font>@font:tile_title@</font>
                         <visible>!String.IsEqual(ListItem.Property(text_tile),1)</visible>
@@ -200,15 +253,15 @@
                     </control>
                     <control type="label">
                         <left>20</left>
-                        <top>292</top>
-                        <width>400</width>
+                        <top>279</top>
+                        <width>368</width>
                         <height>32</height>
                         <font>@font:tile_meta@</font>
                         <textcolor>FF8C97AD</textcolor>
                         <label>$INFO[ListItem.Label2]</label>
                     </control>
                 </itemlayout>
-                <focusedlayout width="424" height="340">
+                <focusedlayout width="408" height="321">
                     @include:tile_layout@
                 </focusedlayout>
             </control>
@@ -217,7 +270,7 @@
         <control type="image">
             <width>1920</width>
             <height>1080</height>
-            <visible>Control.HasFocus(100)</visible>
+            <visible>Control.HasFocus(100) | Control.HasFocus(101)</visible>
             <animation effect="fade" time="160">VisibleChange</animation>
             <texture colordiffuse="B3000000">@media@/white.png</texture>
         </control>
@@ -230,19 +283,19 @@
             <textcolor>FFB4BED2</textcolor>
             <wrapmultiline>true</wrapmultiline>
             <animation effect="slide" end="310,0" time="160" tween="cubic"
-                       easing="out" condition="Control.HasFocus(100)">Conditional</animation>
+                       easing="out" condition="Control.HasFocus(100) | Control.HasFocus(101)">Conditional</animation>
             <label>$INFO[Window.Property(message)]</label>
         </control>
         <control type="image">
             <width>130</width>
             <height>1080</height>
-            <visible>!Control.HasFocus(100)</visible>
+            <visible>!Control.HasFocus(100) + !Control.HasFocus(101)</visible>
             <texture colordiffuse="FF101626">@media@/white.png</texture>
         </control>
         <control type="image">
             <width>440</width>
             <height>1080</height>
-            <visible>Control.HasFocus(100)</visible>
+            <visible>Control.HasFocus(100) | Control.HasFocus(101)</visible>
             <animation effect="slide" start="-310,0" end="0,0" time="160"
                        tween="cubic" easing="out">Visible</animation>
             <texture colordiffuse="FF101626">@media@/white.png</texture>
@@ -254,6 +307,10 @@
             <height>56</height>
             <texture diffuse="@media@/rounded.png">@icon@</texture>
         </control>
+        <!-- The rail is two lists, like TMDB Movies: the closed one answers
+             the mouse only on its icons (hitrect), the open one covers the
+             whole width, so moving the pointer right over the open rail keeps
+             it open instead of closing it past the icon. -->
         <control type="list" id="100">
             <left>0</left>
             <top>140</top>
@@ -265,6 +322,71 @@
             <hitrect x="0" y="0" w="130" h="900" />
             <scrolltime>160</scrolltime>
             <itemlayout width="440" height="84">
+                <control type="image">
+                    <left>41</left>
+                    <top>18</top>
+                    <width>48</width>
+                    <height>48</height>
+                    <visible>!Control.HasFocus(100) + !Control.HasFocus(101) + !String.IsEqual(ListItem.Property(round),1) + !String.IsEqual(ListItem.Property(comment_tile),1)</visible>
+                    <texture colordiffuse="$INFO[ListItem.Property(tint)]">$INFO[ListItem.Art(icon)]</texture>
+                </control>
+                <control type="image">
+                    <left>41</left>
+                    <top>18</top>
+                    <width>48</width>
+                    <height>48</height>
+                    <aspectratio>scale</aspectratio>
+                    <visible>!Control.HasFocus(100) + !Control.HasFocus(101) + String.IsEqual(ListItem.Property(round),1) + !String.IsEqual(ListItem.Property(comment_tile),1)</visible>
+                    <texture background="true" diffuse="@media@/circle_mask.png">$INFO[ListItem.Art(icon)]</texture>
+                </control>
+                <control type="image">
+                    <left>0</left>
+                    <top>22</top>
+                    <width>6</width>
+                    <height>40</height>
+                    <visible>!Control.HasFocus(100) + !Control.HasFocus(101) + String.IsEqual(ListItem.Property(current),1)</visible>
+                    <texture colordiffuse="FF3D8BFF">@media@/white.png</texture>
+                </control>
+            </itemlayout>
+            <focusedlayout width="440" height="84">
+                <control type="image">
+                    <left>41</left>
+                    <top>18</top>
+                    <width>48</width>
+                    <height>48</height>
+                    <visible>!Control.HasFocus(100) + !Control.HasFocus(101) + !String.IsEqual(ListItem.Property(round),1) + !String.IsEqual(ListItem.Property(comment_tile),1)</visible>
+                    <texture colordiffuse="$INFO[ListItem.Property(tint)]">$INFO[ListItem.Art(icon)]</texture>
+                </control>
+                <control type="image">
+                    <left>41</left>
+                    <top>18</top>
+                    <width>48</width>
+                    <height>48</height>
+                    <aspectratio>scale</aspectratio>
+                    <visible>!Control.HasFocus(100) + !Control.HasFocus(101) + String.IsEqual(ListItem.Property(round),1) + !String.IsEqual(ListItem.Property(comment_tile),1)</visible>
+                    <texture background="true" diffuse="@media@/circle_mask.png">$INFO[ListItem.Art(icon)]</texture>
+                </control>
+                <control type="image">
+                    <left>0</left>
+                    <top>22</top>
+                    <width>6</width>
+                    <height>40</height>
+                    <visible>!Control.HasFocus(100) + !Control.HasFocus(101) + String.IsEqual(ListItem.Property(current),1)</visible>
+                    <texture colordiffuse="FF3D8BFF">@media@/white.png</texture>
+                </control>
+            </focusedlayout>
+        </control>
+        <control type="list" id="101">
+            <left>0</left>
+            <top>140</top>
+            <width>440</width>
+            <height>900</height>
+            <orientation>vertical</orientation>
+            <onright>200</onright>
+            <onleft>100</onleft>
+            <scrolltime>160</scrolltime>
+            <visible>Control.HasFocus(100) | Control.HasFocus(101)</visible>
+            <itemlayout width="440" height="84">
                 @include:rail_layout@
                 <control type="label">
                     <left>116</left>
@@ -273,7 +395,6 @@
                     <font>@font:rail@</font>
                     <aligny>center</aligny>
                     <textcolor>FFB4BED2</textcolor>
-                    <visible>Control.HasFocus(100)</visible>
                     <label>$INFO[ListItem.Label]</label>
                 </control>
             </itemlayout>
@@ -283,7 +404,6 @@
                     <top>6</top>
                     <width>404</width>
                     <height>72</height>
-                    <visible>Control.HasFocus(100)</visible>
                     <texture border="16" colordiffuse="FF2A3A5C">@media@/rounded.png</texture>
                 </control>
                 @include:rail_layout@
@@ -294,7 +414,6 @@
                     <font>@font:rail@</font>
                     <aligny>center</aligny>
                     <textcolor>FFFFFFFF</textcolor>
-                    <visible>Control.HasFocus(100)</visible>
                     <label>$INFO[ListItem.Label]</label>
                 </control>
             </focusedlayout>
@@ -336,42 +455,34 @@
     <include name="tile_layout">
         <control type="image">
             <left>20</left>
-            <top>10</top>
-            <width>400</width>
-            <height>225</height>
-            <visible>!String.IsEqual(ListItem.Property(round),1)</visible>
-            <texture colordiffuse="FF1B2436" diffuse="@media@/tile_round_mask.png">@media@/white.png</texture>
+            <top>16</top>
+            <width>368</width>
+            <height>207</height>
+            <visible>!String.IsEqual(ListItem.Property(round),1) + !String.IsEqual(ListItem.Property(comment_tile),1)</visible>
+            <texture border="18" colordiffuse="C8101A2E">@media@/rounded.png</texture>
         </control>
         <control type="image">
             <left>20</left>
-            <top>10</top>
-            <width>400</width>
-            <height>225</height>
-            <aspectratio>scale</aspectratio>
-            <visible>!String.IsEqual(ListItem.Property(round),1)</visible>
-            <texture background="true" diffuse="@media@/tile_round_mask.png">$INFO[ListItem.Art(thumb)]</texture>
+            <top>16</top>
+            <width>368</width>
+            <height>207</height>
+            <aspectratio scalediffuse="false">scale</aspectratio>
+            <visible>!String.IsEqual(ListItem.Property(round),1) + !String.IsEqual(ListItem.Property(comment_tile),1)</visible>
+            <texture background="true" diffuse="@media@/round_landscape.png">$INFO[ListItem.Art(thumb)]</texture>
         </control>
         <control type="image">
-            <left>20</left>
-            <top>10</top>
-            <width>400</width>
-            <height>225</height>
-            <visible>!String.IsEqual(ListItem.Property(round),1)</visible>
-            <texture>@media@/tile_corners.png</texture>
-        </control>
-        <control type="image">
-            <left>172</left>
-            <top>74</top>
-            <width>96</width>
-            <height>96</height>
+            <left>159</left>
+            <top>75</top>
+            <width>89</width>
+            <height>89</height>
             <visible>String.IsEqual(ListItem.Property(icon_tile),1)</visible>
             <texture>$INFO[ListItem.Art(icon)]</texture>
         </control>
         <control type="label">
             <left>44</left>
-            <top>10</top>
-            <width>352</width>
-            <height>225</height>
+            <top>16</top>
+            <width>320</width>
+            <height>207</height>
             <visible>String.IsEqual(ListItem.Property(text_tile),1)</visible>
             <font>@font:row_title@</font>
             <align>center</align>
@@ -381,35 +492,35 @@
             <label>$INFO[ListItem.Label]</label>
         </control>
         <control type="image">
-            <left>107</left>
-            <top>10</top>
-            <width>225</width>
-            <height>225</height>
+            <left>100</left>
+            <top>16</top>
+            <width>207</width>
+            <height>207</height>
             <aspectratio>scale</aspectratio>
-            <visible>String.IsEqual(ListItem.Property(round),1)</visible>
+            <visible>String.IsEqual(ListItem.Property(round),1) + !String.IsEqual(ListItem.Property(comment_tile),1)</visible>
             <texture background="true" diffuse="@media@/circle_mask.png">$INFO[ListItem.Art(thumb)]</texture>
         </control>
         <control type="image">
-            <left>107</left>
-            <top>10</top>
-            <width>225</width>
-            <height>225</height>
-            <visible>String.IsEqual(ListItem.Property(round),1)</visible>
+            <left>100</left>
+            <top>16</top>
+            <width>207</width>
+            <height>207</height>
+            <visible>String.IsEqual(ListItem.Property(round),1) + !String.IsEqual(ListItem.Property(comment_tile),1)</visible>
             <texture>@media@/circle_corners.png</texture>
         </control>
         <control type="progress">
             <left>32</left>
-            <top>225</top>
-            <width>376</width>
+            <top>213</top>
+            <width>344</width>
             <height>6</height>
-            <visible>!String.IsEmpty(ListItem.Property(progress))</visible>
+            <visible>!String.IsEmpty(ListItem.Property(progress)) + !String.IsEqual(ListItem.Property(comment_tile),1)</visible>
             <info>ListItem.Property(progress)</info>
             <texturebg colordiffuse="66FFFFFF">@media@/white.png</texturebg>
             <midtexture colordiffuse="FF3D8BFF">@media@/white.png</midtexture>
         </control>
         <control type="group">
-            <left>290</left>
-            <top>190</top>
+            <left>258</left>
+            <top>178</top>
             <visible>!String.IsEmpty(ListItem.Property(badge))</visible>
             <control type="image">
                 <width>120</width>
@@ -426,6 +537,43 @@
                 <label>$INFO[ListItem.Property(badge)]</label>
             </control>
         </control>
+        <control type="group">
+            <visible>String.IsEqual(ListItem.Property(comment_tile),1)</visible>
+            <control type="image">
+                <left>20</left>
+                <top>16</top>
+                <width>368</width>
+                <height>207</height>
+                <texture border="18" colordiffuse="E6101A2E">@media@/rounded.png</texture>
+            </control>
+            <control type="image">
+                <left>36</left>
+                <top>32</top>
+                <width>48</width>
+                <height>48</height>
+                <aspectratio>scale</aspectratio>
+                <texture background="true" diffuse="@media@/circle_mask.png">$INFO[ListItem.Property(comment_thumb)]</texture>
+            </control>
+            <control type="label">
+                <left>96</left>
+                <top>32</top>
+                <width>276</width>
+                <height>48</height>
+                <font>@font:tile_meta@</font>
+                <aligny>center</aligny>
+                <textcolor>FF00CED1</textcolor>
+                <label>$INFO[ListItem.Property(comment_head)]</label>
+            </control>
+            <control type="textbox">
+                <left>36</left>
+                <top>92</top>
+                <width>336</width>
+                <height>116</height>
+                <font>@font:tile_title@</font>
+                <textcolor>FFE6EAF2</textcolor>
+                <label>$INFO[ListItem.Property(comment_text)]</label>
+            </control>
+        </control>
     </include>
     <include name="rail_layout">
         <control type="image">
@@ -433,7 +581,7 @@
             <top>18</top>
             <width>48</width>
             <height>48</height>
-            <visible>!String.IsEqual(ListItem.Property(round),1)</visible>
+            <visible>!String.IsEqual(ListItem.Property(round),1) + !String.IsEqual(ListItem.Property(comment_tile),1)</visible>
             <texture colordiffuse="$INFO[ListItem.Property(tint)]">$INFO[ListItem.Art(icon)]</texture>
         </control>
         <control type="image">
@@ -442,7 +590,7 @@
             <width>48</width>
             <height>48</height>
             <aspectratio>scale</aspectratio>
-            <visible>String.IsEqual(ListItem.Property(round),1)</visible>
+            <visible>String.IsEqual(ListItem.Property(round),1) + !String.IsEqual(ListItem.Property(comment_tile),1)</visible>
             <texture background="true" diffuse="@media@/circle_mask.png">$INFO[ListItem.Art(icon)]</texture>
         </control>
         <control type="image">

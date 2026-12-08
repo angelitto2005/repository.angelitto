@@ -162,6 +162,27 @@ def _maybe_arm_queue(params):
 
 _ARMING = {'busy': False}
 
+# Set by the plugin, taken by the service (see _start_at there): Kodi ignores
+# StartOffset for an item a plugin resolves when the item it was asked to play
+# carried none (a favourite, Player.Open), so the seek is done after playback.
+START_PROPERTY = 'tmdbm.start_at'
+
+
+def _request_start(video_id, seconds, li=None):
+    if li is not None:
+        try:
+            li.setProperty('StartOffset', '%.3f' % seconds)
+        except Exception:
+            pass
+    try:
+        import json
+        import time
+        xbmcgui.Window(10000).setProperty(
+            START_PROPERTY, json.dumps({'v': video_id, 't': seconds,
+                                        'ts': time.time()}))
+    except Exception:
+        pass
+
 
 def resolve_play(handle, params, extra=None, arm=True):
     video_id = lists.video_id(params.get('video_id'))
@@ -182,6 +203,9 @@ def resolve_play(handle, params, extra=None, arm=True):
         if extra:
             kwargs.update(extra)
         li = play_youtube(video_id, **kwargs)
+        start = _int_or_none(params.get('start'))
+        if li is not None and start and start > 0:
+            _request_start(video_id, start, li)
         try:
             import store
             store.add_history(lists.history_entry(params))
@@ -299,6 +323,12 @@ def start_queue(handle, params):
     video_id = lists.video_id(params.get('video_id'))
     queue.cancel()
     _mark('cancel')
+    start = _int_or_none(params.get('start'))
+    if start and start > 0:
+        # The service starts this playlist itself, so the seek point waits in
+        # a window property for the observer (resolve_play does it for a
+        # single item).
+        _request_start(video_id, start)
     if _arm_local_full(handle, video_id):
         _mark('local')
         _done()

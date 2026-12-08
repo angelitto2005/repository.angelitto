@@ -268,30 +268,42 @@ def _tile_snippet(tile, lines=None):
                             else _metadata_lines(meta))
 
 
-def _tile_stats(lines):
-    """Channel, views and date from a tile's metadata lines."""
-    lines = list(lines or [])
-    if not lines:
-        return '', '', ''
+_VIEWS_RE = re.compile(r'(?i)(\bviews?\b|vizion|watching|subscribers?|'
+                       r'abona[tț]i)')
+_DATE_RE = re.compile(
+    r'(?i)(\bago\b|\bacum\b|\bs[aă]pt\w*|\bzile\b|\bore\b|\bminute\b|'
+    r'\bani\b|\bluni\b|\bweek\w*|\bday\w*|\bhour\w*|\bmonth\w*|\byear\w*|'
+    r'\bstreamed\b|\btransmis\b)')
+
+
+def _meta_fields(lines):
+    """Channel, views and date from metadata lines, each part by its content.
+
+    The lines' order changes between YouTube layouts: a channel's own videos
+    repeat the channel name where another one shows the view count, so the
+    position says nothing about what a line holds.
+    """
     channel = ''
-    if not re.search(r'(?i)(\bviews?\b|vizion|watching|subscribers?|'
-                     r'abona[tț]i|acum\s+\d+|\b\d+\s+(s[aă]pt|zile|ore|'
-                     r'minute|ani|luni))', lines[0]):
-        channel = lines[0]
     views = ''
     vdate = ''
-    for line in lines[1:] if channel else lines:
-        for part in re.split(r'\s*[\u2022\u00b7]\s*', line):
+    for line in lines or []:
+        for part in re.split(r'\s*[\u2022\u00b7]\s*', str(line)):
             part = part.strip()
             if not part:
                 continue
             low = part.casefold()
-            if any(word in low for word in ('view', 'vizion', 'watching')):
+            if _VIEWS_RE.search(low):
                 views = views or part
-            elif re.search(r'(?i)(ago|acum|s[aă]pt|zile|ore|minute|ani|'
-                           r'luni|week|day|hour|month|year)', low):
+            elif _DATE_RE.search(low):
                 vdate = vdate or part
+            elif not channel:
+                channel = part
     return channel, views, vdate
+
+
+def _tile_stats(lines):
+    """Channel, views and date from a tile's metadata lines."""
+    return _meta_fields(lines)
 
 
 def _title_is_id(value, entry=None):
@@ -408,6 +420,7 @@ def _lockup_entries(payload):
             if _title_is_id(label, {'video_id': video_id}):
                 continue
             seen_videos.add(video_id)
+            channel, views, vdate = _meta_fields(lines)
             videos.append({
                 'kind': 'video',
                 'video_id': video_id,
@@ -418,10 +431,10 @@ def _lockup_entries(payload):
                 'is_live': is_live,
                 'is_shorts': is_short,
                 'is_paid': paid,
-                'channel': lines[0] if lines else '',
+                'channel': channel,
                 'channel_id': '',
-                'views': lines[1] if len(lines) > 1 else '',
-                'vdate': lines[2] if len(lines) > 2 else '',
+                'views': views,
+                'vdate': vdate,
                 'snippet': _lockup_snippet(lockup, lines),
             })
             continue
@@ -498,6 +511,7 @@ def _lockup_entries(payload):
                                             'content_id': content_id}):
             continue
         seen_videos.add(video_id)
+        channel, views, vdate = _meta_fields(lines)
         videos.append({
             'kind': 'video',
             'video_id': video_id,
@@ -508,10 +522,10 @@ def _lockup_entries(payload):
             'is_live': is_live,
             'is_shorts': is_short,
             'is_paid': paid,
-            'channel': lines[0] if lines else '',
+            'channel': channel,
             'channel_id': '',
-            'views': lines[1] if len(lines) > 1 else '',
-            'vdate': lines[2] if len(lines) > 2 else '',
+            'views': views,
+            'vdate': vdate,
             'snippet': _lockup_snippet(lockup, lines),
         })
     return videos, playlists, channels, tiles

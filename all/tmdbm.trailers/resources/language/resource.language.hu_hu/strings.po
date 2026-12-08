@@ -1096,3 +1096,203 @@ msgstr "Choose account"
 msgctxt "#32601"
 msgid "YouTube account switched"
 msgstr "YouTube account switched"
+
+msgctxt "#32628"
+msgid "Focus colour (TV interface)"
+msgstr "Fókusz színe (TV felület)"
+
+msgctxt "#32629"
+msgid "Colour of the frame around the focused tile."
+msgstr "A kiemelt elem keretének színe."
+
+msgctxt "#32630"
+msgid "White"
+msgstr "Fehér"
+
+msgctxt "#32631"
+msgid "Cyan"
+msgstr "Ciánkék"
+
+msgctxt "#32632"
+msgid "Sky blue"
+msgstr "Égszínkék"
+
+msgctxt "#32633"
+msgid "Mint"
+msgstr "Mentazöld"
+
+msgctxt "#32634"
+msgid "Amber"
+msgstr "Borostyán"
+
+msgctxt "#32635"
+msgid "Pink"
+msgstr "Rózsaszín"
+
+msgctxt "#32636"
+msgid "Lavender"
+msgstr "Levendula"
+
+msgctxt "#32637"
+msgid "Red"
+msgstr "Piros"
+
+msgctxt "#32638"
+msgid "Steel"
+msgstr "Acélszürke"
+
+msgctxt "#32639"
+msgid "Resume from {}"
+msgstr "Folytatás innen: {}"
+
+msgctxt "#32640"
+msgid "Play from start"
+msgstr "Lejátszás elölről"
+
+msgctxt "#32641"
+msgid "Like"
+msgstr "Tetszik"
+
+msgctxt "#32642"
+msgid "Dislike"
+msgstr "Nem tetszik"
+
+msgctxt "#32643"
+msgid "Rating saved"
+msgstr "Értékelés mentve"
+
+msgctxt "#32644"
+msgid "Comments"
+msgstr "Hozzászólások"
+
+msgctxt "#32645"
+msgid "No comments"
+msgstr "Nincs hozzászólás"
+
+msgctxt "#32646"
+msgid "Comments order"
+msgstr "Hozzászólások sorrendje"
+
+msgctxt "#32647"
+msgid "Top comments"
+msgstr "Legjobb hozzászólások"
+
+msgctxt "#32648"
+msgid "Newest first"
+msgstr "Legújabbak elöl"
+
+msgctxt "#32649"
+msgid "Order of the comments in the comments page."
+msgstr "A hozzászólások sorrendje a hozzászólások oldalon."
+
+msgctxt "#32650"
+msgid "Rate"
+msgstr "Értékelés"
+
+msgctxt "#32651"
+msgid "and more"
+msgstr "és további"
+
+msgctxt "#32602"
+msgid "SponsorBlock"
+msgstr "SponsorBlock"
+
+msgctxt "#32603"
+msgid "Skip or mute the parts viewers marked (sponsor messages, intros and so on). Off by default; the lookup is only made when enabled."
+msgstr "A nézők által megjelölt részek átugrása vagy némítása (szponzorüzenetek, intrók stb.). Alapból kikapcsolva; a keresés csak bekapcsolva történik."
+
+msgctxt "#32604"
+msgid "SponsorBlock categories"
+msgstr "SponsorBlock-kategóriák"
+
+msgctxt "#32605"
+msgid "Sponsor"
+msgstr "Szponzor"
+
+msgctxt "#32606"
+msgid "Self-promotion"
+msgstr "Önreklám"
+
+msgctxt "#32607"
+msgid "Interaction reminder"
+msgstr "Interakció-emlékeztető"
+
+msgctxt "#32608"
+msgid "Intro"
+msgstr "Intró"
+
+msgctxt "#32609"
+msgid "Outro"
+msgstr "Outro"
+
+msgctxt "#32610"
+msgid "Preview / recap"
+msgstr "Előzetes / összefoglaló"
+
+msgctxt "#32611"
+msgid "Hook"
+msgstr "Figyelemfelkeltő"
+
+msgctxt "#32612"
+msgid "Filler"
+msgstr "Kitöltő tartalom"
+
+msgctxt "#32613"
+msgid "Music off-topic"
+msgstr "Off-topic zene"
+
+msgctxt "#32614"
+msgid "SponsorBlock action"
+msgstr "SponsorBlock-művelet"
+
+msgctxt "#32615"
+msgid "Skip"
+msgstr "Átugrás"
+
+msgctxt "#32616"
+msgid "Mute"
+msgstr "Némítás"
+
+msgctxt "#32617"
+msgid "Video codec"
+msgstr "Videokodek"
+
+msgctxt "#32618"
+msgid "Auto"
+msgstr "Auto"
+
+msgctxt "#32619"
+msgid "H.264 (AVC) only"
+msgstr "Csak H.264 (AVC)"
+
+msgctxt "#32620"
+msgid "VP9 only"
+msgstr "Csak VP9"
+
+msgctxt "#32621"
+msgid "AV1 only"
+msgstr "Csak AV1"
+
+msgctxt "#32622"
+msgid "Allow HDR streams"
+msgstr "HDR-adatfolyamok engedélyezése"
+
+msgctxt "#32623"
+msgid "Hide watched videos"
+msgstr "Megnézett videók elrejtése"
+
+msgctxt "#32624"
+msgid "Watched threshold (%)"
+msgstr "Megnézettségi küszöb (%)"
+
+msgctxt "#32625"
+msgid "Subtitle format"
+msgstr "Felirat formátuma"
+
+msgctxt "#32626"
+msgid "WebVTT"
+msgstr "WebVTT"
+
+msgctxt "#32627"
+msgid "TTML"
+msgstr "TTML"
