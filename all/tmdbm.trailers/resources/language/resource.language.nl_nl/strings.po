@@ -1296,3 +1296,11 @@ msgstr "WebVTT"
 msgctxt "#32627"
 msgid "TTML"
 msgstr "TTML"
+
+msgctxt "#32652"
+msgid "Hide subtitles on clips already in the selected language"
+msgstr "Ondertitels verbergen bij video's die al in de geselecteerde taal zijn"
+
+msgctxt "#32653"
+msgid "When the clip's original audio is already in the preferred subtitle language, no subtitle tracks are offered (neither the original/uploaded or auto-generated ones, nor an automatic translation). Clips in other languages still get subtitles in the preferred language."
+msgstr "Wanneer de originele audio van de video al in de voorkeurstaal voor ondertitels is, worden geen ondertitelsporen aangeboden (niet de originele/geüploade of automatisch gegenereerde, en ook geen automatische vertaling). Video's in andere talen krijgen nog steeds ondertitels in de voorkeurstaal."

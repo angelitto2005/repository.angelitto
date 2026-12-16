@@ -1011,55 +1011,157 @@ def _best_thumbnail(vd):
     return best
 
 
-def _extract_innertube_ios(video_id):
-    """Pure-innertube extraction replicating plugin.video.youtube's working
-    'ios_testsuite_params' client (IOS 20.20.7 / iPhone16,2 / osVersion
-    18.5.0.22F76 / params=2AMB / cpn). Returns CLEAN stream URLs up to 4K
-    without any PO tokens - immune to the Aug-2026 googlevideo enforcement
-    that poisons android_vr/web URL-sets. No JS runtime needed.
+_VISITOR_CACHE = {'value': '', 'ts': 0.0}
 
-    Returns a yt-dlp-like dict {formats, title, duration, manifest_url}.
-    Raises on failure; caller falls back to the yt-dlp rotation.
-    """
-    import re as _re
-    import requests as _rq
-    cpn = ''.join(random.choice(
-        'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_')
-        for _ in range(16))
-    payload = {
-        'context': {'client': {
+
+def _visitor_data():
+    """Visitor id for player requests; YouTube gates requests without one."""
+    now = time.time()
+    if _VISITOR_CACHE['value'] and now - _VISITOR_CACHE['ts'] < 86400:
+        return _VISITOR_CACHE['value']
+    try:
+        import store as _store
+        provider = _store.get_auth_provider() or {}
+        visitor = str(provider.get('visitor_data') or '')
+        if visitor:
+            _VISITOR_CACHE.update(value=visitor, ts=now)
+            return visitor
+    except Exception:
+        pass
+    try:
+        version = '7.20261201.16.00'
+        try:
+            from account import youtube_sync
+            provider = youtube_sync.tv_provider() or {}
+            version = str(provider.get('tv_client_version') or version)
+            visitor = str(provider.get('visitor_data') or '')
+            if visitor:
+                _VISITOR_CACHE.update(value=visitor, ts=now)
+                return visitor
+        except Exception:
+            pass
+        body = {
+            'context': {'client': {
+                'clientName': 'TVHTML5',
+                'clientVersion': version,
+                'userAgent': _TV_UA,
+            }},
+        }
+        headers = {
+            'Content-Type': 'application/json',
+            'User-Agent': _TV_UA,
+            'X-YouTube-Client-Name': '7',
+            'X-YouTube-Client-Version': version,
+            'Origin': 'https://www.youtube.com',
+        }
+        r = _api_session().post(
+            'https://www.youtube.com/youtubei/v1/guide?prettyPrint=false',
+            data=json.dumps(body), headers=headers, timeout=15)
+        visitor = str(((r.json() or {}).get('responseContext') or {}).get('visitorData') or '')
+        if visitor:
+            _VISITOR_CACHE.update(value=visitor, ts=now)
+            return visitor
+    except Exception as exc:
+        _log('visitor data fetch failed: {}'.format(str(exc)[:100]),
+             xbmc.LOGWARNING)
+    return ''
+
+
+_INNERTUBE_PLAYER_CLIENTS = (
+    {
+        'key': 'ios',
+        'name': '5',
+        'version': '20.20.7',
+        'context': {
             'clientName': 'IOS',
             'clientVersion': '20.20.7',
             'deviceMake': 'Apple',
             'deviceModel': 'iPhone16,2',
-            'osName': 'iOS',
+            'osName': 'iPhone',
             'osVersion': '18.5.0.22F76',
-            'platform': 'MOBILE',
-            # Pin locale: prevents the server from auto-selecting a localized
-            # DUBBED audio track based on IP/language (original audio request).
-            'hl': 'en',
-            'gl': 'US',
-        }},
-        'cpn': cpn,
-        'params': '2AMB',
-        'videoId': video_id,
-        'contentCheckOk': True,
-        'racyCheckOk': True,
-    }
-    headers = {
-        'Origin': 'https://m.youtube.com',
-        'User-Agent': _IOS_TS_UA,
-        'X-YouTube-Client-Name': '5',
-        'X-YouTube-Client-Version': '20.20.7',
-        'Content-Type': 'application/json',
-    }
-    r = _api_session().post('https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
-                              data=json.dumps(payload), headers=headers, timeout=20)
-    body = r.json()
-    status = ((body.get('playabilityStatus') or {}).get('status') or '')
-    if status != 'OK':
-        reason = (body.get('playabilityStatus') or {}).get('reason') or ''
-        raise Exception('playability {} {}'.format(status, reason)[:120])
+        },
+        'ua': 'com.google.ios.youtube/20.20.7 (iPhone16,2; U; CPU iOS 18_5_0 like Mac OS X;)',
+        'origin': 'https://www.youtube.com',
+    },
+    {
+        'key': 'android',
+        'name': '3',
+        'version': '20.10.38',
+        'context': {
+            'clientName': 'ANDROID',
+            'clientVersion': '20.10.38',
+            'androidSdkVersion': 32,
+            'osName': 'Android',
+            'osVersion': '15',
+        },
+        'ua': 'com.google.android.youtube/20.10.38 (Linux; U; Android 15) gzip',
+        'origin': 'https://www.youtube.com',
+    },
+)
+
+
+def _extract_innertube_ios(video_id):
+    """Pure-innertube extraction matching plugin.video.youtube's player clients.
+
+    Uses the stored visitor id and tries the iOS and ANDROID app clients in
+    order; YouTube's anti-bot gate rejects requests without a visitor id and
+    can gate one client while the other still returns clean direct URLs.
+    """
+    import re as _re
+    visitor = _visitor_data()
+    body = None
+    last_err = ''
+    for client in _INNERTUBE_PLAYER_CLIENTS:
+        cpn = ''.join(random.choice(
+            'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_')
+            for _ in range(16))
+        ctx = dict(client['context'], userAgent=client['ua'])
+        if visitor:
+            ctx['visitorData'] = visitor
+        payload = {
+            'context': {
+                'client': ctx,
+                'user': {'lockedSafetyMode': False},
+                'request': {'useSsl': True},
+            },
+            'cpn': cpn,
+            'params': '2AMB',
+            'videoId': video_id,
+            'contentCheckOk': True,
+            'racyCheckOk': True,
+            'playbackContext': {
+                'contentPlaybackContext': {'html5Preference': 'HTML5_PREF_WANTS'},
+            },
+        }
+        headers = {
+            'Origin': client['origin'],
+            'User-Agent': client['ua'],
+            'X-YouTube-Client-Name': client['name'],
+            'X-YouTube-Client-Version': client['version'],
+            'Content-Type': 'application/json',
+        }
+        if visitor:
+            headers['X-Goog-Visitor-Id'] = visitor
+        try:
+            r = _api_session().post(
+                'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+                data=json.dumps(payload), headers=headers, timeout=20)
+            candidate = r.json()
+        except Exception as exc:
+            last_err = '{} request failed: {}'.format(client['key'], str(exc)[:100])
+            _log('innertube {}'.format(last_err), xbmc.LOGWARNING)
+            continue
+        status = ((candidate.get('playabilityStatus') or {}).get('status') or '')
+        if status != 'OK':
+            reason = (candidate.get('playabilityStatus') or {}).get('reason') or ''
+            last_err = 'playability {} {}'.format(status, reason)[:120]
+            _log('innertube {} failed: {}'.format(client['key'], last_err),
+                 xbmc.LOGWARNING)
+            continue
+        body = candidate
+        break
+    if body is None:
+        raise Exception(last_err or 'innertube extraction failed')
     vd = body.get('videoDetails') or {}
     sd = body.get('streamingData') or {}
     raw = list(sd.get('formats') or []) + list(sd.get('adaptiveFormats') or [])
@@ -1146,6 +1248,7 @@ def _extract_innertube_ios(video_id):
                         (vd.get('isLiveContent') and not vd.get('isPostLiveDvr'))),
         'thumbnail': _best_thumbnail(vd),
         'captions': _collect_captions(body),
+        'audio_language': _detect_audio_language(body),
         'caption_tracks': _raw_caption_tracks(body),
     }
 
@@ -1163,7 +1266,7 @@ def _fast_extract(video_id):
     if not ok:
         _log('innertube URLs tainted on {}; discarding'.format(bad), xbmc.LOGWARNING)
         return None
-    _log('innertube ios_testsuite OK: {} formats, servable'.format(n))
+    _log('innertube OK: {} formats, servable'.format(n))
     return data
 
 
@@ -1317,6 +1420,7 @@ def _extract_innertube_tv_auth(video_id):
                         (vd.get('isLiveContent') and not vd.get('isPostLiveDvr'))),
         'thumbnail': _best_thumbnail(vd),
         'captions': _collect_captions(body),
+        'audio_language': _detect_audio_language(body),
         'caption_tracks': _raw_caption_tracks(body),
         'authenticated': True,
     }
@@ -1460,6 +1564,147 @@ def _store_probed_subs(url, payload):
         _log('subtitle probe cache failed: {}'.format(str(exc)[:120]))
 
 
+def _strip_url_param(url, name):
+    from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
+    parts = urlsplit(url)
+    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
+             if k != name]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path,
+                       urlencode(query), parts.fragment))
+
+
+def _translate_subtitle_cues(texts, source_lang, target_lang):
+    """Translate caption lines with Google Translate's free web endpoint."""
+    from urllib.parse import quote, urlencode
+    src = str(source_lang or '').split('-')[0].lower() or 'auto'
+    dst = str(target_lang or '').split('-')[0].lower() or 'en'
+    if not texts:
+        return []
+    endpoint = ('https://translate.googleapis.com/translate_a/t'
+                '?client=gtx&sl={}&tl={}'.format(quote(src), quote(dst)))
+    headers = {
+        'User-Agent': ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+                       'AppleWebKit/537.36 (KHTML, like Gecko) '
+                       'Chrome/131.0.0.0 Safari/537.36'),
+        'Content-Type': 'application/x-www-form-urlencoded',
+    }
+    translated = []
+    session = _api_session()
+    pos = 0
+    while pos < len(texts):
+        chunk = []
+        size = 0
+        while (pos < len(texts) and len(chunk) < 32
+               and (size + len(texts[pos]) < 2500 or not chunk)):
+            chunk.append(texts[pos])
+            size += len(texts[pos]) + 8
+            pos += 1
+        body = urlencode([('q', text) for text in chunk]).encode('utf-8')
+        result = None
+        try:
+            resp = session.post(endpoint, data=body, headers=headers, timeout=12)
+            if resp.status_code == 200:
+                result = resp.json()
+            else:
+                _log('subtitle translate HTTP {}'.format(resp.status_code),
+                     xbmc.LOGWARNING)
+        except Exception as exc:
+            _log('subtitle translate failed: {}'.format(str(exc)[:100]),
+                 xbmc.LOGWARNING)
+        if isinstance(result, list) and len(result) == len(chunk):
+            for item in result:
+                if isinstance(item, list):
+                    item = item[0] if item else ''
+                elif isinstance(item, dict):
+                    item = item.get('trans') or item.get('text') or ''
+                translated.append(str(item or '').replace('\r', ''))
+        else:
+            translated.extend(chunk)
+    return translated
+
+
+def _translate_vtt_text(text, source_lang, target_lang):
+    import re as _re
+    from html import unescape
+    blocks = _re.split(r'(?:\r?\n){2,}', text.strip('\ufeff\r\n '))
+    entries = []
+    unique = []
+    seen = {}
+    for block in blocks:
+        lines = block.splitlines()
+        timing = next((i for i, line in enumerate(lines) if '-->' in line), None)
+        if timing is None:
+            entries.append({'head': lines, 'text': ''})
+            continue
+        raw = ' '.join(
+            _re.sub(r'<[^>]+>', '', line).strip()
+            for line in lines[timing + 1:] if line.strip()).strip()
+        if raw and raw not in seen:
+            seen[raw] = len(unique)
+            unique.append(raw)
+        entries.append({'head': lines[:timing + 1], 'text': raw})
+    translated = _translate_subtitle_cues(unique, source_lang, target_lang)
+    out = []
+    for entry in entries:
+        if not entry['text']:
+            out.append('\n'.join(entry['head']))
+            continue
+        idx = seen.get(entry['text'])
+        value = translated[idx] if idx is not None and idx < len(translated) else ''
+        value = unescape(str(value or '').strip()) or entry['text']
+        out.append('\n'.join(entry['head'] + [value]))
+    return '\n\n'.join(out) + '\n'
+
+
+def _translate_subtitle_fallback(url, status=0):
+    """Build the translated VTT locally when YouTube's tlang answers 429."""
+    from urllib.parse import urlsplit, parse_qsl
+    try:
+        parts = urlsplit(url)
+        query = dict(parse_qsl(parts.query, keep_blank_values=True))
+        target = query.get('tlang') or ''
+        if not target or query.get('fmt') == 'ttml':
+            return False
+        base = _strip_url_param(_strip_url_param(url, 'tlang'), 'fmt')
+        source_url = _subtitle_url({'baseUrl': base}, '', 'vtt')
+        source_lang = query.get('lang') or ''
+    except Exception:
+        return False
+    payload = None
+    try:
+        cached = _ProxyHandler._subs_cache_path(source_url)
+        if cached and os.path.isfile(cached) and os.path.getsize(cached):
+            with open(cached, 'rb') as handle:
+                payload = handle.read()
+    except Exception:
+        payload = None
+    if not payload:
+        try:
+            resp = _api_session().get(source_url, headers=_YT_HEADERS, timeout=8)
+            if resp.status_code == 200 and resp.content.lstrip().startswith(b'WEBVTT'):
+                payload = resp.content
+                _store_probed_subs(source_url, payload)
+        except Exception as exc:
+            _log('subtitle fallback source failed: {}'.format(str(exc)[:100]),
+                 xbmc.LOGWARNING)
+    if not payload:
+        return False
+    try:
+        translated = _translate_vtt_text(
+            payload.decode('utf-8', 'replace'), source_lang, target)
+        data = translated.encode('utf-8')
+        if not data.lstrip().startswith(b'WEBVTT'):
+            return False
+        _store_probed_subs(url, data)
+        _log('subtitle probe: translated {} via fallback (YouTube HTTP {})'.format(
+            target, status), xbmc.LOGINFO, always=True)
+        return True
+    except Exception as exc:
+        _log('subtitle fallback failed: {}'.format(str(exc)[:100]),
+             xbmc.LOGWARNING)
+        return False
+
+
 def _probe_subtitle_track(url):
     """True when YouTube really serves this caption track.
 
@@ -1489,8 +1734,9 @@ def _probe_subtitle_track(url):
     try:
         resp = _api_session().get(url, headers=_YT_HEADERS,
                                   timeout=_SUBS_PROBE_TIMEOUT, stream=True)
+        status = resp.status_code
         try:
-            payload = resp.content if resp.status_code == 200 else b''
+            payload = resp.content if status == 200 else b''
         finally:
             resp.close()
         body = payload.strip()
@@ -1500,15 +1746,84 @@ def _probe_subtitle_track(url):
             ok = body.startswith(b'WEBVTT')
         if ok:
             _store_probed_subs(url, payload)
+        elif 'tlang=' in url and _translate_subtitle_fallback(url, status):
+            ok = True
         else:
             _log('subtitle probe: translated track unavailable (HTTP {}), '
-                 'not listed'.format(resp.status_code), xbmc.LOGWARNING,
+                 'not listed'.format(status), xbmc.LOGWARNING,
                  always=True)
     except Exception as exc:
         _log('subtitle probe failed: {}'.format(str(exc)[:120]),
              xbmc.LOGWARNING)
     _SUBS_PROBE_SEEN[url] = ok
     return ok
+
+
+def _detect_audio_language(body):
+    """Original spoken language of the clip, ignoring auto-dubbed tracks."""
+    try:
+        sd = (body or {}).get('streamingData') or {}
+        first = ''
+        for fmt in sd.get('adaptiveFormats') or []:
+            if not str(fmt.get('mimeType') or '').startswith('audio/'):
+                continue
+            track = fmt.get('audioTrack') or {}
+            if track.get('isAutoDubbed'):
+                continue
+            tid = str(track.get('id') or '')
+            if '.' in tid:
+                lang, role = tid.rsplit('.', 1)
+            else:
+                lang, role = tid, ''
+            if not lang:
+                continue
+            if role == '4':
+                return lang
+            if not first:
+                first = lang
+        if first:
+            return first
+        renderer = (((body or {}).get('captions') or {})
+                    .get('playerCaptionsTracklistRenderer') or {})
+        tracks = renderer.get('audioTracks') or []
+        for entry in tracks:
+            aid = str((entry or {}).get('audioTrackId') or '')
+            if '.' in aid:
+                lang, role = aid.rsplit('.', 1)
+                if lang and role == '4':
+                    return lang
+        idx = renderer.get('defaultAudioTrackIndex')
+        if isinstance(idx, int) and 0 <= idx < len(tracks):
+            aid = str((tracks[idx] or {}).get('audioTrackId') or '')
+            if '.' in aid:
+                return aid.rsplit('.', 1)[0]
+        for track in renderer.get('captionTracks') or []:
+            if (track.get('kind') or '') == 'asr' and track.get('languageCode'):
+                return str(track.get('languageCode'))
+    except Exception:
+        pass
+    return ''
+
+
+def _same_language(a, b):
+    a = str(a or '').strip().lower()
+    b = str(b or '').strip().lower()
+    return bool(a and b and a.split('-')[0] == b.split('-')[0])
+
+
+def _clip_language(raw_tracks, audio_language=''):
+    if audio_language:
+        return str(audio_language)
+    tracks = [t for t in (raw_tracks or []) if isinstance(t, dict)]
+    for track in tracks:
+        if track.get('kind') == 'asr' and track.get('languageCode'):
+            return str(track.get('languageCode'))
+    original = next((t for t in tracks
+                     if t.get('audioTrackType') == 'default'), None)
+    if original is None:
+        original = next((t for t in tracks if t.get('kind') != 'asr'),
+                        tracks[0] if tracks else None)
+    return str((original or {}).get('languageCode') or '')
 
 
 def _raw_caption_tracks(body):
@@ -1535,7 +1850,7 @@ def _raw_caption_tracks(body):
     return raw
 
 
-def _captions_for_mode(raw_tracks):
+def _captions_for_mode(raw_tracks, audio_language=''):
     """Pick the subtitle tracks to expose, following the Subtitles setting.
 
     Mirrors plugin.video.youtube: fmt=vtt is requested so Kodi receives plain
@@ -1604,14 +1919,30 @@ def _captions_for_mode(raw_tracks):
     if mode == SUBTITLE_ORIGINAL:
         add(original, default=True)
         return picked
+    try:
+        skip_same = str(_subtitle_setting('skip_same_language', 'true')).strip().lower() not in (
+            'false', '0', 'off', 'no')
+    except Exception:
+        skip_same = True
+    clip_lang = _clip_language(raw_tracks, audio_language)
+    if skip_same and _same_language(clip_lang, preferred):
+        _log('subtitle selection: clip is already {}; subtitles hidden'.format(preferred),
+             xbmc.LOGINFO, always=True)
+        return []
     if exact:
         add(exact, default=True)
     elif asr:
         add(asr, default=True)
     elif translatable:
+        skip_translation = False
+        if skip_same and _same_language(translatable.get('languageCode'), preferred):
+            skip_translation = True
+            _log('subtitle selection: source subtitles already {}; translation skipped'.format(preferred),
+                 xbmc.LOGINFO, always=True)
         # Pre-flight: only offer the translated track when YouTube serves it.
         # Otherwise the original track is the default, so subtitles still show.
-        if _probe_subtitle_track(_subtitle_url(translatable, preferred)):
+        if (not skip_translation
+                and _probe_subtitle_track(_subtitle_url(translatable, preferred))):
             add(translatable, translate_to=preferred, default=True)
         else:
             add(original, default=True)
@@ -1628,7 +1959,8 @@ def _captions_for_mode(raw_tracks):
 
 
 def _collect_captions(body):
-    return _captions_for_mode(_raw_caption_tracks(body))
+    return _captions_for_mode(_raw_caption_tracks(body),
+                              _detect_audio_language(body))
 
 
 def _playback_captions(data):
@@ -1639,7 +1971,7 @@ def _playback_captions(data):
         if _subtitle_mode() == SUBTITLE_OFF:
             return []
         return (data or {}).get('captions') or []
-    return _captions_for_mode(raw)
+    return _captions_for_mode(raw, (data or {}).get('audio_language') or '')
 
 
 SUBS_PLAN_PROP = 'tmdbm.trailers.subs_plan'
