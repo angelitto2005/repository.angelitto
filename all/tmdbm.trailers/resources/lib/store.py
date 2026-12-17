@@ -37,6 +37,15 @@ _LIBRARY_CACHE = {'stamp': None, 'data': None}
 # file (hundreds of KB); the Local Playlists screen used to parse it on every
 # open, so it gets the same parsed-copy cache as library.json.
 _LOCAL_CACHE = {'stamp': None, 'data': None}
+# The browsing list context and the active playback queue are large (hundreds
+# of entries). Keeping them inside state.json made every queue/cancel write
+# re-serialise the whole context before a clip could open, so each lives in its
+# own file with a parsed-copy cache. Reads of state.json stay small and fast.
+_STATE_SPLIT = {
+    'list_context': 'list_context.json',
+    'active_queue': 'active_queue.json',
+}
+_STATE_SPLIT_CACHE = {}
 
 _SEARCHES_CAP = 25
 _HISTORY_CAP = 100
@@ -63,6 +72,22 @@ def _library_stamp():
 
 
 def _read(name, default):
+    if name in _STATE_SPLIT:
+        fname = _STATE_SPLIT[name]
+        stamp = _file_stamp(fname)
+        cached = _STATE_SPLIT_CACHE.get(name)
+        if (stamp is not None and cached is not None
+                and cached[0] == stamp and cached[1] is not None):
+            return cached[1]
+        if stamp is None:
+            legacy = _read_obj(_STATE).get(name)
+            if isinstance(legacy, dict):
+                _write(name, legacy)
+                return legacy
+            return default
+        payload = _read_uncached(fname, default)
+        _STATE_SPLIT_CACHE[name] = (stamp, payload)
+        return payload
     if name == _LIBRARY:
         # library.json is read once per video while a listing fills its
         # metadata, and it is close to a megabyte once the account has played
@@ -99,11 +124,14 @@ def _read_uncached(name, default):
 
 
 def _write(name, payload):
+    split_key = name if name in _STATE_SPLIT else None
+    fname = _STATE_SPLIT.get(name, name)
     try:
-        with open(_path(name), 'w', encoding='utf-8') as handle:
-            json.dump(payload, handle, ensure_ascii=False, indent=1)
+        indent = None if split_key else 1
+        with open(_path(fname), 'w', encoding='utf-8') as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=indent)
     except OSError as exc:
-        config.log('write {} failed: {}'.format(name, exc), xbmc.LOGWARNING)
+        config.log('write {} failed: {}'.format(fname, exc), xbmc.LOGWARNING)
     if name == _LIBRARY:
         # the copy on disk is now this payload, so keep the parsed one and let
         # the next read go through the cache instead of parsing again
@@ -112,6 +140,8 @@ def _write(name, payload):
     elif name == _LOCAL_FILE:
         _LOCAL_CACHE['data'] = payload
         _LOCAL_CACHE['stamp'] = _file_stamp(name)
+    elif split_key:
+        _STATE_SPLIT_CACHE[split_key] = (_file_stamp(fname), payload)
 
 
 def _unlink(name):
@@ -121,8 +151,10 @@ def _unlink(name):
     elif name == _LOCAL_FILE:
         _LOCAL_CACHE['stamp'] = None
         _LOCAL_CACHE['data'] = None
+    elif name in _STATE_SPLIT:
+        _STATE_SPLIT_CACHE.pop(name, None)
     try:
-        os.remove(_path(name))
+        os.remove(_path(_STATE_SPLIT.get(name, name)))
     except OSError:
         pass
 
@@ -834,12 +866,32 @@ def merge_youtube_subscriptions(remote):
 
 
 def get_state(name):
+    if name in _STATE_SPLIT:
+        value = _read(name, {})
+        return value if isinstance(value, dict) else {}
     value = _read_obj(_STATE).get(str(name or ''))
     return value if isinstance(value, dict) else {}
 
 
 def set_state(name, value):
+    if name in _STATE_SPLIT:
+        payload = dict(value or {})
+        fname = _STATE_SPLIT[name]
+        _write(name, payload)
+        try:
+            os.chmod(_path(fname), 0o600)
+        except OSError:
+            pass
+        return
     state = _read_obj(_STATE)
+    for key in list(_STATE_SPLIT):
+        if key in state:
+            split_name = _STATE_SPLIT[key]
+            if not os.path.exists(_path(split_name)):
+                legacy = state.get(key)
+                if isinstance(legacy, dict):
+                    _write(split_name, legacy)
+            state.pop(key, None)
     state[str(name or '')] = dict(value or {})
     _write_obj(_STATE, state)
 

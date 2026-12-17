@@ -147,6 +147,11 @@ def set_context(entries):
             'snippet': entry.get('snippet') or '',
         })
     if items:
+        try:
+            if (store.get_state('list_context').get('entries') or []) == items:
+                return
+        except Exception:
+            pass
         store.set_state('list_context', {'entries': items})
 
 

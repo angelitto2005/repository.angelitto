@@ -938,14 +938,65 @@ def _start_pending_playlist():
             xbmc.Player().play(playlist)
         config.log('Native playlist started: {} of {} tracks'.format(
             len(items), len(tracks)))
-        threading.Thread(target=_hydrate_playlist_meta,
-                         args=(queue.active().get('started'), initial),
-                         name='tmdbm-playlist-meta', daemon=True).start()
+        started = queue.active().get('started')
+        if queue.active().get('fill_context'):
+            threading.Thread(target=_fill_context_queue,
+                             args=(started, tracks[0]),
+                             name='tmdbm-fill-context', daemon=True).start()
+        else:
+            threading.Thread(target=_hydrate_playlist_meta,
+                             args=(started, initial),
+                             name='tmdbm-playlist-meta', daemon=True).start()
         return True
     except Exception as exc:
         queue.clear()
         config.log('native playlist failed: {}'.format(exc))
         return False
+
+
+def _fill_context_queue(started, current):
+    """Build the clicked row's list context after playback already started.
+
+    A list click launches the native playlist with just the clicked clip; here
+    the rows that follow it are collected and appended to the running
+    playlist, so the wait stays off the path to the first frame.
+    """
+    started_at = time.time()
+    try:
+        from music import queue
+        import lists
+        import store
+        vid = str((current or {}).get('video_id') or '')
+        if not vid:
+            return
+        tracks, found = queue.build_context_queue(vid)
+        if not found:
+            # The screen may still be storing its list context next to the
+            # play click; give it one short beat before falling back to music.
+            if xbmc.Monitor().waitForAbort(0.2):
+                return
+            tracks, found = queue.build_context_queue(vid)
+        if not found:
+            tracks = queue.build_music_queue(vid)
+        kept = [track for track in tracks
+                if str(track.get('video_id') or '') != vid]
+        kind = 'next' if found else 'music'
+        listing = store.get_state('list_route') if found else None
+        if not queue.fill_active(vid, kept, started, kind=kind,
+                                 listing=listing):
+            return
+        state = queue.active()
+        all_tracks = state.get('tracks') or []
+        if len(all_tracks) > 1:
+            playlist = xbmc.PlayList(xbmc.PLAYLIST_VIDEO)
+            for track in all_tracks[1:]:
+                playlist.add(lists.queue_play_url(track),
+                             lists.playlist_item(track))
+        spent = time.time() - started_at
+        config.log('Queue context filled: {} tracks in {:.1f}s'.format(
+            len(all_tracks) - 1, spent), always=spent >= 0.5)
+    except Exception as exc:
+        config.log('queue context fill failed: {}'.format(exc))
 
 
 _PLAYLIST_HYDRATE = {'busy': False}
@@ -1619,8 +1670,24 @@ def _match_subtitle(subtitles, candidates):
     return None
 
 
+def _active_video_player_id():
+    """JSON-RPC player id of the running video (1 on desktop, other builds
+    or nested playback can expose a different id)."""
+    try:
+        import json as _js
+        reply = _js.loads(xbmc.executeJSONRPC(_js.dumps({
+            'jsonrpc': '2.0', 'id': 1,
+            'method': 'Player.GetActivePlayers'})) or '{}')
+        for entry in reply.get('result') or []:
+            if entry.get('type') == 'video':
+                return int(entry.get('playerid'))
+    except Exception:
+        pass
+    return 1
+
+
 _SUBS_STATE = {'key': '', 'until': 0.0, 'start': 0.0, 'off_sent': False,
-               'miss_logged': False}
+               'miss_logged': False, 'pid': 1}
 _SUBS_WINDOW = 8.0
 _SUBS_HARD_CAP = 30.0
 
@@ -1641,7 +1708,8 @@ def _apply_subtitle_plan():
     # special://temp/yt_live_<id>.m3u8. The plugin URL only shows up on some
     # builds, so every form is accepted and the plan's video id is checked
     # against the path that is really playing.
-    is_temp = ('/mpd/' in path or 'special://temp/yt_' in path)
+    is_temp = ('/mpd/' in path or 'special://temp/yt_' in path
+               or '/yt_subs/' in path)
     is_plugin = 'plugin://tmdbm.trailers' in path
     if not (is_temp or is_plugin):
         return
@@ -1653,15 +1721,13 @@ def _apply_subtitle_plan():
     except Exception:
         return
     vid = str(plan.get('video_id') or '')
-    if vid:
-        if is_temp and (vid + '.') not in path:
-            return
-        if not is_temp and ('video_id=' + vid) not in path:
-            return
+    if vid and vid not in path:
+        return
     key = path
     mode = int(plan.get('mode') or 0)
     if key != _SUBS_STATE['key']:
         _SUBS_STATE['key'] = key
+        _SUBS_STATE['pid'] = _active_video_player_id()
         _SUBS_STATE['start'] = time.time()
         _SUBS_STATE['until'] = _SUBS_STATE['start'] + _SUBS_WINDOW
         _SUBS_STATE['off_sent'] = False
@@ -1670,23 +1736,24 @@ def _apply_subtitle_plan():
         config.log('Subtitle plan: mode={} preferred={} video={} form={}'.format(
             mode, plan.get('preferred') or '', vid,
             'temp' if is_temp else 'plugin'))
+    pid = _SUBS_STATE.get('pid') or 1
     if time.time() > _SUBS_STATE['until']:
         return
     if mode == 0:
         if not _SUBS_STATE.get('off_sent'):
-            _subs_rpc('Player.SetSubtitle', {'playerid': 1, 'subtitle': 'off'})
+            _subs_rpc('Player.SetSubtitle', {'playerid': pid, 'subtitle': 'off'})
             _SUBS_STATE['off_sent'] = True
             config.log('Subtitle override: mode=0 -> off')
         else:
             info = _subs_rpc('Player.GetProperties',
-                             {'playerid': 1,
+                             {'playerid': pid,
                               'properties': ['subtitleenabled']}) or {}
             if info.get('subtitleenabled'):
                 _subs_rpc('Player.SetSubtitle',
-                          {'playerid': 1, 'subtitle': 'off'})
+                          {'playerid': pid, 'subtitle': 'off'})
         return
     props = _subs_rpc('Player.GetProperties',
-                      {'playerid': 1,
+                      {'playerid': pid,
                        'properties': ['subtitles', 'currentsubtitle',
                                       'subtitleenabled',
                                       'currentaudiostream']}) or {}
@@ -1729,7 +1796,7 @@ def _apply_subtitle_plan():
                        .format(mode, index))
         return
     _subs_rpc('Player.SetSubtitle',
-              {'playerid': 1, 'subtitle': index, 'enable': True})
+              {'playerid': pid, 'subtitle': index, 'enable': True})
     config.log('Subtitle override: mode={} lang={} -> stream {} '
                '(audio={} streams={})'.format(
                    mode, candidates[0] if candidates else '', index, audio,

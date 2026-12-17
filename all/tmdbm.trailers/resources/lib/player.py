@@ -198,6 +198,104 @@ def _rewrite_hls(text, base, port):
     return '\n'.join(out) + '\n'
 
 
+_VTT_CENTER_SETTINGS = 'align:center'
+_VTT_TIMING_RE = __import__('re').compile(
+    r'^((?:\d{2,}:)?\d{2}:\d{2}\.\d{3})\s*-->\s*((?:\d{2,}:)?\d{2}:\d{2}\.\d{3})')
+
+
+def _clean_caption_line(text):
+    """Drop SDH annotations like [music], (laughs), {SFX} and music notes,
+    keeping only the spoken text. Returns '' when nothing is left."""
+    import re as _re
+    from html import unescape
+    s = unescape(str(text or ''))
+    s = _re.sub(r'<[^>]+>', '', s)
+    for _ in range(3):
+        cleaned = _re.sub(r'\([^()]*\)|\[[^\[\]]*\]|\{[^{}]*\}', ' ', s)
+        if cleaned == s:
+            break
+        s = cleaned
+    s = _re.sub(r'[\u266a\u266b\u2669\u266c][^\u266a\u266b\u2669\u266c]*'
+                r'[\u266a\u266b\u2669\u266c]', ' ', s)
+    s = _re.sub(r'[\u266a\u266b\u2669\u266c\u266d\u266f]+', ' ', s)
+    s = _re.sub(r'>{2,}', ' ', s)
+    s = _re.sub(r'(^|\s)>+\s*', ' ', s)
+    s = _re.sub(r'\s+', ' ', s).strip().strip(' -\u2013\u2014,;:')
+    s = _re.sub(r'\s+', ' ', s).strip()
+    if not s or not _re.search(r'[^\W_]', s, _re.UNICODE):
+        return ''
+    return s
+
+
+def _vtt_seconds(stamp):
+    try:
+        parts = [float(p) for p in str(stamp or '').split(':')]
+        if len(parts) == 3:
+            return parts[0] * 3600 + parts[1] * 60 + parts[2]
+        if len(parts) == 2:
+            return parts[0] * 60 + parts[1]
+    except (TypeError, ValueError):
+        pass
+    return 0.0
+
+
+def _vtt_timing(line):
+    m = _VTT_TIMING_RE.match(str(line or '').strip())
+    if not m:
+        return '', 0.0
+    timing = '{} --> {} {}'.format(m.group(1), m.group(2), _VTT_CENTER_SETTINGS)
+    duration = _vtt_seconds(m.group(2)) - _vtt_seconds(m.group(1))
+    return timing, duration
+
+
+def _sanitize_vtt_text(text):
+    """Clean SDH cue text and pin every cue to the bottom centre."""
+    import re as _re
+    raw = str(text or '').lstrip('\ufeff')
+    blocks = _re.split(r'(?:\r?\n){2,}', raw.strip('\r\n '))
+    out = []
+    header_done = False
+    prev_last = ''
+    for block in blocks:
+        lines = block.splitlines()
+        timing = next((i for i, line in enumerate(lines) if '-->' in line), None)
+        if timing is None:
+            head = [ln for ln in lines if ln.strip()]
+            if head and not header_done:
+                header_done = True
+                out.append('\n'.join(head) if head[0].strip().upper().startswith('WEBVTT')
+                           else 'WEBVTT')
+            continue
+        timing_line, duration = _vtt_timing(lines[timing])
+        if not timing_line or duration <= 0.05:
+            continue
+        cleaned = []
+        for line in lines[timing + 1:]:
+            if not line.strip():
+                continue
+            value = _clean_caption_line(line)
+            if value and (not cleaned or cleaned[-1] != value):
+                cleaned.append(value)
+        if prev_last and cleaned and cleaned[0] == prev_last:
+            cleaned = cleaned[1:]
+        if not cleaned:
+            continue
+        prev_last = cleaned[-1]
+        out.append(timing_line + '\n' + '\n'.join(cleaned))
+    if not out:
+        return text
+    if not out[0].upper().startswith('WEBVTT'):
+        out.insert(0, 'WEBVTT')
+    return '\n\n'.join(out) + '\n'
+
+
+def _sanitize_vtt_bytes(payload):
+    try:
+        return _sanitize_vtt_text(payload.decode('utf-8', 'replace')).encode('utf-8')
+    except Exception:
+        return payload
+
+
 class _ProxyHandler(BaseHTTPRequestHandler):
     _mpd_content = None
     _mpd_headers = None
@@ -231,8 +329,9 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 os.makedirs(cls._subs_cache_dir, exist_ok=True)
             except OSError:
                 pass
+            version = '_v3' if (query.get('tlang') or 'tlang=' in url) else ''
             return os.path.join(cls._subs_cache_dir,
-                                '{}_{}.{}'.format(vid, lang, fmt))
+                                '{}_{}{}.{}'.format(vid, lang, version, fmt))
         except Exception:
             return ''
 
@@ -246,6 +345,8 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 payload = handle.read()
             if not payload:
                 return False
+            if not path.endswith('.ttml'):
+                payload = _sanitize_vtt_bytes(payload)
             self.send_response(200)
             self.send_header(
                 'Content-Type',
@@ -349,6 +450,29 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             self.wfile.write(b'ok')
             return
 
+        if raw.startswith('__tmdbm_subs_warm'):
+            try:
+                from urllib.parse import urlsplit, parse_qs
+                target = (parse_qs(urlsplit(self.path).query).get('url')
+                          or [''])[0]
+                if (target.startswith('https://') and '/api/timedtext' in target
+                        and 'tlang=' in target):
+                    _start_subtitle_translation(target, 429)
+                    body = b'ok'
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'text/plain')
+                    self.send_header('Content-Length', str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_error(400)
+            except Exception:
+                try:
+                    self.send_error(400)
+                except Exception:
+                    pass
+            return
+
         if self._mpd_path(raw):
             self._serve_mpd(raw)
             return
@@ -395,6 +519,14 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             subs_path = _ProxyHandler._subs_cache_path(url)
             if subs_path and self._serve_cached_subs(subs_path):
                 return
+            if 'tlang=' in url and subs_path:
+                job = _SUBS_TRANSLATE_JOBS.get(subs_path)
+                if job is None:
+                    job = _start_subtitle_translation(url, 429)
+                if job is not None and not job['event'].is_set():
+                    job['event'].wait(2.5)
+                if self._serve_cached_subs(subs_path):
+                    return
 
         max_attempts = 5
         backoff = (0.3, 0.6, 1.2, 2.4)
@@ -466,6 +598,8 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                     except Exception:
                         payload = b''
                     ttml = subs_path.endswith('.ttml')
+                    if not ttml:
+                        payload = _sanitize_vtt_bytes(payload)
                     body = payload.lstrip()
                     good = (body.startswith((b'<?xml', b'<tt')) if ttml
                             else body.startswith(b'WEBVTT'))
@@ -699,7 +833,8 @@ def _stop_proxy():
         _proxy_port = None
 
 
-def _true_fps(url, declared=None, headers=None, timeout=15):
+def _true_fps(url, declared=None, headers=None, timeout=15,
+              init_range=None, after_index=None):
     """Measure the real frame rate from tfhd default sample duration.
 
     YouTube reports integer fps (24 for 23.976 content), and our MPD repeats
@@ -740,69 +875,115 @@ def _true_fps(url, declared=None, headers=None, timeout=15):
                 yield typ, off + head, off + size
                 off += size
 
-        buf = b''
-        pos = 0
-        chunk = 65536
+        def parse_timescale(data):
+            for _typ, _ps, _pe in _kids(data, 0, len(data)):
+                if _typ != 'moov':
+                    continue
+                for _t, tps, tpe in _kids(data, _ps, _pe):
+                    if _t != 'trak':
+                        continue
+                    _handler = ''
+                    _ts = 0
+                    for _m, mps, mpe in _kids(data, tps, tpe):
+                        if _m != 'mdia':
+                            continue
+                        for _d, dps, dpe in _kids(data, mps, mpe):
+                            if _d == 'mdhd':
+                                ver = data[dps]
+                                tpos = dps + 20 if ver == 1 else dps + 12
+                                if tpos + 4 <= dpe:
+                                    _ts = _u32(data, tpos)
+                            elif _d == 'hdlr' and dps + 12 <= dpe:
+                                _handler = data[dps + 8:dps + 12].decode(
+                                    'latin1', 'replace')
+                        if _handler == 'vide' and _ts:
+                            return _ts
+                        if _handler == 'vide':
+                            break
+            return 0
+
+        def parse_tfhd_duration(data):
+            for _typ, _ps, _pe in _kids(data, 0, len(data)):
+                if _typ != 'moof':
+                    continue
+                for _t, tps, tpe in _kids(data, _ps, _pe):
+                    if _t != 'traf':
+                        continue
+                    for _u, ups, upe in _kids(data, tps, tpe):
+                        if _u != 'tfhd':
+                            continue
+                        flags = (data[ups + 1] << 16) | (data[ups + 2] << 8) | data[ups + 3]
+                        if not flags & 8:
+                            continue
+                        _p = ups + 8
+                        if flags & 2:
+                            _p += 4
+                        if _p + 4 <= upe:
+                            return _u32(data, _p)
+            return 0
+
         timescale = 0
         duration = 0
-        while (not timescale or not duration) and len(buf) < 262144:
-            h['Range'] = 'bytes={}-{}'.format(pos, pos + chunk - 1)
-            resp = session.get(url, headers=h, timeout=timeout, stream=True)
-            if resp.status_code not in (200, 206):
+        if init_range is not None and after_index is not None:
+            try:
+                if int(init_range.get('start', 0)) != 0:
+                    raise ValueError('init range not at start')
+                start = int(after_index) + 1
+                ranges = (
+                    'bytes={}-{}'.format(int(init_range.get('start', 0)),
+                                         int(init_range['end'])),
+                    'bytes={}-{}'.format(start, start + 65535),
+                )
+
+                def fetch_range(value):
+                    hh = dict(h)
+                    hh['Range'] = value
+                    try:
+                        resp = session.get(url, headers=hh, timeout=timeout,
+                                           stream=True)
+                        try:
+                            return (resp.content
+                                    if resp.status_code in (200, 206) else b'')
+                        finally:
+                            resp.close()
+                    except Exception:
+                        return b''
+
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    init_buf, moof_buf = list(pool.map(fetch_range, ranges))
+                timescale = parse_timescale(init_buf)
+                duration = parse_tfhd_duration(moof_buf)
+            except Exception:
+                timescale = 0
+                duration = 0
+        if not timescale or not duration:
+            timescale = 0
+            duration = 0
+            buf = b''
+            pos = 0
+            chunk = 65536
+            while (not timescale or not duration) and len(buf) < 262144:
+                h['Range'] = 'bytes={}-{}'.format(pos, pos + chunk - 1)
+                resp = session.get(url, headers=h, timeout=timeout, stream=True)
+                if resp.status_code not in (200, 206):
+                    resp.close()
+                    break
+                got = resp.raw.read(chunk + 1)
                 resp.close()
-                break
-            got = resp.raw.read(chunk + 1)
-            resp.close()
-            if not got:
-                break
-            buf += got
-            pos += len(got)
-            n = len(buf)
-            for _typ, _ps, _pe in _kids(buf, 0, n):
-                if _typ == 'moov' and not timescale:
-                    for _t, tps, tpe in _kids(buf, _ps, _pe):
-                        if _t != 'trak':
-                            continue
-                        _handler = ''
-                        _ts = 0
-                        for _m, mps, mpe in _kids(buf, tps, tpe):
-                            if _m != 'mdia':
-                                continue
-                            for _d, dps, dpe in _kids(buf, mps, mpe):
-                                if _d == 'mdhd':
-                                    ver = buf[dps]
-                                    tpos = dps + 20 if ver == 1 else dps + 12
-                                    if tpos + 4 <= dpe:
-                                        _ts = _u32(buf, tpos)
-                                elif _d == 'hdlr' and dps + 12 <= dpe:
-                                    _handler = buf[dps + 8:dps + 12].decode(
-                                        'latin1', 'replace')
-                            if _handler == 'vide' and _ts:
-                                timescale = _ts
-                                break
-                            if _handler == 'vide':
-                                break
-                        if timescale:
-                            break
-                elif _typ == 'moof' and not duration:
-                    for _t, tps, tpe in _kids(buf, _ps, _pe):
-                        if _t != 'traf':
-                            continue
-                        for _u, ups, upe in _kids(buf, tps, tpe):
-                            if _u != 'tfhd':
-                                continue
-                            flags = (buf[ups + 1] << 16) | (buf[ups + 2] << 8) | buf[ups + 3]
-                            if not flags & 8:
-                                continue
-                            _p = ups + 8
-                            if flags & 2:
-                                _p += 4
-                            if _p + 4 <= upe:
-                                duration = _u32(buf, _p)
-                        if duration:
-                            break
-            if len(got) < chunk:
-                break
+                if not got:
+                    break
+                buf += got
+                pos += len(got)
+                for _typ, _ps, _pe in _kids(buf, 0, len(buf)):
+                    if _typ == 'moov' and not timescale:
+                        timescale = parse_timescale(buf)
+                    elif _typ == 'moof' and not duration:
+                        duration = parse_tfhd_duration(buf)
+                    if timescale and duration:
+                        break
+                if len(got) < chunk:
+                    break
         if not timescale or not duration:
             return None
         try:
@@ -1069,9 +1250,27 @@ def _visitor_data():
 
 _INNERTUBE_PLAYER_CLIENTS = (
     {
+        'key': 'visionos',
+        'name': '101',
+        'version': '1.02',
+        'context': {
+            'clientName': 'VISIONOS',
+            'clientVersion': '1.02',
+            'deviceMake': 'Apple',
+            'deviceModel': 'RealityDevice17,1',
+            'osName': 'visionOS',
+            'osVersion': '26.5.23O471',
+        },
+        'ua': ('Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) '
+               'AppleWebKit/605.1.15 (KHTML, like Gecko) '
+               'Version/26.0 Safari/605.1.15'),
+        'origin': 'https://www.youtube.com',
+    },
+    {
         'key': 'ios',
         'name': '5',
         'version': '20.20.7',
+        'params': '2AMB',
         'context': {
             'clientName': 'IOS',
             'clientVersion': '20.20.7',
@@ -1087,6 +1286,7 @@ _INNERTUBE_PLAYER_CLIENTS = (
         'key': 'android',
         'name': '3',
         'version': '20.10.38',
+        'params': '2AMB',
         'context': {
             'clientName': 'ANDROID',
             'clientVersion': '20.10.38',
@@ -1103,9 +1303,10 @@ _INNERTUBE_PLAYER_CLIENTS = (
 def _extract_innertube_ios(video_id):
     """Pure-innertube extraction matching plugin.video.youtube's player clients.
 
-    Uses the stored visitor id and tries the iOS and ANDROID app clients in
-    order; YouTube's anti-bot gate rejects requests without a visitor id and
-    can gate one client while the other still returns clean direct URLs.
+    Uses the stored visitor id and tries the visionOS, iOS and ANDROID app
+    clients in order; YouTube's anti-bot gate rejects requests without a
+    visitor id and can gate one client while another still returns clean
+    direct URLs.
     """
     import re as _re
     visitor = _visitor_data()
@@ -1125,7 +1326,6 @@ def _extract_innertube_ios(video_id):
                 'request': {'useSsl': True},
             },
             'cpn': cpn,
-            'params': '2AMB',
             'videoId': video_id,
             'contentCheckOk': True,
             'racyCheckOk': True,
@@ -1133,6 +1333,8 @@ def _extract_innertube_ios(video_id):
                 'contentPlaybackContext': {'html5Preference': 'HTML5_PREF_WANTS'},
             },
         }
+        if client.get('params'):
+            payload['params'] = client['params']
         headers = {
             'Origin': client['origin'],
             'User-Agent': client['ua'],
@@ -1547,6 +1749,69 @@ def _subtitle_url(track, translate_to='', fmt=None):
 
 _SUBS_PROBE_TIMEOUT = 2.5
 _SUBS_PROBE_SEEN = {}
+_SUBS_TRANSLATE_JOBS = {}
+_SUBS_TRANSLATE_LOCK = threading.Lock()
+
+
+def _start_subtitle_translation(url, status=429):
+    """Build a translated caption track in the background.
+
+    Runs in the shared proxy process: a thread started by the plugin
+    invocation would keep Kodi waiting on that interpreter to finish.
+    """
+    try:
+        path = _ProxyHandler._subs_cache_path(url)
+        if not path:
+            return None
+    except Exception:
+        return None
+    with _SUBS_TRANSLATE_LOCK:
+        job = _SUBS_TRANSLATE_JOBS.get(path)
+        if job is not None and not job['event'].is_set():
+            return job
+        try:
+            if (os.path.isfile(path) and os.path.getsize(path)
+                    and time.time() - os.path.getmtime(path)
+                    <= _ProxyHandler._SUBS_CACHE_TTL):
+                job = {'event': threading.Event(), 'ok': True}
+                job['event'].set()
+                return job
+        except OSError:
+            pass
+        event = threading.Event()
+        job = {'event': event, 'ok': False}
+        _SUBS_TRANSLATE_JOBS[path] = job
+        if len(_SUBS_TRANSLATE_JOBS) > 32:
+            for key in [k for k, v in _SUBS_TRANSLATE_JOBS.items()
+                        if v['event'].is_set() and k != path][:16]:
+                _SUBS_TRANSLATE_JOBS.pop(key, None)
+
+    def worker():
+        try:
+            job['ok'] = bool(_translate_subtitle_fallback(url, status))
+        except Exception:
+            job['ok'] = False
+        finally:
+            event.set()
+
+    threading.Thread(target=worker, name='tmdbm-sub-translate',
+                     daemon=True).start()
+    return job
+
+
+def _warm_subtitle_translation(url, status=429):
+    """Hand the translation to the shared proxy without waiting for it."""
+    try:
+        port = shared_proxy_port()
+        if not port:
+            return False
+        from urllib.parse import quote
+        target = 'http://127.0.0.1:{}/__tmdbm_subs_warm?url={}'.format(
+            port, quote(url, safe=''))
+        resp = _direct_session().get(target, timeout=1.5)
+        return resp.status_code == 200
+    except Exception:
+        return False
 
 
 def _store_probed_subs(url, payload):
@@ -1555,6 +1820,8 @@ def _store_probed_subs(url, payload):
         path = _ProxyHandler._subs_cache_path(url)
         if not path:
             return
+        if not path.endswith('.ttml'):
+            payload = _sanitize_vtt_bytes(payload)
         tmp_path = path + '.tmp'
         with open(tmp_path, 'wb') as handle:
             handle.write(payload)
@@ -1573,8 +1840,8 @@ def _strip_url_param(url, name):
                        urlencode(query), parts.fragment))
 
 
-def _translate_subtitle_cues(texts, source_lang, target_lang):
-    """Translate caption lines with Google Translate's free web endpoint."""
+def _translate_texts_individual(texts, source_lang, target_lang):
+    """Translate texts one by one; fallback when a block loses line breaks."""
     from urllib.parse import quote, urlencode
     src = str(source_lang or '').split('-')[0].lower() or 'auto'
     dst = str(target_lang or '').split('-')[0].lower() or 'en'
@@ -1623,36 +1890,218 @@ def _translate_subtitle_cues(texts, source_lang, target_lang):
     return translated
 
 
+def _translate_subtitle_cues(texts, source_lang, target_lang):
+    """Translate caption units with surrounding context.
+
+    Units are sent as newline separated blocks so Google sees the whole
+    sentence and keeps each unit on its own line; separate blocks run in
+    parallel. A block whose answer loses the line split is retried unit by
+    unit, so the mapping back to cues is never guessed.
+    """
+    from urllib.parse import quote, urlencode
+    src = str(source_lang or '').split('-')[0].lower() or 'auto'
+    dst = str(target_lang or '').split('-')[0].lower() or 'en'
+    if not texts:
+        return []
+    endpoint = ('https://translate.googleapis.com/translate_a/single'
+                '?client=gtx&sl={}&tl={}&dt=t'.format(quote(src), quote(dst)))
+    headers = {
+        'User-Agent': ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+                       'AppleWebKit/537.36 (KHTML, like Gecko) '
+                       'Chrome/131.0.0.0 Safari/537.36'),
+        'Content-Type': 'application/x-www-form-urlencoded',
+    }
+    blocks = []
+    current = []
+    size = 0
+    for text in texts:
+        if current and (size + len(text) > 700 or len(current) >= 12):
+            blocks.append(current)
+            current = []
+            size = 0
+        current.append(text)
+        size += len(text) + 1
+    if current:
+        blocks.append(current)
+
+    session = _api_session()
+
+    def run(block):
+        try:
+            body = urlencode({'q': '\n'.join(block)}).encode('utf-8')
+            resp = session.post(endpoint, data=body, headers=headers, timeout=15)
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+            if not isinstance(data, list) or not data:
+                return None
+            out = ''.join(str(seg[0] or '') for seg in (data[0] or [])
+                          if isinstance(seg, list) and seg)
+            lines = out.replace('\r', '').split('\n')
+            if len(lines) == len(block):
+                return lines
+        except Exception as exc:
+            _log('subtitle translate block failed: {}'.format(str(exc)[:100]),
+                 xbmc.LOGWARNING)
+        return None
+
+    if len(blocks) == 1:
+        results = [run(blocks[0])]
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+        try:
+            with ThreadPoolExecutor(max_workers=min(4, len(blocks))) as pool:
+                results = list(pool.map(run, blocks))
+        except Exception:
+            results = [None] * len(blocks)
+    translated = []
+    for block, lines in zip(blocks, results):
+        if lines is None:
+            translated.extend(_translate_texts_individual(block, source_lang, target_lang))
+        else:
+            translated.extend(lines)
+    return translated
+
+
 def _translate_vtt_text(text, source_lang, target_lang):
     import re as _re
     from html import unescape
-    blocks = _re.split(r'(?:\r?\n){2,}', text.strip('\ufeff\r\n '))
-    entries = []
-    unique = []
-    seen = {}
+    raw = str(text or '').lstrip('\ufeff')
+    blocks = _re.split(r'(?:\r?\n){2,}', raw.strip('\r\n '))
+    cues = []
+    header = []
+    prev_last = ''
     for block in blocks:
         lines = block.splitlines()
         timing = next((i for i, line in enumerate(lines) if '-->' in line), None)
         if timing is None:
-            entries.append({'head': lines, 'text': ''})
+            if not cues and not header:
+                head = [ln for ln in lines if ln.strip()]
+                if head:
+                    header = head
             continue
-        raw = ' '.join(
-            _re.sub(r'<[^>]+>', '', line).strip()
-            for line in lines[timing + 1:] if line.strip()).strip()
-        if raw and raw not in seen:
-            seen[raw] = len(unique)
-            unique.append(raw)
-        entries.append({'head': lines[:timing + 1], 'text': raw})
-    translated = _translate_subtitle_cues(unique, source_lang, target_lang)
+        timing_line, duration = _vtt_timing(lines[timing])
+        if not timing_line or duration <= 0.05:
+            continue
+        parts = []
+        for line in lines[timing + 1:]:
+            if not line.strip():
+                continue
+            value = _clean_caption_line(line)
+            if value and (not parts or parts[-1] != value):
+                parts.append(value)
+        if prev_last and parts and parts[0] == prev_last:
+            parts = parts[1:]
+        if not parts:
+            continue
+        prev_last = parts[-1]
+        try:
+            start = _vtt_seconds(timing_line.split('-->', 1)[0].strip())
+        except Exception:
+            start = 0.0
+        cues.append({'timing': timing_line, 'start': start,
+                     'end': start + duration, 'lines': parts})
+
+    def starts_lower(value):
+        return bool(_re.match(r'[a-z\u00df-\u00ff\u0100-\u024f]', value or ''))
+
+    def ends_terminal(value):
+        return bool(_re.search(r'[.!?]["\u201d\u2019\']?\s*$', value or ''))
+
+    units = []
+    for cue_index, cue in enumerate(cues):
+        joined = False
+        if units:
+            previous = units[-1]
+            last_cue = cues[previous['cue_indices'][-1]]
+            last_line = last_cue['lines'][-1]
+            gap = cue['start'] - last_cue['end']
+            starts_lower_now = starts_lower(cue['lines'][0])
+            previous_open = ((not ends_terminal(last_line))
+                             or last_line.endswith('...'))
+            previous_continues = (bool(_re.search(r'[,;:\-\u2013\u2014]$', last_line))
+                                  or last_line.endswith('...'))
+            if (gap <= 6.0
+                    and (starts_lower_now
+                         or (gap <= 1.5 and previous_open and previous_continues))):
+                previous['cue_indices'].append(cue_index)
+                joined = True
+        if not joined:
+            units.append({'cue_indices': [cue_index]})
+
+    unit_texts = []
+    for unit in units:
+        pieces = []
+        mapping = []
+        for cue_index in unit['cue_indices']:
+            for line_index, line in enumerate(cues[cue_index]['lines']):
+                pieces.append(line)
+                mapping.append((cue_index, line_index,
+                                max(1, len(line.split()))))
+        unit['text'] = ' '.join(pieces)
+        unit['mapping'] = mapping
+        unit_texts.append(unit['text'])
+
+    translated_units = _translate_subtitle_cues(unit_texts, source_lang, target_lang)
+
+    def split_by_weights(value, weights):
+        words = str(value or '').split()
+        count = len(weights)
+        if count <= 1:
+            return [' '.join(words)]
+        total = sum(weights) or count
+        if len(words) <= count:
+            return [' '.join(words)] + [''] * (count - 1)
+        pieces = []
+        start = 0
+        acc = 0
+        for index, weight in enumerate(weights):
+            acc += weight
+            if index == count - 1:
+                end = len(words)
+            else:
+                target = int(round(len(words) * acc / float(total)))
+                max_end = len(words) - (count - index - 1)
+                target = max(start + 1, min(target, max_end))
+                best = None
+                for candidate in range(max(start + 1, target - 2),
+                                       min(max_end - 1, target + 2) + 1):
+                    if _re.search(r'(\.\.\.|[.!?\u2026,;:])["\u201d\u2019\']?$',
+                                  words[candidate - 1]):
+                        if best is None or abs(candidate - target) < abs(best - target):
+                            best = candidate
+                end = best if best is not None else target
+                end = max(start + 1, min(end, max_end))
+            pieces.append(' '.join(words[start:end]))
+            start = end
+        return pieces
+
+    per_cue = [{} for _ in cues]
+    for unit, translated in zip(units, translated_units):
+        weights = [weight for _, _, weight in unit['mapping']]
+        pieces = split_by_weights(translated, weights)
+        for (cue_index, line_index, _), piece in zip(unit['mapping'], pieces):
+            cleaned = _clean_caption_line(unescape(str(piece or '').strip()))
+            if cleaned:
+                per_cue[cue_index][line_index] = cleaned
+
     out = []
-    for entry in entries:
-        if not entry['text']:
-            out.append('\n'.join(entry['head']))
+    if header and any('WEBVTT' in ln.upper() for ln in header):
+        out.append('\n'.join(header))
+    else:
+        out.append('WEBVTT')
+    for index, cue in enumerate(cues):
+        mapped = per_cue[index]
+        if mapped:
+            lines_out = [mapped[li] for li in range(len(cue['lines']))
+                         if mapped.get(li)]
+        else:
+            lines_out = list(cue['lines'])
+        lines_out = [value for i, value in enumerate(lines_out)
+                     if value and (i == 0 or lines_out[i - 1] != value)]
+        if not lines_out:
             continue
-        idx = seen.get(entry['text'])
-        value = translated[idx] if idx is not None and idx < len(translated) else ''
-        value = unescape(str(value or '').strip()) or entry['text']
-        out.append('\n'.join(entry['head'] + [value]))
+        out.append(cue['timing'] + '\n' + '\n'.join(lines_out))
     return '\n\n'.join(out) + '\n'
 
 
@@ -1746,9 +2195,11 @@ def _probe_subtitle_track(url):
             ok = body.startswith(b'WEBVTT')
         if ok:
             _store_probed_subs(url, payload)
-        elif 'tlang=' in url and _translate_subtitle_fallback(url, status):
-            ok = True
-        else:
+        elif 'tlang=' in url and 'fmt=ttml' not in url:
+            if (_warm_subtitle_translation(url, status)
+                    or _translate_subtitle_fallback(url, status)):
+                ok = True
+        if not ok:
             _log('subtitle probe: translated track unavailable (HTTP {}), '
                  'not listed'.format(status), xbmc.LOGWARNING,
                  always=True)
@@ -2604,7 +3055,7 @@ def _fps_cache_store(video_id, format_id, fps):
         pass
 
 
-def _build_mpd(data, proxy_base='', video_id='', subs_base=None):
+def _build_mpd(data, proxy_base='', video_id='', subs_base=None, captions=None):
     from collections import defaultdict
 
     if subs_base is None:
@@ -2724,7 +3175,11 @@ def _build_mpd(data, proxy_base='', video_id='', subs_base=None):
             if hit:
                 exact = hit.get('fps')
         if not exact:
-            exact = _true_fps(probe['url'], declared=probe['fps'])
+            probe_index = probe.get('indexRange') or {}
+            exact = _true_fps(
+                probe['url'], declared=probe['fps'],
+                init_range=probe.get('initRange'),
+                after_index=probe_index.get('end'))
             if exact and video_id:
                 _fps_cache_store(video_id, probe.get('format_id'), exact)
         if exact and exact != probe['fps']:
@@ -2885,7 +3340,8 @@ def _build_mpd(data, proxy_base='', video_id='', subs_base=None):
     if not written_sets:
         return None, {}
 
-    captions = _playback_captions(data)
+    if captions is None:
+        captions = _playback_captions(data)
     for index, track in enumerate(captions):
         url = fix_url(subs_base + track['url'])
         flag = 'yes' if track.get('default') else 'no'
@@ -2945,13 +3401,13 @@ def _check_urls_servable(data):
         audios = [fmt for fmt in formats
                   if fmt.get('container') == 'm4a_dash']
         picks = []
-        if videos:
-            picks.append(max(videos, key=lambda f: f.get('height', 0) or 0))
         if audios:
             picks.append(max(audios, key=lambda f: f.get('bitrate', 0) or 0))
+        if not picks and videos:
+            picks.append(max(videos, key=lambda f: f.get('height', 0) or 0))
         if not picks:
             return True, None
-        for fmt in picks:
+        def probe(fmt):
             url = fmt.get('url', '')
             size = fmt.get('filesize') or fmt.get('filesize_approx')
             if not size:
@@ -2959,18 +3415,28 @@ def _check_urls_servable(data):
                 if m:
                     size = int(m.group(1))
             if not size:
-                continue
+                return True, 206, fmt, 0, 0
             pos = int(size * 0.8)
-            h['Range'] = 'bytes={}-{}'.format(pos, pos)
+            headers = dict(_YT_HEADERS)
+            headers['Range'] = 'bytes={}-{}'.format(pos, pos)
             status = 0
             session = _upstream_session(url)
             for _ in range(2):
-                resp = session.get(url, headers=h, timeout=10)
+                resp = session.get(url, headers=headers, timeout=10)
                 status = resp.status_code
                 resp.close()
                 if status == 206:
                     break
-            if status != 206:
+            return status == 206, status, fmt, pos, size
+
+        if len(picks) == 1:
+            results = [probe(picks[0])]
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=len(picks)) as pool:
+                results = list(pool.map(probe, picks))
+        for ok, status, fmt, pos, size in results:
+            if not ok:
                 _log('Format {} NOT fully servable (HTTP {} at byte {}/{})'.format(
                     fmt.get('format_id'), status, pos, size), xbmc.LOGWARNING)
                 return False, fmt.get('format_id')
@@ -3859,7 +4325,8 @@ def play_youtube(video_id, title=None, genre=None, year=None,
         mpd, headers = None, {}
     else:
         mpd, headers = _build_mpd(
-            data, _stream_base, video_id, subs_base=proxy_base
+            data, _stream_base, video_id, subs_base=proxy_base,
+            captions=_subs
         ) if data else (None, {})
     _log('Startup: {:.2f}s from the play request to the stream, {} formats'.format(
         time.time() - _t_start, len((data or {}).get('formats', []))), always=True)

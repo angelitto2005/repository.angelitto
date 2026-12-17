@@ -349,19 +349,19 @@ def start_queue(handle, params):
                 _mark('related')
                 _done()
                 return
-    tracks, found = queue.build_context_queue(video_id)
-    _mark('context')
-    if not found:
-        tracks = queue.build_music_queue(video_id)
-    _mark('music')
-    kept = [track for track in tracks if track.get('video_id') != video_id]
-    if not kept:
-        _done()
-        return resolve_play(handle, params)
+    # Open the clicked clip at once: only the current row goes into the
+    # pending queue, and the service starts the native playlist with it
+    # immediately. The list context (which can be large) is built after the
+    # first frame and appended to the running playlist, so list clicks open
+    # as fast as Next from the OSD.
+    current = _current_entry(params, video_id)
+    try:
+        route_state = store.get_state('list_route') or {}
+    except Exception:
+        route_state = {}
     clear_tmdb_autoplay()
-    _arm_queue(tracks, video_id, 'next' if found else 'music',
-               current=_current_entry(params, video_id), pending=True,
-               listing=store.get_state('list_route') if found else None)
+    queue.set_pending([current], kind='next', listing=route_state,
+                      fill_context=True)
     _mark('arm')
     xbmcplugin.setResolvedUrl(handle, False, xbmcgui.ListItem())
     _mark('resolved')

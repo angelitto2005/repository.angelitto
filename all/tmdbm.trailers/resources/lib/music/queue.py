@@ -253,16 +253,17 @@ def set_active(tracks, kind='music', pos=0, listing=None):
     })
 
 
-def set_pending(tracks, kind='music', listing=None):
+def set_pending(tracks, kind='music', listing=None, fill_context=False):
     store.set_state(_QUEUE_KEY, {
         'kind': kind,
         'tracks': [_compact(track) for track in tracks or []],
         'pos': 0,
         'started': time.time(),
         'mode': 'pending',
-        'launch_at': time.time() + 0.4,
+        'launch_at': time.time() + 0.05,
         'listing': dict(listing or {}),
         'exhausted': False,
+        'fill_context': bool(fill_context),
     })
 
 
@@ -279,12 +280,43 @@ def consume_pending(now=None):
         return None
     tracks = [track for track in state.get('tracks') or []
               if isinstance(track, dict) and track.get('video_id')]
-    if len(tracks) < 2:
+    if not tracks:
         clear()
         return None
     state['mode'] = 'active'
     store.set_state(_QUEUE_KEY, state)
     return tracks
+
+
+def fill_active(current_id, rest, started, kind=None, listing=None):
+    """Complete a quick-started queue with the tracks that follow it.
+
+    The list click starts playback with only the clicked clip so the stream
+    opens at once; its context is built afterwards and swapped in here, but
+    only while that same playback is still the active queue.
+    """
+    state = active()
+    tracks = state.get('tracks') or []
+    if (state.get('mode') != 'active' or state.get('started') != started
+            or not tracks
+            or str(tracks[0].get('video_id') or '') != str(current_id or '')):
+        return False
+    seen = {str(current_id or '')}
+    filled = [tracks[0]]
+    for track in rest or []:
+        item = _compact(track)
+        vid = item.get('video_id')
+        if vid and vid not in seen:
+            seen.add(vid)
+            filled.append(item)
+    state['tracks'] = filled
+    if kind:
+        state['kind'] = kind
+    if listing is not None:
+        state['listing'] = dict(listing or {})
+    state.pop('fill_context', None)
+    store.set_state(_QUEUE_KEY, state)
+    return True
 
 
 def _tail_split(started):
