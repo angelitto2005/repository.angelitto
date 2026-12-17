@@ -17,8 +17,7 @@ import os
 import xbmc
 import xbmcvfs
 
-# Timeout mic: Kodi poate tine lock pe MyVideos la write nativ; la conflict
-# aceasta functie esueaza silentios (batch-ul din Library Sync reconciliaza).
+# Small timeout: lock conflicts fail silent (Library Sync reconciles).
 _MV_TIMEOUT = 3
 
 
@@ -143,8 +142,7 @@ def import_kodi_watchstate():
         c = conn.cursor()
         import datetime as _dt
 
-        # ── Movies ──
-        # MyVideos NU are coloane title/year pe movie (titlul e c00, anul din premiered)
+        # Movies (title/year live in c00/premiered, no dedicated columns).
         q = ("SELECT u.value, m.c00, SUBSTR(m.premiered,1,4), f.lastPlayed FROM uniqueid u "
              "JOIN movie m ON m.idMovie=u.media_id "
              "JOIN files f ON f.idFile=m.idFile "

@@ -23,6 +23,7 @@ import re
 import os
 import lzma
 import struct
+import sys
 from collections import OrderedDict
 from concurrent.futures import CancelledError, Future, as_completed
 
@@ -49,6 +50,9 @@ LOW_CORE_CORES = 4                  # small Android boxes: more workers than thi
 LOW_CORE_WORKERS = 24               # ... but every configured connection may still feed a pipelined worker
 LOW_CORE_PREFETCH_BYTES = 24 * 1024 * 1024
 LOW_CORE_CACHE_BYTES = 36 * 1024 * 1024
+# 32-bit boxes cap pinned bytes (TV process + FAST numbers thrash swap).
+LOW_MEMORY_PREFETCH_BYTES = 32 * 1024 * 1024
+LOW_MEMORY_CACHE_BYTES = 64 * 1024 * 1024
 PROFILE_AUTO = 0                    # cores decide (the old behaviour)
 PROFILE_LOW = 1                     # force the small-box numbers
 PROFILE_FAST = 2                    # force the large numbers
@@ -205,6 +209,7 @@ class _Pool(object):
         self.provider = provider
         self.limit = max(1, int(provider.get('connections') or 4))
         self.idle = []
+        self.inuse = set()
         self.count = 0
         self.dead = False
         self.failures = 0
@@ -248,18 +253,23 @@ class _Pool(object):
                     if self.dead:
                         raise nntp.NntpError('provider is marked as down')
                     if self.idle:
-                        return self.idle.pop()
+                        connection = self.idle.pop()
+                        self.inuse.add(connection)
+                        return connection
                     if self.count < self.limit:
                         self.count += 1
                         break
                     wait = 0.05 if self.urgent and not urgent else 0.03
                 time.sleep(wait)
             try:
-                return nntp.Connection(self.provider['host'], self.provider['port'],
-                                       self.provider.get('user', ''),
-                                       self.provider.get('password', ''),
-                                       self.provider.get('ssl', True),
-                                       self.provider.get('timeout') or 20)
+                connection = nntp.Connection(self.provider['host'], self.provider['port'],
+                                             self.provider.get('user', ''),
+                                             self.provider.get('password', ''),
+                                             self.provider.get('ssl', True),
+                                             self.provider.get('timeout') or 20)
+                with self.lock:
+                    self.inuse.add(connection)
+                return connection
             except Exception:
                 with self.lock:
                     self.count -= 1
@@ -271,6 +281,7 @@ class _Pool(object):
 
     def release(self, connection):
         with self.lock:
+            self.inuse.discard(connection)
             if self.dead:
                 drop = True
             else:
@@ -285,14 +296,18 @@ class _Pool(object):
         except Exception:
             pass
         with self.lock:
+            self.inuse.discard(connection)
             self.count = max(0, self.count - 1)
 
     def close(self):
         with self.lock:
             self.dead = True
             idle, self.idle = self.idle, []
+            # Abort in-flight reads too, not just idle connections.
+            stuck = list(self.inuse)
+            self.inuse.clear()
             self.count = 0
-        for connection in idle:
+        for connection in idle + stuck:
             try:
                 connection.abort()
             except Exception:
@@ -329,6 +344,10 @@ class Session(object):
         self.prefetch_bytes = max(prefetch, min(HARD_PREFETCH_BYTES,
                                                 self.worker_target * self.pipeline * PREFETCH_PER_SLOT_BYTES))
         self.cache_limit = max(cache, self.prefetch_bytes + CACHE_MARGIN_BYTES)
+        if low_core and sys.maxsize < 2 ** 32:
+            # Keep workers, cap pinned bytes (same numbers in the VFS plan).
+            self.prefetch_bytes = min(self.prefetch_bytes, LOW_MEMORY_PREFETCH_BYTES)
+            self.cache_limit = min(self.cache_limit, LOW_MEMORY_CACHE_BYTES)
         self.profile = profile
         self.cache = OrderedDict()
         self.cache_bytes = 0
@@ -355,6 +374,7 @@ class Session(object):
         self._primary_cleared = False
         self._closing = False
         self._generation = 0
+        self._abort_gen = 0
         self._last_start = None
         self.article_seconds = 0.0
         self.read_errors = 0
@@ -757,8 +777,7 @@ class Session(object):
                 waiting = threading.Event()
                 self._loading[message] = waiting
         if not owner:
-            # Another read is already fetching this article; do not download
-            # the same 768 KB twice when the walk runs ahead of itself.
+            # Another read fetches it already; do not download twice.
             waiting.wait(self.timeout + 5)
             with self.lock:
                 kept = self._heads.get(message)
@@ -1149,8 +1168,7 @@ class Session(object):
                 offset = int(layout['offset'])
                 size = min(int(layout['length']), remaining)
             else:
-                # Fiecare volum intern isi spune singur unde incepe partea lui,
-                # deci nu trebuie ghicit din headerul primului volum.
+                # Each inner volume declares its own part start.
                 try:
                     entry = next((item for item in nzb.rar_entries(
                         self._image_read(volume['parts'][0][0], 16384))
@@ -1500,8 +1518,7 @@ class Session(object):
             return None, None
 
         start = entry = None
-        # Un aspect invatat la o redare anterioara: o singura citire il confirma,
-        # apoi episodul e servit fara sa mai fie cautat prin volume.
+        # Layout learned earlier: one read confirms it, then no search.
         for target in wanted:
             entry = known.get(target)
             if not entry:
@@ -1794,11 +1811,7 @@ class Session(object):
             raise SessionError('the RAR header does not say how big the film is')
         self.inner_name = (layout.get('name') or '').strip()
         self._episode_guard(self.inner_name)
-        # Unele repack-uri pun un set RAR/7z in interiorul altui RAR. Primul
-        # fisier din volumul exterior e atunci un volum intern (.r08 etc.),
-        # nu filmul; fara garda, Kodi primeste 400 MB din mijlocul arhivei si
-        # gaseste doar un flux audio. Respingem release-ul, playerul trece
-        # la urmatoarea sursa.
+        # Nested archive set: reject so the player rolls over.
         inner_head = head[layout['offset']:layout['offset'] + 8]
         nested = bool(inner_head.startswith(b'Rar!\x1a\x07')
                       or re.search(r'\.(?:rar|r\d{2,3})$', self.inner_name, re.I))
@@ -1833,17 +1846,13 @@ class Session(object):
         def volume_size(index):
             return sizes.get(index) or nzb.file_size(volumes[index])
 
-        # Some posters give no decoded size in the subject, so nzb.file_size
-        # falls back to the encoded total (~3% larger) and every part boundary
-        # drifts by a few KB. A real end-of-archive header is tiny, so the
-        # measured decoded sizes are kept per volume and only measured once.
+        # Encoded sizes drift boundaries; keep measured decoded sizes.
         tail = max(0, volume_size(0) - layout['offset'] - layout['length'])
         sample = volume_size(1) if len(volumes) > 1 else volume_size(0)
         estimate = sample if 1 in sizes else int(sample * 0.95)
         estimate = max(1, estimate)
         needed = min(len(volumes), int((self.length + estimate - 1) // estimate) + 4)
-        # Encoded sizes (or no size at all in the subject) make every part
-        # boundary drift; one =ybegin read per volume fixes that for good.
+        # One =ybegin read per volume fixes drifting boundaries.
         trusted = bool(nzb.declared_size(volumes[needed - 1]))
         missing = [index for index in range(0, needed) if index not in sizes]
         if missing and (tail > 1048576 or not trusted):
@@ -1870,8 +1879,7 @@ class Session(object):
         remaining = self.length
         for index, volume in enumerate(volumes[:400]):
             last = index >= len(volumes) - 1
-            # Volumul 0 are offsetul filmeului dupa poster; volumele urmatoare
-            # incep direct cu headerul de volum + headerul filmului.
+            # Volume 0 carries the movie offset; later volumes start at headers.
             skip = layout['offset'] if not index else (layout.get('next_offset') or layout['offset'])
             if fmt == 5 and index:
                 skip += _vint_len(base_volume + index)
@@ -1923,8 +1931,7 @@ class Session(object):
         data = first.get('data') or b''
         sizes[0] = int(first.get('size') or 0) or nzb.file_size(parts[0])
         if len(parts) > 1:
-            # Only the =ybegin line of each part is read, not the whole first
-            # article: a 162-part remux no longer costs 100 MB before playback.
+            # Only the =ybegin line per part, not the whole first article.
             sizes_key = config.nzb_data_key(self.data)
             try:
                 for index, size in config.volume_sizes(sizes_key).items():
@@ -2019,9 +2026,7 @@ class Session(object):
         sizes = {0: int(first_info.get('size') or 0) or nzb.file_size(volumes[0])}
         sizes_key = config.nzb_data_key(self.data)
         if len(volumes) > 1:
-            # Only the =ybegin line of each volume is read. The article stride
-            # is the same across a posted 7z set, so volume 0 gives it once.
-            # Sizes never change, so a size measured at an earlier open is kept.
+            # Stride is uniform across the set; keep sizes measured earlier.
             measured = config.volume_sizes(sizes_key)
             sizes.update({index: size for index, size in measured.items()
                           if 1 <= index < len(volumes)})
@@ -2104,8 +2109,7 @@ class Session(object):
             except nzb.Unsupported as exc:
                 raise SessionError(str(exc))
             shift = int(crypto.get('rel') or 0)
-            # Plan offset 0 is the folder start, so the first film block always
-            # has its CBC IV either stored or the folder IV.
+            # Plan offset 0 is the folder start (CBC IV stored or folder IV).
             self.crypto = {'key': key, 'iv': iv, 'shift': shift}
             start -= shift
             span = shift + max(self.length, int((best or {}).get('packed') or 0) - shift)
@@ -2359,7 +2363,7 @@ class Session(object):
                         if self._pending.get(key, (None,))[0] is future:
                             self._pending.pop(key, None)
 
-    def _segment(self, part, index, generation):
+    def _segment(self, part, index, generation, stop=None):
         key = (part['id'], index)
         with self.lock:
             kept = self.cache.get(key)
@@ -2370,7 +2374,14 @@ class Session(object):
         if entry is not None:
             future, target = entry
             try:
-                found = future.result()
+                # Sliced waits: stop/close releases the reader at once.
+                while True:
+                    try:
+                        found = future.result(timeout=0.5)
+                        break
+                    except TimeoutError:
+                        if self._closing or (stop is not None and stop()):
+                            raise CancelledError()
                 chunk = found.get(target) if isinstance(found, dict) else None
                 if chunk is not None:
                     return chunk
@@ -2378,12 +2389,14 @@ class Session(object):
                 with self.lock:
                     if generation != self._generation:
                         return b''
-                if self._closing:
+                if self._closing or (stop is not None and stop()):
                     raise
             finally:
                 with self.lock:
                     if self._pending.get(key, (None,))[0] is future:
                         self._pending.pop(key, None)
+        if stop is not None and stop():
+            raise CancelledError()
         return self._fetch(part, index, key, True)
 
     @staticmethod
@@ -2562,7 +2575,7 @@ class Session(object):
                 break
             window = min(ahead, cap) if self.segments < 4 else ahead
             self._schedule(part, part_size, index + 1, window)
-            chunk = self._segment(part, index, generation)
+            chunk = self._segment(part, index, generation, stop)
             inside = position - index * part_size
             if inside >= len(chunk):
                 position = (index + 1) * part_size
@@ -2605,7 +2618,14 @@ class Session(object):
             self.cache.clear()
             self.cache_bytes = 0
             self.warm = []
+            # Planning heads are recomputed on demand; trim may drop them.
+            self._heads.clear()
         return released
+
+    def abort_reads(self):
+        """Wake article waits; running workers finish in the background."""
+        with self.lock:
+            self._abort_gen += 1
 
     def close(self):
         self._closing = True

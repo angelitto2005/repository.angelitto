@@ -1,0 +1,1581 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<window>
+    <defaultcontrol always="true">210</defaultcontrol>
+    <coordinates>
+        <left>0</left>
+        <top>0</top>
+    </coordinates>
+    <controls>
+        <control type="image">
+            <width>1920</width>
+            <height>1080</height>
+            <texture colordiffuse="FF0B0F1A">@media@/white.png</texture>
+        </control>
+
+        <control type="group">
+            <visible>!String.IsEmpty(Window.Property(hero.card)) + !String.IsEqual(Window.Property(hero.mode),poster)</visible>
+            <control type="image">
+                <right>0</right>
+                <top>0</top>
+                <width>1280</width>
+                <height>720</height>
+                <aspectratio scalediffuse="false">stretch</aspectratio>
+                <fadetime>250</fadetime>
+                <texture background="true" diffuse="@media@/mask_card.png">$INFO[Window.Property(hero.card)]</texture>
+            </control>
+            <control type="videowindow">
+                <right>0</right>
+                <top>-21</top>
+                <width>1344</width>
+                <height>741</height>
+                <visible>Player.HasVideo + String.IsEqual(Window.Property(hero.trailer),1)</visible>
+            </control>
+            <control type="image">
+                <left>0</left>
+                <top>0</top>
+                <width>1250</width>
+                <height>720</height>
+                <texture colordiffuse="FF0B0F1A">@media@/fade_hero.png</texture>
+            </control>
+            <control type="image">
+                <left>0</left>
+                <top>650</top>
+                <width>1920</width>
+                <height>140</height>
+                <texture colordiffuse="FF0B0F1A">@media@/fade_bottom.png</texture>
+            </control>
+            <control type="image">
+                <left>576</left>
+                <top>0</top>
+                <width>384</width>
+                <height>720</height>
+                <texture colordiffuse="FF0B0F1A">@media@/fade_left.png</texture>
+            </control>
+        </control>
+
+        <control type="group">
+            <visible>!String.IsEmpty(Window.Property(hero.image)) + !String.IsEqual(Window.Property(hero.mode),poster) + String.IsEmpty(Window.Property(hero.card))</visible>
+            <control type="image">
+                <left>0</left>
+                <top>0</top>
+                <width>1920</width>
+                <height>1080</height>
+                <aspectratio>scale</aspectratio>
+                <fadetime>250</fadetime>
+                <texture background="true">$INFO[Window.Property(hero.image)]</texture>
+            </control>
+            <control type="image">
+                <left>0</left>
+                <top>0</top>
+                <width>1250</width>
+                <height>1080</height>
+                <texture colordiffuse="FF0B0F1A">@media@/fade_hero.png</texture>
+            </control>
+            <control type="image">
+                <left>0</left>
+                <top>430</top>
+                <width>1920</width>
+                <height>650</height>
+                <texture colordiffuse="FF0B0F1A">@media@/fade_bottom.png</texture>
+            </control>
+        </control>
+
+        <control type="group">
+            <visible>!String.IsEmpty(Window.Property(hero.image)) + String.IsEqual(Window.Property(hero.mode),poster)</visible>
+            <control type="image">
+                <left>1484</left>
+                <top>14</top>
+                <width>372</width>
+                <height>542</height>
+                <texture border="24" colordiffuse="66101626">@media@/rounded.png</texture>
+            </control>
+            <control type="image">
+                <left>1500</left>
+                <top>30</top>
+                <width>340</width>
+                <height>510</height>
+                <aspectratio scalediffuse="false">keep</aspectratio>
+                <texture background="true" diffuse="@media@/mask_poster.png">$INFO[Window.Property(hero.image)]</texture>
+            </control>
+        </control>
+
+        <control type="image">
+            <left>150</left>
+            <top>46</top>
+            <width>560</width>
+            <height>140</height>
+            <aspectratio>keep</aspectratio>
+            <visible>!String.IsEmpty(Window.Property(hero.logo))</visible>
+            <texture>$INFO[Window.Property(hero.logo)]</texture>
+        </control>
+        <control type="textbox">
+            <left>150</left>
+            <top>38</top>
+            <width>560</width>
+            <height>148</height>
+            <font>@font:hero_title@</font>
+            <textcolor>FFFFFFFF</textcolor>
+            <wrapmultiline>true</wrapmultiline>
+            <visible>String.IsEmpty(Window.Property(hero.logo))</visible>
+            <label>$INFO[Window.Property(hero.title)]</label>
+        </control>
+        <control type="grouplist">
+            <left>150</left>
+            <top>192</top>
+            <width>1400</width>
+            <height>62</height>
+            <orientation>horizontal</orientation>
+            <itemgap>12</itemgap>
+            <control type="group">
+                <width>44</width>
+                <height>70</height>
+                <control type="image">
+                    <width>44</width>
+                    <height>44</height>
+                    <top>11</top>
+                    <aspectratio>keep</aspectratio>
+                    <texture>$INFO[Window.Property(hero.provider_icon)]</texture>
+                </control>
+            </control>
+            <control type="group">
+                <width>180</width>
+                <height>70</height>
+                <visible>!String.IsEmpty(Window.Property(hero.rat_tmdb))</visible>
+            <control type="image">
+                <width>180</width>
+                <height>36</height>
+                <top>17</top>
+                <visible>String.IsEqual(Window.Property(hero.star_level),0)</visible>
+                <texture>@media@/star_0.png</texture>
+            </control>
+            <control type="image">
+                <width>180</width>
+                <height>36</height>
+                <top>17</top>
+                <visible>String.IsEqual(Window.Property(hero.star_level),1)</visible>
+                <texture>@media@/star_1.png</texture>
+            </control>
+            <control type="image">
+                <width>180</width>
+                <height>36</height>
+                <top>17</top>
+                <visible>String.IsEqual(Window.Property(hero.star_level),2)</visible>
+                <texture>@media@/star_2.png</texture>
+            </control>
+            <control type="image">
+                <width>180</width>
+                <height>36</height>
+                <top>17</top>
+                <visible>String.IsEqual(Window.Property(hero.star_level),3)</visible>
+                <texture>@media@/star_3.png</texture>
+            </control>
+            <control type="image">
+                <width>180</width>
+                <height>36</height>
+                <top>17</top>
+                <visible>String.IsEqual(Window.Property(hero.star_level),4)</visible>
+                <texture>@media@/star_4.png</texture>
+            </control>
+            <control type="image">
+                <width>180</width>
+                <height>36</height>
+                <top>17</top>
+                <visible>String.IsEqual(Window.Property(hero.star_level),5)</visible>
+                <texture>@media@/star_5.png</texture>
+            </control>
+            <control type="image">
+                <width>180</width>
+                <height>36</height>
+                <top>17</top>
+                <visible>String.IsEqual(Window.Property(hero.star_level),6)</visible>
+                <texture>@media@/star_6.png</texture>
+            </control>
+            <control type="image">
+                <width>180</width>
+                <height>36</height>
+                <top>17</top>
+                <visible>String.IsEqual(Window.Property(hero.star_level),7)</visible>
+                <texture>@media@/star_7.png</texture>
+            </control>
+            <control type="image">
+                <width>180</width>
+                <height>36</height>
+                <top>17</top>
+                <visible>String.IsEqual(Window.Property(hero.star_level),8)</visible>
+                <texture>@media@/star_8.png</texture>
+            </control>
+            <control type="image">
+                <width>180</width>
+                <height>36</height>
+                <top>17</top>
+                <visible>String.IsEqual(Window.Property(hero.star_level),9)</visible>
+                <texture>@media@/star_9.png</texture>
+            </control>
+            <control type="image">
+                <width>180</width>
+                <height>36</height>
+                <top>17</top>
+                <visible>String.IsEqual(Window.Property(hero.star_level),10)</visible>
+                <texture>@media@/star_10.png</texture>
+            </control>
+            </control>
+            <control type="label">
+                <width>56</width>
+                <height>70</height>
+                <aligny>center</aligny>
+                <font>@font:meta_value@</font>
+                <textcolor>FFFFFFFF</textcolor>
+                <visible>!String.IsEmpty(Window.Property(hero.rat_tmdb))</visible>
+                <label>$INFO[Window.Property(hero.rat_tmdb)]</label>
+            </control>
+
+            <control type="group">
+                <width>170</width>
+                <height>70</height>
+                <visible>!String.IsEmpty(Window.Property(hero.premiered))</visible>
+                <control type="label">
+                    <top>10</top>
+                    <width>180</width>
+                    <height>24</height>
+                    <font>@font:meta_caption@</font>
+                    <textcolor>FF97A2B5</textcolor>
+                    <label>PREMIERED</label>
+                </control>
+                <control type="label">
+                    <top>32</top>
+                    <width>180</width>
+                    <height>34</height>
+                    <font>@font:meta_value@</font>
+                    <textcolor>FFFFFFFF</textcolor>
+                    <label>$INFO[Window.Property(hero.premiered)]</label>
+                </control>
+            </control>
+            <control type="group">
+                <width>165</width>
+                <height>70</height>
+                <visible>false</visible>
+                <control type="label">
+                    <top>10</top>
+                    <width>180</width>
+                    <height>24</height>
+                    <font>@font:meta_caption@</font>
+                    <textcolor>FF97A2B5</textcolor>
+                    <label>RATED</label>
+                </control>
+                <control type="label">
+                    <top>32</top>
+                    <width>180</width>
+                    <height>34</height>
+                    <font>@font:meta_value@</font>
+                    <textcolor>FFFFFFFF</textcolor>
+                    <label>$INFO[Window.Property(hero.rated)]</label>
+                </control>
+            </control>
+            <control type="group">
+                <width>190</width>
+                <height>70</height>
+                <visible>!String.IsEmpty(Window.Property(hero.runtime))</visible>
+                <control type="label">
+                    <top>10</top>
+                    <width>210</width>
+                    <height>24</height>
+                    <font>@font:meta_caption@</font>
+                    <textcolor>FF97A2B5</textcolor>
+                    <label>RUNTIME</label>
+                </control>
+                <control type="label">
+                    <top>32</top>
+                    <width>210</width>
+                    <height>34</height>
+                    <font>@font:meta_value@</font>
+                    <textcolor>FFFFFFFF</textcolor>
+                    <label>$INFO[Window.Property(hero.runtime)]</label>
+                </control>
+            </control>
+            <control type="group">
+                <width>300</width>
+                <height>70</height>
+                <visible>!String.IsEmpty(Window.Property(hero.calendar_caption)) | !String.IsEmpty(Window.Property(hero.calendar))</visible>
+                <control type="label">
+                    <top>10</top>
+                    <width>340</width>
+                    <height>24</height>
+                    <font>@font:meta_caption@</font>
+                    <textcolor>$INFO[Window.Property(hero.calendar_caption_color)]</textcolor>
+                    <label>$INFO[Window.Property(hero.calendar_caption)]</label>
+                </control>
+                <control type="label">
+                    <top>32</top>
+                    <width>340</width>
+                    <height>34</height>
+                    <font>@font:meta_value@</font>
+                    <textcolor>FFFFFFFF</textcolor>
+                    <label>$INFO[Window.Property(hero.calendar)]</label>
+                </control>
+            </control>
+        </control>
+        <control type="label">
+            <left>150</left>
+            <top>256</top>
+            <width>760</width>
+            <height>30</height>
+            <font>@font:hero_plot@</font>
+            <textcolor>FF40C4FF</textcolor>
+            <visible>!String.IsEmpty(Window.Property(hero.genre))</visible>
+            <label>$INFO[Window.Property(hero.genre)]</label>
+        </control>
+        <control type="label">
+            <left>150</left>
+            <top>290</top>
+            <width>860</width>
+            <height>40</height>
+            <font>@font:hero_line@</font>
+            <textcolor>FFFFFFFF</textcolor>
+            <visible>!String.IsEmpty(Window.Property(hero.episode))</visible>
+            <label>$INFO[Window.Property(hero.episode)]</label>
+        </control>
+        <control type="textbox">
+            <left>150</left>
+            <top>334</top>
+            <width>760</width>
+            <height>176</height>
+            <font>@font:hero_plot@</font>
+            <textcolor>FFD9E1EE</textcolor>
+            <wrapmultiline>true</wrapmultiline>
+            <autoscroll delay="8000" time="5500" repeat="26000" />
+            <visible>!String.IsEmpty(Window.Property(hero.episode)) + !String.IsEmpty(Window.Property(hero.body))</visible>
+            <label>$INFO[Window.Property(hero.body)]</label>
+        </control>
+        <control type="textbox">
+            <left>150</left>
+            <top>290</top>
+            <width>760</width>
+            <height>208</height>
+            <font>@font:hero_plot@</font>
+            <textcolor>FFD9E1EE</textcolor>
+            <wrapmultiline>true</wrapmultiline>
+            <autoscroll delay="8000" time="5500" repeat="26000" />
+            <visible>String.IsEmpty(Window.Property(hero.episode)) + !String.IsEmpty(Window.Property(hero.body))</visible>
+            <label>$INFO[Window.Property(hero.body)]</label>
+        </control>
+        <control type="image">
+            <left>150</left>
+            <top>516</top>
+            <width>30</width>
+            <height>30</height>
+            <visible>!String.IsEmpty(Window.Property(hero.ends))</visible>
+            <texture>@media@/clock.png</texture>
+        </control>
+        <control type="label">
+            <left>188</left>
+            <top>510</top>
+            <width>460</width>
+            <height>44</height>
+            <font>@font:hero_ends@</font>
+            <textcolor>FFE6E9F0</textcolor>
+            <visible>!String.IsEmpty(Window.Property(hero.ends))</visible>
+            <label>$INFO[Window.Property(hero.ends)]</label>
+        </control>
+        <control type="fixedlist" id="210">
+            <visible>!String.IsEqual(Window.Property(single_tab),1)</visible>
+            <left>140</left>
+            <top>558</top>
+            <width>1520</width>
+            <height>72</height>
+            <orientation>horizontal</orientation>
+            <focusposition>0</focusposition>
+            <scrolltime tween="cubic" easing="out">200</scrolltime>
+            <onleft>210</onleft>
+            <onright>210</onright>
+            <onup>100</onup>
+            <ondown>200</ondown>
+            <itemlayout width="380" height="72">
+                <control type="label">
+                    <left>0</left>
+                    <top>0</top>
+                    <width>380</width>
+                    <height>64</height>
+                    <font>@font:tab@</font>
+                    <align>center</align>
+                    <aligny>center</aligny>
+                    <textcolor>FFB9C3D6</textcolor>
+                    <visible>!String.IsEqual(ListItem.Property(active),1)</visible>
+                    <label>$INFO[ListItem.Label]</label>
+                </control>
+                @forcolors@
+                <control type="label">
+                    <left>0</left>
+                    <top>0</top>
+                    <width>380</width>
+                    <height>64</height>
+                    <font>@font:tab_active@</font>
+                    <align>center</align>
+                    <aligny>center</aligny>
+                    <textcolor>@colorhex@</textcolor>
+                    <visible>String.IsEqual(ListItem.Property(active),1) + [@colorcond@]</visible>
+                    <label>$INFO[ListItem.Label]</label>
+                </control>
+                <control type="image">
+                    <left>120</left>
+                    <top>62</top>
+                    <width>140</width>
+                    <height>5</height>
+                    <visible>String.IsEqual(ListItem.Property(active),1) + [@colorcond@]</visible>
+                    <texture colordiffuse="@colorhex@">@media@/white.png</texture>
+                </control>
+                @colorend@
+            </itemlayout>
+            <focusedlayout width="380" height="72">
+                @forcolors@
+                <control type="label">
+                    <left>0</left>
+                    <top>0</top>
+                    <width>380</width>
+                    <height>64</height>
+                    <font>@font:tab_active@</font>
+                    <align>center</align>
+                    <aligny>center</aligny>
+                    <textcolor>@colorhex@</textcolor>
+                    <visible>[@colorcond@]</visible>
+                    <label>$INFO[ListItem.Label]</label>
+                </control>
+                <control type="image">
+                    <left>120</left>
+                    <top>62</top>
+                    <width>140</width>
+                    <height>5</height>
+                    <visible>[@colorcond@]</visible>
+                    <texture colordiffuse="@colorhex@">@media@/white.png</texture>
+                </control>
+                @colorend@
+            </focusedlayout>
+        </control>
+
+        <control type="group">
+            <visible>String.IsEqual(Window.Property(single_tab),1)</visible>
+            @forcolors@
+            <control type="label">
+                <left>140</left>
+                <top>558</top>
+                <width>1540</width>
+                <height>64</height>
+                <font>@font:tab_active@</font>
+                <textcolor>@colorhex@</textcolor>
+                <visible>[@colorcond@]</visible>
+                <align>left</align>
+                <aligny>center</aligny>
+                <label>$INFO[Window.Property(single_tab.title)]</label>
+            </control>
+            <control type="image">
+                <left>140</left>
+                <top>620</top>
+                <width>140</width>
+                <height>5</height>
+                <visible>[@colorcond@]</visible>
+                <texture colordiffuse="@colorhex@">@media@/white.png</texture>
+            </control>
+            @colorend@
+        </control>
+
+        <control type="button" id="130">
+            <left>1680</left>
+            <top>558</top>
+            <width>44</width>
+            <height>72</height>
+            <visible>!String.IsEmpty(Window.Property(page.prev))</visible>
+            <onleft>210</onleft>
+            <onright>131</onright>
+            <onup>100</onup>
+            <ondown>200</ondown>
+            <texturenofocus colordiffuse="99B4BED2">@media@/page_arrow_left.png</texturenofocus>
+            <texturefocus colordiffuse="FFFFFFFF">@media@/page_arrow_left.png</texturefocus>
+        </control>
+        <control type="button" id="131">
+            <left>1760</left>
+            <top>558</top>
+            <width>44</width>
+            <height>72</height>
+            <visible>!String.IsEmpty(Window.Property(page.next))</visible>
+            <onleft>130</onleft>
+            <onright>210</onright>
+            <onup>100</onup>
+            <ondown>200</ondown>
+            <texturenofocus colordiffuse="99B4BED2">@media@/page_arrow_right.png</texturenofocus>
+            <texturefocus colordiffuse="FFFFFFFF">@media@/page_arrow_right.png</texturefocus>
+        </control>
+
+        <control type="fixedlist" id="200">
+            <left>132</left>
+            <top>636</top>
+            <width>1750</width>
+            <height>378</height>
+            <visible>!String.IsEqual(Window.Property(row.kind),episode)</visible>
+            <orientation>horizontal</orientation>
+            <scrolltime tween="cubic" easing="out">220</scrolltime>
+            <onleft>200</onleft>
+            <onright>200</onright>
+            <onup>210</onup>
+            <ondown>200</ondown>
+            <itemlayout width="250" height="378">
+                @include:poster_layout@
+                @include:page_poster_layout@
+                @include:tile_indicator@
+            </itemlayout>
+            <focusedlayout width="250" height="378">
+                <control type="group">
+                    <visible>!String.IsEqual(ListItem.Property(tile_kind),episode) + !String.IsEqual(ListItem.Property(tile_kind),page)</visible>
+                    <animation effect="zoom" start="100" end="103" center="125,163"
+                               time="150" tween="cubic" easing="out"
+                               condition="Control.HasFocus(200)">Conditional</animation>
+                    @include:poster_layout@
+                    @forcolors@
+                    <control type="image">
+                        <left>13.5</left>
+                        <top>5</top>
+                        <width>223</width>
+                        <height>316</height>
+                        <visible>Control.HasFocus(200) + [@colorcond@]</visible>
+                        <texture border="20" colordiffuse="@colorhex@">@media@/focus_outline.png</texture>
+                    </control>
+                    @colorend@
+                    @include:tile_indicator@
+                </control>
+                <control type="group">
+                    <visible>String.IsEqual(ListItem.Property(tile_kind),episode)</visible>
+                    <animation effect="zoom" start="100" end="103" center="125,73"
+                               time="150" tween="cubic" easing="out"
+                               condition="Control.HasFocus(200)">Conditional</animation>
+                    @include:poster_layout@
+                    @forcolors@
+                    <control type="image">
+                        <left>9.5</left>
+                        <top>5</top>
+                        <width>231</width>
+                        <height>136</height>
+                        <visible>Control.HasFocus(200) + [@colorcond@]</visible>
+                        <texture border="20" colordiffuse="@colorhex@">@media@/focus_outline.png</texture>
+                    </control>
+                    @colorend@
+                    @include:tile_indicator@
+                </control>
+                <control type="group">
+                    <visible>String.IsEqual(ListItem.Property(tile_kind),page)</visible>
+                    <animation effect="zoom" start="100" end="103" center="125,163"
+                               time="150" tween="cubic" easing="out"
+                               condition="Control.HasFocus(200)">Conditional</animation>
+                    @include:page_poster_layout@
+                    @forcolors@
+                    <control type="image">
+                        <left>13.5</left>
+                        <top>5</top>
+                        <width>223</width>
+                        <height>316</height>
+                        <visible>Control.HasFocus(200) + [@colorcond@]</visible>
+                        <texture border="20" colordiffuse="@colorhex@">@media@/focus_outline.png</texture>
+                    </control>
+                    @colorend@
+                </control>
+            </focusedlayout>
+        </control>
+
+        <control type="fixedlist" id="201">
+            <left>132</left>
+            <top>636</top>
+            <width>1760</width>
+            <height>360</height>
+            <visible>String.IsEqual(Window.Property(row.kind),episode)</visible>
+            <orientation>horizontal</orientation>
+            <scrolltime tween="cubic" easing="out">220</scrolltime>
+            <onleft>201</onleft>
+            <onright>201</onright>
+            <onup>210</onup>
+            <ondown>201</ondown>
+            <itemlayout width="480" height="360">
+                @include:wide_episode_layout@
+                @include:wide_movie_layout@
+                @include:poster_watched_tick@
+                @include:wide_indicator@
+                @include:page_wide_layout@
+            </itemlayout>
+            <focusedlayout width="480" height="360">
+                <control type="group">
+                    <visible>String.IsEqual(ListItem.Property(tile_kind),episode)</visible>
+                    <animation effect="zoom" start="100" end="103" center="240,123.5"
+                               time="150" tween="cubic" easing="out"
+                               condition="Control.HasFocus(201)">Conditional</animation>
+                    @include:wide_episode_layout@
+                    @forcolors@
+                    <control type="image">
+                        <left>32</left>
+                        <top>5</top>
+                        <width>416</width>
+                        <height>237</height>
+                        <visible>Control.HasFocus(201) + [@colorcond@]</visible>
+                        <texture border="20" colordiffuse="@colorhex@">@media@/focus_outline.png</texture>
+                    </control>
+                    @colorend@
+                    @include:wide_indicator@
+                </control>
+                <control type="group">
+                    <visible>String.IsEqual(ListItem.Property(tile_kind),poster)</visible>
+                    <animation effect="zoom" start="100" end="103" center="239.5,163"
+                               time="150" tween="cubic" easing="out"
+                               condition="Control.HasFocus(201)">Conditional</animation>
+                    @include:wide_movie_layout@
+                    @forcolors@
+                    <control type="image">
+                        <left>128</left>
+                        <top>5</top>
+                        <width>223</width>
+                        <height>316</height>
+                        <visible>Control.HasFocus(201) + [@colorcond@]</visible>
+                        <texture border="20" colordiffuse="@colorhex@">@media@/focus_outline.png</texture>
+                    </control>
+                    @colorend@
+                    @include:poster_watched_tick@
+                </control>
+                <control type="group">
+                    <visible>String.IsEqual(ListItem.Property(tile_kind),page)</visible>
+                    <animation effect="zoom" start="100" end="103" center="240,123.5"
+                               time="150" tween="cubic" easing="out"
+                               condition="Control.HasFocus(201)">Conditional</animation>
+                    @include:page_wide_layout@
+                    @forcolors@
+                    <control type="image">
+                        <left>32</left>
+                        <top>5</top>
+                        <width>416</width>
+                        <height>237</height>
+                        <visible>Control.HasFocus(201) + [@colorcond@]</visible>
+                        <texture border="20" colordiffuse="@colorhex@">@media@/focus_outline.png</texture>
+                    </control>
+                    @colorend@
+                </control>
+            </focusedlayout>
+        </control>
+
+        <!-- Source badge (service + tile count); hidden with no source. -->
+        <control type="group">
+            <visible>!String.IsEmpty(Window.Property(row.count))</visible>
+            <control type="group">
+                <visible>!String.IsEmpty(Window.Property(row.source_icon))</visible>
+                <control type="image">
+                    <left>150</left>
+                    <top>1019</top>
+                    <width>32</width>
+                    <height>32</height>
+                    <aspectratio>keep</aspectratio>
+                    <texture>$INFO[Window.Property(row.source_icon)]</texture>
+                </control>
+                <control type="image">
+                    <left>190</left>
+                    <top>1031</top>
+                    <width>7</width>
+                    <height>7</height>
+                    <aspectratio>keep</aspectratio>
+                    <texture colordiffuse="FF8C97AD">@media@/circle.png</texture>
+                </control>
+            </control>
+            <control type="label">
+                <left>207</left>
+                <top>1014</top>
+                <width>878</width>
+                <height>42</height>
+                <font>@font:tile_meta@</font>
+                <textcolor>FF8C97AD</textcolor>
+                <align>left</align>
+                <aligny>center</aligny>
+                <label>$INFO[Window.Property(row.count)]</label>
+            </control>
+        </control>
+
+        <control type="label">
+            <left>150</left>
+            <top>790</top>
+            <width>1500</width>
+            <height>80</height>
+            <font>@font:hero_plot@</font>
+            <textcolor>FF8C97AD</textcolor>
+            <visible>!String.IsEmpty(Window.Property(message))</visible>
+            <label>$INFO[Window.Property(message)]</label>
+        </control>
+
+        <control type="image">
+            <left>0</left>
+            <top>0</top>
+            <width>96</width>
+            <height>1080</height>
+            <texture colordiffuse="FF101626">@media@/white.png</texture>
+        </control>
+
+        <control type="image">
+            <width>1920</width>
+            <height>1080</height>
+            <visible>Control.HasFocus(100) | Control.HasFocus(101)</visible>
+            <animation effect="fade" time="150">VisibleChange</animation>
+            <texture colordiffuse="B3000000">@media@/white.png</texture>
+        </control>
+        <control type="image">
+            <left>0</left>
+            <top>0</top>
+            <width>440</width>
+            <height>1080</height>
+            <visible>Control.HasFocus(100) | Control.HasFocus(101)</visible>
+            <animation effect="slide" start="-300,0" end="0,0" time="150"
+                       tween="cubic" easing="out">Visible</animation>
+            <texture colordiffuse="FF0F1626">@media@/white.png</texture>
+        </control>
+        <control type="list" id="100">
+            <left>0</left>
+            <top>140</top>
+            <width>440</width>
+            <height>940</height>
+            <orientation>vertical</orientation>
+            <onright>210</onright>
+            <onleft>100</onleft>
+            <hitrect x="0" y="140" w="96" h="940" />
+            <scrolltime>160</scrolltime>
+            <itemlayout width="440" height="84">
+                <control type="image">
+                    <left>24</left>
+                    <top>18</top>
+                    <width>48</width>
+                    <height>48</height>
+                    <aspectratio>keep</aspectratio>
+                    <visible>!Control.HasFocus(100) + !Control.HasFocus(101)</visible>
+                    <texture>$INFO[ListItem.Art(icon)]</texture>
+                </control>
+                <control type="image">
+                    <left>0</left>
+                    <top>22</top>
+                    <width>6</width>
+                    <height>40</height>
+                    <visible>!Control.HasFocus(100) + !Control.HasFocus(101) + String.IsEqual(ListItem.Property(current),1)</visible>
+                    <texture colordiffuse="FFE8EDF6">@media@/white.png</texture>
+                </control>
+            </itemlayout>
+            <focusedlayout width="440" height="84">
+                <control type="image">
+                    <left>24</left>
+                    <top>18</top>
+                    <width>48</width>
+                    <height>48</height>
+                    <aspectratio>keep</aspectratio>
+                    <visible>!Control.HasFocus(100) + !Control.HasFocus(101)</visible>
+                    <texture>$INFO[ListItem.Art(icon)]</texture>
+                </control>
+                <control type="image">
+                    <left>0</left>
+                    <top>22</top>
+                    <width>6</width>
+                    <height>40</height>
+                    <visible>!Control.HasFocus(100) + !Control.HasFocus(101) + String.IsEqual(ListItem.Property(current),1)</visible>
+                    <texture colordiffuse="FFE8EDF6">@media@/white.png</texture>
+                </control>
+            </focusedlayout>
+        </control>
+
+        <control type="list" id="101">
+            <left>0</left>
+            <top>140</top>
+            <width>440</width>
+            <height>940</height>
+            <orientation>vertical</orientation>
+            <onright>210</onright>
+            <onleft>100</onleft>
+            <scrolltime>160</scrolltime>
+            <visible>Control.HasFocus(100) | Control.HasFocus(101)</visible>
+            <itemlayout width="440" height="84">
+                @include:rail_closed_layout@
+                <control type="label">
+                    <left>100</left>
+                    <top>0</top>
+                    <width>320</width>
+                    <height>84</height>
+                    <font>@font:rail@</font>
+                    <aligny>center</aligny>
+                    <textcolor>FFB4BED2</textcolor>
+                    <label>$INFO[ListItem.Label]</label>
+                </control>
+            </itemlayout>
+            <focusedlayout width="440" height="84">
+                <control type="image">
+                    <left>16</left>
+                    <top>6</top>
+                    <width>404</width>
+                    <height>72</height>
+                    <visible>!String.IsEqual(ListItem.Property(spacer),1)</visible>
+                    <texture border="16" colordiffuse="FF2A3A5C">@media@/rounded.png</texture>
+                </control>
+                @include:rail_closed_layout@
+                <control type="label">
+                    <left>100</left>
+                    <top>0</top>
+                    <width>320</width>
+                    <height>84</height>
+                    <font>@font:rail@</font>
+                    <aligny>center</aligny>
+                    <textcolor>FFFFFFFF</textcolor>
+                    <label>$INFO[ListItem.Label]</label>
+                </control>
+            </focusedlayout>
+        </control>
+
+        <!-- Loading pill; never shown together with Kodi's DialogBusy. -->
+        <control type="group">
+            <visible>!String.IsEmpty(Window.Property(busy)) + !Window.IsVisible(busydialog)</visible>
+            <animation effect="fade" start="0" end="100" time="200" delay="200">Visible</animation>
+            <control type="image">
+                <left>1732</left>
+                <top>1014</top>
+                <width>154</width>
+                <height>44</height>
+                <texture border="16" colordiffuse="E6101626">@media@/rounded.png</texture>
+            </control>
+            <control type="image">
+                <left>1746</left>
+                <top>1024</top>
+                <width>22</width>
+                <height>22</height>
+                <aspectratio>keep</aspectratio>
+                <texture>@media@/spinner.png</texture>
+                <animation effect="rotate" end="360" center="auto" time="1000"
+                           loop="true" reversible="false" condition="true">Conditional</animation>
+            </control>
+            <control type="label">
+                <left>1776</left>
+                <top>1014</top>
+                <width>104</width>
+                <height>44</height>
+                <font>@font:tile_meta@</font>
+                <align>left</align>
+                <aligny>center</aligny>
+                <textcolor>FFFFFFFF</textcolor>
+                <label>$INFO[Window.Property(busy)]</label>
+            </control>
+        </control>
+
+        <!-- Kodi clock (regional format), bottom-right. -->
+        <control type="label">
+            <left>1580</left>
+            <top>1014</top>
+            <width>300</width>
+            <height>42</height>
+            <font>@font:hero_ends@</font>
+            <textcolor>FFE6E9F0</textcolor>
+            <shadowcolor>CC000000</shadowcolor>
+            <visible>String.IsEmpty(Window.Property(busy))</visible>
+            <align>right</align>
+            <aligny>center</aligny>
+            <label>$INFO[System.Time]</label>
+        </control>
+
+        <control type="image">
+            <left>0</left>
+            <top>0</top>
+            <width>1920</width>
+            <height>1080</height>
+            <visible>String.IsEqual(Window.Property(infodim),1)</visible>
+            <texture colordiffuse="E6000000">@media@/white.png</texture>
+        </control>
+    </controls>
+
+    <include name="poster_layout">
+        <control type="image">
+            <left>20</left>
+            <top>8</top>
+            <width>210</width>
+            <height>300</height>
+            <texture border="14" colordiffuse="80121828">@media@/rounded.png</texture>
+            <visible>String.IsEqual(ListItem.Property(tile_kind),icon)</visible>
+        </control>
+        <control type="image">
+            <left>16.5</left>
+            <top>8</top>
+            <width>217</width>
+            <height>310</height>
+            <visible>String.IsEqual(ListItem.Property(tile_kind),poster)</visible>
+            <aspectratio scalediffuse="false">scale</aspectratio>
+            <texture background="true" diffuse="@media@/round_poster.png">$INFO[ListItem.Property(tile_art)]</texture>
+        </control>
+        <control type="image">
+            <left>16.5</left>
+            <top>8</top>
+            <width>217</width>
+            <height>310</height>
+            <visible>String.IsEqual(ListItem.Property(tile_kind),season)</visible>
+            <aspectratio scalediffuse="false">scale</aspectratio>
+            <texture background="true" diffuse="@media@/round_poster.png">$INFO[ListItem.Property(tile_art)]</texture>
+        </control>
+        <control type="label">
+            <left>16.5</left>
+            <top>342</top>
+            <width>217</width>
+            <height>28</height>
+            <font>@font:season_title@</font>
+            <align>center</align>
+            <textcolor>FFE8EDF6</textcolor>
+            <visible>String.IsEqual(ListItem.Property(tile_kind),season)</visible>
+            <label>$INFO[ListItem.Property(tile_label)]</label>
+        </control>
+        <control type="image">
+            <left>12.5</left>
+            <top>8</top>
+            <width>225</width>
+            <height>130</height>
+            <visible>String.IsEqual(ListItem.Property(tile_kind),episode)</visible>
+            <aspectratio scalediffuse="false">scale</aspectratio>
+            <texture background="true" diffuse="@media@/round_landscape_225.png">$INFO[ListItem.Property(tile_art)]</texture>
+        </control>
+        <control type="textbox">
+            <left>12.5</left>
+            <top>146</top>
+            <width>225</width>
+            <height>74</height>
+            <font>@font:tile_title_bold@</font>
+            <textcolor>FFE8EDF6</textcolor>
+            <wrapmultiline>true</wrapmultiline>
+            <visible>String.IsEqual(ListItem.Property(tile_kind),episode)</visible>
+            <label>$INFO[ListItem.Label]</label>
+        </control>
+        <control type="label">
+            <left>12.5</left>
+            <top>226</top>
+            <width>225</width>
+            <height>24</height>
+            <font>@font:tile_meta@</font>
+            <textcolor>FF8C97AD</textcolor>
+            <visible>String.IsEqual(ListItem.Property(tile_kind),episode)</visible>
+            <label>$INFO[ListItem.Property(tile_meta)]</label>
+        </control>
+        <control type="image">
+            <left>75</left>
+            <top>92</top>
+            <width>100</width>
+            <height>100</height>
+            <aspectratio>keep</aspectratio>
+            <visible>String.IsEqual(ListItem.Property(tile_kind),icon)</visible>
+            <texture>$INFO[ListItem.Art(icon)]</texture>
+        </control>
+        <control type="textbox">
+            <left>26</left>
+            <top>204</top>
+            <width>198</width>
+            <height>88</height>
+            <font>@font:tile_meta@</font>
+            <textcolor>FFE8EDF6</textcolor>
+            <align>center</align>
+            <wrapmultiline>true</wrapmultiline>
+            <visible>String.IsEqual(ListItem.Property(tile_kind),icon)</visible>
+            <label>$INFO[ListItem.Label]</label>
+        </control>
+        <control type="progress">
+            <left>30.5</left>
+            <top>306</top>
+            <width>189</width>
+            <height>10</height>
+            <visible>String.IsEqual(ListItem.Property(tile_kind),poster) + !String.IsEmpty(ListItem.Property(progress))</visible>
+            <info>ListItem.Property(progress)</info>
+            <texturebg colordiffuse="55000000">@media@/white.png</texturebg>
+            <midtexture colordiffuse="FFA46BFF">@media@/white.png</midtexture>
+        </control>
+        <control type="progress">
+            <left>30.5</left>
+            <top>306</top>
+            <width>189</width>
+            <height>10</height>
+            <visible>String.IsEqual(ListItem.Property(tile_kind),season) + !String.IsEmpty(ListItem.Property(progress))</visible>
+            <info>ListItem.Property(progress)</info>
+            <texturebg colordiffuse="55000000">@media@/white.png</texturebg>
+            <midtexture colordiffuse="FFA46BFF">@media@/white.png</midtexture>
+        </control>
+        <control type="progress">
+            <left>26.5</left>
+            <top>126</top>
+            <width>197</width>
+            <height>10</height>
+            <visible>String.IsEqual(ListItem.Property(tile_kind),episode) + !String.IsEmpty(ListItem.Property(progress))</visible>
+            <info>ListItem.Property(progress)</info>
+            <texturebg colordiffuse="55000000">@media@/white.png</texturebg>
+            <midtexture colordiffuse="FFA46BFF">@media@/white.png</midtexture>
+        </control>
+        <control type="group">
+            <visible>String.IsEqual(ListItem.Property(episode_type),series_premiere) + String.IsEqual(ListItem.Property(tile_kind),poster)</visible>
+            <control type="image">
+                <left>16.5</left>
+                <top>8</top>
+                <width>217</width>
+                <height>34</height>
+                <animation effect="fade" end="70" condition="true">Conditional</animation>
+                <texture flipy="true" border="20,20,20,0" colordiffuse="FF0385B5">@media@/banner_overlay.png</texture>
+            </control>
+            <control type="label">
+                <left>16.5</left>
+                <top>8</top>
+                <width>217</width>
+                <height>34</height>
+                <font>@font:badge@</font>
+                <align>center</align>
+                <aligny>center</aligny>
+                <textcolor>FFFFFFFF</textcolor>
+                <shadowcolor>55000000</shadowcolor>
+                <label>Series Premiere</label>
+            </control>
+        </control>
+        <control type="group">
+            <visible>String.IsEqual(ListItem.Property(episode_type),series_premiere) + String.IsEqual(ListItem.Property(tile_kind),episode)</visible>
+            <control type="image">
+                <left>12.5</left>
+                <top>8</top>
+                <width>225</width>
+                <height>34</height>
+                <animation effect="fade" end="70" condition="true">Conditional</animation>
+                <texture flipy="true" border="20,20,20,0" colordiffuse="FF0385B5">@media@/banner_overlay.png</texture>
+            </control>
+            <control type="label">
+                <left>12.5</left>
+                <top>8</top>
+                <width>225</width>
+                <height>34</height>
+                <font>@font:badge@</font>
+                <align>center</align>
+                <aligny>center</aligny>
+                <textcolor>FFFFFFFF</textcolor>
+                <shadowcolor>55000000</shadowcolor>
+                <label>Series Premiere</label>
+            </control>
+        </control>
+        <control type="group">
+            <visible>String.IsEqual(ListItem.Property(episode_type),season_premiere) + String.IsEqual(ListItem.Property(tile_kind),poster)</visible>
+            <control type="image">
+                <left>16.5</left>
+                <top>8</top>
+                <width>217</width>
+                <height>34</height>
+                <animation effect="fade" end="70" condition="true">Conditional</animation>
+                <texture flipy="true" border="20,20,20,0" colordiffuse="FF03B585">@media@/banner_overlay.png</texture>
+            </control>
+            <control type="label">
+                <left>16.5</left>
+                <top>8</top>
+                <width>217</width>
+                <height>34</height>
+                <font>@font:badge@</font>
+                <align>center</align>
+                <aligny>center</aligny>
+                <textcolor>FFFFFFFF</textcolor>
+                <shadowcolor>55000000</shadowcolor>
+                <label>Season Premiere</label>
+            </control>
+        </control>
+        <control type="group">
+            <visible>String.IsEqual(ListItem.Property(episode_type),season_premiere) + String.IsEqual(ListItem.Property(tile_kind),episode)</visible>
+            <control type="image">
+                <left>12.5</left>
+                <top>8</top>
+                <width>225</width>
+                <height>34</height>
+                <animation effect="fade" end="70" condition="true">Conditional</animation>
+                <texture flipy="true" border="20,20,20,0" colordiffuse="FF03B585">@media@/banner_overlay.png</texture>
+            </control>
+            <control type="label">
+                <left>12.5</left>
+                <top>8</top>
+                <width>225</width>
+                <height>34</height>
+                <font>@font:badge@</font>
+                <align>center</align>
+                <aligny>center</aligny>
+                <textcolor>FFFFFFFF</textcolor>
+                <shadowcolor>55000000</shadowcolor>
+                <label>Season Premiere</label>
+            </control>
+        </control>
+        <control type="group">
+            <visible>String.IsEqual(ListItem.Property(episode_type),mid_season_premiere) + String.IsEqual(ListItem.Property(tile_kind),poster)</visible>
+            <control type="image">
+                <left>16.5</left>
+                <top>8</top>
+                <width>217</width>
+                <height>34</height>
+                <animation effect="fade" end="70" condition="true">Conditional</animation>
+                <texture flipy="true" border="20,20,20,0" colordiffuse="FF85B503">@media@/banner_overlay.png</texture>
+            </control>
+            <control type="label">
+                <left>16.5</left>
+                <top>8</top>
+                <width>217</width>
+                <height>34</height>
+                <font>@font:badge@</font>
+                <align>center</align>
+                <aligny>center</aligny>
+                <textcolor>FFFFFFFF</textcolor>
+                <shadowcolor>55000000</shadowcolor>
+                <label>Mid-Season Premiere</label>
+            </control>
+        </control>
+        <control type="group">
+            <visible>String.IsEqual(ListItem.Property(episode_type),mid_season_premiere) + String.IsEqual(ListItem.Property(tile_kind),episode)</visible>
+            <control type="image">
+                <left>12.5</left>
+                <top>8</top>
+                <width>225</width>
+                <height>34</height>
+                <animation effect="fade" end="70" condition="true">Conditional</animation>
+                <texture flipy="true" border="20,20,20,0" colordiffuse="FF85B503">@media@/banner_overlay.png</texture>
+            </control>
+            <control type="label">
+                <left>12.5</left>
+                <top>8</top>
+                <width>225</width>
+                <height>34</height>
+                <font>@font:badge@</font>
+                <align>center</align>
+                <aligny>center</aligny>
+                <textcolor>FFFFFFFF</textcolor>
+                <shadowcolor>55000000</shadowcolor>
+                <label>Mid-Season Premiere</label>
+            </control>
+        </control>
+        <control type="group">
+            <visible>String.IsEqual(ListItem.Property(episode_type),series_finale) + String.IsEqual(ListItem.Property(tile_kind),poster)</visible>
+            <control type="image">
+                <left>16.5</left>
+                <top>8</top>
+                <width>217</width>
+                <height>34</height>
+                <animation effect="fade" end="70" condition="true">Conditional</animation>
+                <texture flipy="true" border="20,20,20,0" colordiffuse="FF8503B5">@media@/banner_overlay.png</texture>
+            </control>
+            <control type="label">
+                <left>16.5</left>
+                <top>8</top>
+                <width>217</width>
+                <height>34</height>
+                <font>@font:badge@</font>
+                <align>center</align>
+                <aligny>center</aligny>
+                <textcolor>FFFFFFFF</textcolor>
+                <shadowcolor>55000000</shadowcolor>
+                <label>Series Finale</label>
+            </control>
+        </control>
+        <control type="group">
+            <visible>String.IsEqual(ListItem.Property(episode_type),series_finale) + String.IsEqual(ListItem.Property(tile_kind),episode)</visible>
+            <control type="image">
+                <left>12.5</left>
+                <top>8</top>
+                <width>225</width>
+                <height>34</height>
+                <animation effect="fade" end="70" condition="true">Conditional</animation>
+                <texture flipy="true" border="20,20,20,0" colordiffuse="FF8503B5">@media@/banner_overlay.png</texture>
+            </control>
+            <control type="label">
+                <left>12.5</left>
+                <top>8</top>
+                <width>225</width>
+                <height>34</height>
+                <font>@font:badge@</font>
+                <align>center</align>
+                <aligny>center</aligny>
+                <textcolor>FFFFFFFF</textcolor>
+                <shadowcolor>55000000</shadowcolor>
+                <label>Series Finale</label>
+            </control>
+        </control>
+        <control type="group">
+            <visible>String.IsEqual(ListItem.Property(episode_type),season_finale) + String.IsEqual(ListItem.Property(tile_kind),poster)</visible>
+            <control type="image">
+                <left>16.5</left>
+                <top>8</top>
+                <width>217</width>
+                <height>34</height>
+                <animation effect="fade" end="70" condition="true">Conditional</animation>
+                <texture flipy="true" border="20,20,20,0" colordiffuse="FFB50385">@media@/banner_overlay.png</texture>
+            </control>
+            <control type="label">
+                <left>16.5</left>
+                <top>8</top>
+                <width>217</width>
+                <height>34</height>
+                <font>@font:badge@</font>
+                <align>center</align>
+                <aligny>center</aligny>
+                <textcolor>FFFFFFFF</textcolor>
+                <shadowcolor>55000000</shadowcolor>
+                <label>Season Finale</label>
+            </control>
+        </control>
+        <control type="group">
+            <visible>String.IsEqual(ListItem.Property(episode_type),season_finale) + String.IsEqual(ListItem.Property(tile_kind),episode)</visible>
+            <control type="image">
+                <left>12.5</left>
+                <top>8</top>
+                <width>225</width>
+                <height>34</height>
+                <animation effect="fade" end="70" condition="true">Conditional</animation>
+                <texture flipy="true" border="20,20,20,0" colordiffuse="FFB50385">@media@/banner_overlay.png</texture>
+            </control>
+            <control type="label">
+                <left>12.5</left>
+                <top>8</top>
+                <width>225</width>
+                <height>34</height>
+                <font>@font:badge@</font>
+                <align>center</align>
+                <aligny>center</aligny>
+                <textcolor>FFFFFFFF</textcolor>
+                <shadowcolor>55000000</shadowcolor>
+                <label>Season Finale</label>
+            </control>
+        </control>
+        <control type="group">
+            <visible>String.IsEqual(ListItem.Property(episode_type),mid_season_finale) + String.IsEqual(ListItem.Property(tile_kind),poster)</visible>
+            <control type="image">
+                <left>16.5</left>
+                <top>8</top>
+                <width>217</width>
+                <height>34</height>
+                <animation effect="fade" end="70" condition="true">Conditional</animation>
+                <texture flipy="true" border="20,20,20,0" colordiffuse="FFB58503">@media@/banner_overlay.png</texture>
+            </control>
+            <control type="label">
+                <left>16.5</left>
+                <top>8</top>
+                <width>217</width>
+                <height>34</height>
+                <font>@font:badge@</font>
+                <align>center</align>
+                <aligny>center</aligny>
+                <textcolor>FFFFFFFF</textcolor>
+                <shadowcolor>55000000</shadowcolor>
+                <label>Mid-Season Finale</label>
+            </control>
+        </control>
+        <control type="group">
+            <visible>String.IsEqual(ListItem.Property(episode_type),mid_season_finale) + String.IsEqual(ListItem.Property(tile_kind),episode)</visible>
+            <control type="image">
+                <left>12.5</left>
+                <top>8</top>
+                <width>225</width>
+                <height>34</height>
+                <animation effect="fade" end="70" condition="true">Conditional</animation>
+                <texture flipy="true" border="20,20,20,0" colordiffuse="FFB58503">@media@/banner_overlay.png</texture>
+            </control>
+            <control type="label">
+                <left>12.5</left>
+                <top>8</top>
+                <width>225</width>
+                <height>34</height>
+                <font>@font:badge@</font>
+                <align>center</align>
+                <aligny>center</aligny>
+                <textcolor>FFFFFFFF</textcolor>
+                <shadowcolor>55000000</shadowcolor>
+                <label>Mid-Season Finale</label>
+            </control>
+        </control>
+    </include>
+
+    <include name="tile_indicator">
+        <control type="group">
+            <left>144.5</left>
+            <top>286</top>
+            <width>64</width>
+            <height>64</height>
+            <visible>[String.IsEqual(ListItem.Property(tile_kind),poster) | String.IsEqual(ListItem.Property(tile_kind),season)] + [String.IsEqual(ListItem.Property(watched),1) | !String.IsEmpty(ListItem.Property(badge))]</visible>
+            <control type="image">
+                <width>64</width>
+                <height>64</height>
+                <texture colordiffuse="FF333333">@media@/watched_back.png</texture>
+            </control>
+            <control type="image">
+                <width>64</width>
+                <height>64</height>
+                <visible>String.IsEqual(ListItem.Property(watched),1)</visible>
+                <aspectratio align="center" aligny="center">keep</aspectratio>
+                <texture background="true" diffuse="@media@/watched_mask.png" colordiffuse="FF03B585" flipx="true" flipy="true">@media@/watched_ring.png</texture>
+            </control>
+            <control type="image">
+                <left>16</left>
+                <top>16</top>
+                <width>32</width>
+                <height>32</height>
+                <visible>String.IsEqual(ListItem.Property(watched),1)</visible>
+                <texture colordiffuse="FF03B585">@media@/watched_tick.png</texture>
+            </control>
+            <control type="label">
+                <width>64</width>
+                <height>64</height>
+                <font>@font:indicator@</font>
+                <align>center</align>
+                <aligny>center</aligny>
+                <textcolor>FFFFFFFF</textcolor>
+                <visible>!String.IsEqual(ListItem.Property(watched),1) + !String.IsEmpty(ListItem.Property(badge))</visible>
+                <label>$INFO[ListItem.Property(badge)]</label>
+            </control>
+        </control>
+        <control type="group">
+            <left>148.5</left>
+            <top>106</top>
+            <width>64</width>
+            <height>64</height>
+            <visible>String.IsEqual(ListItem.Property(tile_kind),episode) + String.IsEqual(ListItem.Property(watched),1)</visible>
+            <control type="image">
+                <width>64</width>
+                <height>64</height>
+                <texture colordiffuse="FF333333">@media@/watched_back.png</texture>
+            </control>
+            <control type="image">
+                <width>64</width>
+                <height>64</height>
+                <aspectratio align="center" aligny="center">keep</aspectratio>
+                <texture background="true" diffuse="@media@/watched_mask.png" colordiffuse="FF03B585" flipx="true" flipy="true">@media@/watched_ring.png</texture>
+            </control>
+            <control type="image">
+                <left>16</left>
+                <top>16</top>
+                <width>32</width>
+                <height>32</height>
+                <texture colordiffuse="FF03B585">@media@/watched_tick.png</texture>
+            </control>
+        </control>
+    </include>
+
+    <include name="wide_episode_layout">
+        <control type="image">
+            <left>35</left>
+            <top>8</top>
+            <width>410</width>
+            <height>231</height>
+            <visible>String.IsEqual(ListItem.Property(tile_kind),episode)</visible>
+            <aspectratio scalediffuse="false">scale</aspectratio>
+            <texture background="true" diffuse="@media@/round_landscape_410.png">$INFO[ListItem.Property(tile_art)]</texture>
+        </control>
+        <control type="textbox">
+            <left>35</left>
+            <top>243</top>
+            <width>410</width>
+            <height>60</height>
+            <font>@font:episode_title@</font>
+            <textcolor>FFE8EDF6</textcolor>
+            <wrapmultiline>true</wrapmultiline>
+            <visible>String.IsEqual(ListItem.Property(tile_kind),episode) + !String.IsEqual(ListItem.Property(cal_row),1)</visible>
+            <label>$INFO[ListItem.Label]</label>
+        </control>
+        <control type="textbox">
+            <left>35</left>
+            <top>243</top>
+            <width>410</width>
+            <height>60</height>
+            <font>@font:episode_title@</font>
+            <textcolor>FFCCCCFF</textcolor>
+            <wrapmultiline>true</wrapmultiline>
+            <visible>String.IsEqual(ListItem.Property(tile_kind),episode) + String.IsEqual(ListItem.Property(cal_row),1)</visible>
+            <label>[COLOR $INFO[ListItem.Property(tile_label_color)]]$INFO[ListItem.Property(tile_label)][/COLOR]</label>
+        </control>
+        <control type="progress">
+            <left>49</left>
+            <top>228</top>
+            <width>382</width>
+            <height>9</height>
+            <visible>String.IsEqual(ListItem.Property(tile_kind),episode) + !String.IsEmpty(ListItem.Property(progress))</visible>
+            <info>ListItem.Property(progress)</info>
+            <texturebg colordiffuse="55000000">@media@/white.png</texturebg>
+            <midtexture colordiffuse="FFA46BFF">@media@/white.png</midtexture>
+        </control>
+        <control type="group">
+            <visible>String.IsEqual(ListItem.Property(tile_kind),episode) + !String.IsEmpty(ListItem.Property(episode_badge))</visible>
+            <control type="image">
+                <left>35</left>
+                <top>8</top>
+                <width>410</width>
+                <height>34</height>
+                <animation effect="fade" end="70" condition="true">Conditional</animation>
+                <texture flipy="true" border="20,20,20,0" colordiffuse="$INFO[ListItem.Property(episode_badge_color)]">@media@/banner_overlay.png</texture>
+            </control>
+            <control type="label">
+                <left>35</left>
+                <top>8</top>
+                <width>410</width>
+                <height>34</height>
+                <font>@font:badge@</font>
+                <align>center</align>
+                <aligny>center</aligny>
+                <textcolor>FFFFFFFF</textcolor>
+                <shadowcolor>55000000</shadowcolor>
+                <label>$INFO[ListItem.Property(episode_badge)]</label>
+            </control>
+        </control>
+    </include>
+
+    <include name="wide_movie_layout">
+        <control type="image">
+            <left>128</left>
+            <top>5</top>
+            <width>223</width>
+            <height>316</height>
+            <visible>String.IsEqual(ListItem.Property(tile_kind),poster)</visible>
+            <aspectratio scalediffuse="false">scale</aspectratio>
+            <texture background="true" diffuse="@media@/round_poster.png">$INFO[ListItem.Property(tile_art)]</texture>
+        </control>
+    </include>
+
+    <include name="poster_watched_tick">
+        <control type="group">
+            <left>256</left>
+            <top>289</top>
+            <width>64</width>
+            <height>64</height>
+            <visible>String.IsEqual(ListItem.Property(tile_kind),poster) + String.IsEqual(ListItem.Property(watched),1)</visible>
+            <control type="image">
+                <width>64</width>
+                <height>64</height>
+                <texture colordiffuse="FF333333">@media@/watched_back.png</texture>
+            </control>
+            <control type="image">
+                <width>64</width>
+                <height>64</height>
+                <aspectratio align="center" aligny="center">keep</aspectratio>
+                <texture background="true" diffuse="@media@/watched_mask.png" colordiffuse="FF03B585" flipx="true" flipy="true">@media@/watched_ring.png</texture>
+            </control>
+            <control type="image">
+                <left>16</left>
+                <top>16</top>
+                <width>32</width>
+                <height>32</height>
+                <texture colordiffuse="FF03B585">@media@/watched_tick.png</texture>
+            </control>
+        </control>
+    </include>
+
+    <include name="wide_indicator">
+        <control type="group">
+            <left>367</left>
+            <top>207</top>
+            <width>64</width>
+            <height>64</height>
+            <visible>String.IsEqual(ListItem.Property(tile_kind),episode) + String.IsEqual(ListItem.Property(watched),1)</visible>
+            <control type="image">
+                <width>64</width>
+                <height>64</height>
+                <texture colordiffuse="FF333333">@media@/watched_back.png</texture>
+            </control>
+            <control type="image">
+                <width>64</width>
+                <height>64</height>
+                <aspectratio align="center" aligny="center">keep</aspectratio>
+                <texture background="true" diffuse="@media@/watched_mask.png" colordiffuse="FF03B585" flipx="true" flipy="true">@media@/watched_ring.png</texture>
+            </control>
+            <control type="image">
+                <left>16</left>
+                <top>16</top>
+                <width>32</width>
+                <height>32</height>
+                <texture colordiffuse="FF03B585">@media@/watched_tick.png</texture>
+            </control>
+        </control>
+    </include>
+
+    <include name="page_poster_layout">
+        <control type="image">
+            <left>16.5</left>
+            <top>8</top>
+            <width>217</width>
+            <height>310</height>
+            <visible>String.IsEqual(ListItem.Property(tile_kind),page)</visible>
+            <texture border="18" colordiffuse="C8101A2E">@media@/rounded.png</texture>
+        </control>
+        <control type="image">
+            <left>93.5</left>
+            <top>96</top>
+            <width>64</width>
+            <height>64</height>
+            <visible>String.IsEqual(ListItem.Property(tile_kind),page)</visible>
+            <aspectratio>keep</aspectratio>
+            <texture colordiffuse="FF00CED1">$INFO[ListItem.Art(icon)]</texture>
+        </control>
+        <control type="label">
+            <left>26.5</left>
+            <top>176</top>
+            <width>197</width>
+            <height>40</height>
+            <visible>String.IsEqual(ListItem.Property(tile_kind),page)</visible>
+            <font>@font:tile_title_bold@</font>
+            <align>center</align>
+            <aligny>center</aligny>
+            <textcolor>FFFFFFFF</textcolor>
+            <label>$INFO[ListItem.Property(tile_label)]</label>
+        </control>
+    </include>
+
+    <include name="page_wide_layout">
+        <control type="image">
+            <left>35</left>
+            <top>8</top>
+            <width>410</width>
+            <height>231</height>
+            <visible>String.IsEqual(ListItem.Property(tile_kind),page)</visible>
+            <texture border="18" colordiffuse="C8101A2E">@media@/rounded.png</texture>
+        </control>
+        <control type="image">
+            <left>208</left>
+            <top>62</top>
+            <width>64</width>
+            <height>64</height>
+            <visible>String.IsEqual(ListItem.Property(tile_kind),page)</visible>
+            <aspectratio>keep</aspectratio>
+            <texture colordiffuse="FF00CED1">$INFO[ListItem.Art(icon)]</texture>
+        </control>
+        <control type="label">
+            <left>35</left>
+            <top>243</top>
+            <width>410</width>
+            <height>40</height>
+            <visible>String.IsEqual(ListItem.Property(tile_kind),page)</visible>
+            <font>@font:episode_title@</font>
+            <align>center</align>
+            <aligny>center</aligny>
+            <textcolor>FFFFFFFF</textcolor>
+            <label>$INFO[ListItem.Property(tile_label)]</label>
+        </control>
+    </include>
+
+    <include name="rail_layout">
+        <control type="image">
+            <left>24</left>
+            <top>18</top>
+            <width>48</width>
+            <height>48</height>
+            <aspectratio>keep</aspectratio>
+            <texture>$INFO[ListItem.Art(icon)]</texture>
+        </control>
+        <control type="image">
+            <left>0</left>
+            <top>22</top>
+            <width>6</width>
+            <height>40</height>
+            <visible>String.IsEqual(ListItem.Property(current),1)</visible>
+            <texture colordiffuse="FFE8EDF6">@media@/white.png</texture>
+        </control>
+    </include>
+
+    <include name="rail_closed_layout">
+        <control type="image">
+            <left>24</left>
+            <top>18</top>
+            <width>48</width>
+            <height>48</height>
+            <aspectratio>keep</aspectratio>
+            <texture>$INFO[ListItem.Art(icon)]</texture>
+        </control>
+        <control type="image">
+            <left>0</left>
+            <top>22</top>
+            <width>6</width>
+            <height>40</height>
+            <visible>String.IsEqual(ListItem.Property(current),1)</visible>
+            <texture colordiffuse="FFE8EDF6">@media@/white.png</texture>
+        </control>
+    </include>
+</window>

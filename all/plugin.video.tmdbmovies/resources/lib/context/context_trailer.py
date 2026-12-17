@@ -195,15 +195,10 @@ def _get_details_for_osd(dbtype, tmdb_id, season=None, episode=None):
         item = _get(_item_path)
 
         overview = (item.get('overview') or '').strip() or (show.get('overview') or '').strip()
-        # Genuri/tagline: la serial vin din 'show', la film sunt pe 'item'
-        # (sezoanele/episoadele TMDb nu au aceste campuri deloc).
+        # Genres/tagline: show-level for series, item-level for films.
         _gsrc = show if show else item
         tagline_text = ((show.get('tagline') or item.get('tagline') or '')).strip()
-        # TMDb nu traduce nici motto-ul, nici descrierea in multe limbi (de
-        # multe ori nu are deloc traducere) si raspunde 200 cu obiectul gol,
-        # deci fallback-ul de mai sus nu se declanseaza pentru ele. Aici se
-        # cere explicit versiunea in englezza: fara asta un film netradus
-        # arata motto-ul, dar nu si descrierea.
+        # TMDb returns 200 empty for untranslated motto/plot: ask English explicitly.
         if not tagline_text or not overview:
             _en_item = _get_en(_item_path)
             if not overview:
@@ -213,8 +208,7 @@ def _get_details_for_osd(dbtype, tmdb_id, season=None, episode=None):
                 tagline_text = (_en_show.get('tagline') or '').strip()
         genres_str = ', '.join(g.get('name') for g in (_gsrc.get('genres') or []) if g.get('name'))
 
-        # Art pentru OSD: posterul itemului (la sezon/episod lipseste, se
-        # ia posterul serialului), fanartul din backdrop.
+        # OSD art: item poster (or show poster), backdrop fanart.
         _poster = item.get('poster_path') or item.get('still_path') or show.get('poster_path') or ''
         _backdrop = item.get('backdrop_path') or show.get('backdrop_path') or ''
         art = {}
@@ -234,17 +228,12 @@ def _get_details_for_osd(dbtype, tmdb_id, season=None, episode=None):
             return ''
 
         if dbtype in ('season', 'episode'):
-            # OSD-ul pentru continut episodic nu randeaza fiabil TagLine ->
-            # ingropam motto+gen in plot (ca la Extended Info) si nu trimitem
-            # tagline separat (ar risca duplicare).
+            # Episodic OSD renders TagLine unreliably: bury motto+genres in plot.
             plot_out = _head() + overview
             log('OSD meta (seas/ep): plot={}c (cu antet motto|gen) art={}'.format(len(plot_out or ''), bool(art)))
             return plot_out or None, None, art
 
-        # La fel ca la TMDb Info si Extended Info: motto-ul si genurile merg
-        # IN plot, nu intr-un rand TagLine separat - multe skinuri nu
-        # arata randul TagLine, iar acolo informatia s-ar pierdea. Tagline
-        # separat ar dubla motto-ul in OSD.
+        # Motto/genres go in plot, not a separate TagLine row (skin-dependent).
         plot_out = _head() + overview
         log('OSD meta: plot={}c (cu antet motto|gen) art={}'.format(len(plot_out or ''), bool(art)))
         return plot_out or None, None, art
@@ -305,10 +294,7 @@ def main():
 
     log('title={} year={} genre={} media_type={} season={}'.format(title, year, genre, media_type, season))
 
-    # Info label-urile din ListItem pot veni goale (de ex. dupa o redare
-    # sau cand containerul tocmai s-a renovat). Atunci luam ID-ul TMDb din
-    # cautarea pe titlu, ca trailerul, meta pentru OSD si posterul sa fie
-    # la fel de disponibile in orice situatie.
+    # Empty ListItem labels: resolve the TMDb id by title search instead.
     _title_search_done = False
     if not tmdb_id and title and media_type:
         log('tmdb_id missing from ListItem; searching by title')
@@ -331,8 +317,7 @@ def main():
         'ListItem.Property(imdbId)'
     ])
 
-    # Modul IMDb: intai trailerul de pe IMDb (MP4 direct, pornire imediata).
-    # Cautarea pe YouTube ramane in a doua plan, ca fallback.
+    # IMDb mode: IMDb trailer first (direct MP4), YouTube as fallback.
     try:
         from resources.lib.playback.trailer_player import get_trailer_mode, imdb_trailer_url
     except Exception:

@@ -21,9 +21,7 @@ def _app_user_agent():
     return f'TMDbMovies/{version}' if version else 'TMDbMovies'
 
 
-# =============================================================================
-# Segment Scraper (introdb + theintrodb)
-# =============================================================================
+# Segment scraper (introdb + theintrodb).
 class SegmentScraper:
     def __init__(self, imdb_id, season, episode):
         self.params = {'imdb_id': imdb_id, 'season': season, 'episode': episode}
@@ -71,9 +69,7 @@ class SegmentScraper:
         return final_intro
 
 
-# =============================================================================
-# Skip Intro Window (dreapta sus: transparent, fanart + butoane)
-# =============================================================================
+# Skip Intro window (top-right, transparent).
 class SkipIntroWindow(xbmcgui.WindowXMLDialog):
     def __init__(self, *args, **kwargs):
         self.title = kwargs.get('title', '')
@@ -155,9 +151,7 @@ def _show_modal(dialog):
     _done['flag'] = True
 
 
-# =============================================================================
-# Worker principal
-# =============================================================================
+# Main worker.
 def execute_skip_intro(player):
     try:
         if ADDON.getSetting('skip_intro.enable') == 'false':

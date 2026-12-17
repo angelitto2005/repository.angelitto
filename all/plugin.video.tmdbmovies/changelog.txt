@@ -1,5 +1,13 @@
+1.1.385
+- New optional TV Interface opened from the main menu (Home rows, provider tabs, seasons and episodes, search, context menu); the classic interface stays unchanged. It includes far more changes and fixes than can be listed here.
+- Drop Show now updates the local hidden list immediately, so a dropped show leaves Up Next right away instead of only after Smart Sync.
+- Poster and fanart now follow the plot language (setting in TV Interface), with a new hero artwork quality option.
+- Hero card trailer preview: autoplay with sound setting, Switch Trailer / full screen with player bar, black bar cropping, no buffering spinner, plus the TMDbM Trailers context menu fix.
+- Android TV / P2P fixes: no loading screen on P2P sources, metadata lines under the loading progress, playback memory guards, faster TV Interface start from cache.
+
 1.1.383
-- AIO Streams Usenet sources now appear and open through the add-on's own Usenet engine.
+- AIO Streams Usenet (NNTP) sources now appear and open through the add-on's own Usenet engine.
+- The Reuse Language Invoker choice survives add-on updates: addon.xml is rewritten from the setting without asking to reload the profile.
 - Unreadable AIO results are counted and logged instead of silently skipped.
 - Reuse Language Invoker is automatically restored from settings on every Kodi startup.
 

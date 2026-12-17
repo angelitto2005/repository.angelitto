@@ -18,6 +18,7 @@ Routes:
 import json
 import os
 import re
+import select
 import socket
 import threading
 import time
@@ -130,8 +131,7 @@ def open_session(token, nzb_key=None, season=None, episode=None,
              % (getattr(session, 'media_name', '') or token,
                 time.time() - started, len(session.parts)))
         if not session.crypto and nzb_key:
-            # The next play can go straight to the native add-on: it reads this
-            # plan itself, so no prepare is paid again.
+            # Native add-on reuses this plan: no prepare next time.
             try:
                 if vfs.available():
                     _log('plan written for %s: %s'
@@ -348,10 +348,27 @@ class _Handler(BaseHTTPRequestHandler):
             sent[0] += len(piece)
             output.write(piece)
 
+        # Stop check: aborted session or client socket gone.
+        abort_gen = session._abort_gen
+
+        def stop():
+            if session._abort_gen != abort_gen or session._closing:
+                return True
+            try:
+                readable, _, _ = select.select([self.connection], [], [], 0)
+            except Exception:
+                return True
+            if readable:
+                try:
+                    return not self.connection.recv(1, socket.MSG_PEEK)
+                except Exception:
+                    return True
+            return False
+
         started = time.time()
         problem = ''
         try:
-            session.read(start, count, sink)
+            session.read(start, count, sink, stop=stop)
         except (BrokenPipeError, ConnectionResetError):
             problem = 'the player closed the connection'
         except (socket.timeout, TimeoutError):
@@ -437,6 +454,33 @@ def _watch_abort():
         pass
 
 
+_STOP_MONITOR = [None]
+
+
+def _start_stop_monitor():
+    """Abort reads on Player.OnStop; keep the instance in a module global."""
+    if _STOP_MONITOR[0] is not None:
+        return
+    try:
+        import xbmc
+
+        class _StopMonitor(xbmc.Monitor):
+            def onNotification(self, sender, method, data):
+                if method != 'Player.OnStop':
+                    return
+                with _LOCK:
+                    sessions = list(_SESSIONS.values())
+                for session in sessions:
+                    try:
+                        session.abort_reads()
+                    except Exception:
+                        pass
+
+        _STOP_MONITOR[0] = _StopMonitor()
+    except Exception:
+        pass
+
+
 def _register_cleanup():
     try:
         import atexit
@@ -461,6 +505,7 @@ def start():
         thread.start()
         watcher = threading.Thread(target=_watch_abort, name='UsenetAbort', daemon=True)
         watcher.start()
+        _start_stop_monitor()
         with _LOCK:
             _SERVER = server
             _PORT = candidate

@@ -92,12 +92,7 @@ except Exception:
     pass
 _PP_WORKER_MIN_GAP = 2.0
 _PP_WORKER_LAST = 0.0
-# Repaus maxim cu coada goala: thread-ul se termina SINGUR dupa atit timp.
-# Motiv: CPythonInvoker (Kodi) asteapta la shutdown TOATE firele Python ale
-# invocarii curente ("waiting on thread ..."), indiferent daca sint daemon.
-# Un worker permanent tine invokerul viu toata sesiunea -> la inchidere Kodi
-# asteapta 5s, il ucide ("script didn't stop in 5 seconds") si procesul
-# ramine agatat (Kodi nu mai porneste pina nu e omorit din Task Manager).
+# Worker self-terminates on empty queue (a permanent one hangs Kodi exit).
 _PP_WORKER_IDLE_EXIT = 2.5
 _PP_WORKER_GEN = 0
 _PP_SESSIONS = {}
@@ -118,9 +113,7 @@ def _pp_worker_stopped(gen):
     global _PP_WORKER_STARTED
     try:
         with _PP_WORKER_LOCK:
-            # Doar workerul curent are voie sa dea flagul jos: daca intre timp
-            # un _pp_enqueue a pornit deja un worker nou (generatie mai mare),
-            # flagul ramine sus si nu apar doi workeri simultan.
+            # Only the current worker clears the flag (no two workers at once).
             if _PP_WORKER_GEN == gen:
                 _PP_WORKER_STARTED = False
     except Exception:
@@ -129,9 +122,7 @@ def _pp_worker_stopped(gen):
 def _pp_worker_loop(gen):
     global _PP_WORKER_LAST
     idle_since = None
-    # Nu folosim bare except in bucla: SystemExit trimis de Kodi la shutdown
-    # trebuie sa poata iesi din functie (bare except ar inghiti-o si threadul
-    # ar deveni nemuritor).
+    # No bare except in the loop (Kodi's shutdown SystemExit must exit).
     try:
         while not _PP_WORKER_STOP.is_set():
             job = None
@@ -144,9 +135,7 @@ def _pp_worker_loop(gen):
                     if idle_since is None:
                         idle_since = time.time()
                     elif (time.time() - idle_since) >= _PP_WORKER_IDLE_EXIT:
-                        # Coada goala suficient: iesim. Flagul e dat jos SUB
-                        # lock, ca un enqueue simultan sa porneasca worker nou
-                        # (si sa nu piarda jobul).
+                        # Queue empty long enough: exit (flag cleared under lock).
                         _PP_WORKER_STARTED = False
                         expired = True
             if expired:
@@ -192,9 +181,7 @@ def _pp_ensure_worker():
         _PP_WORKER_GEN += 1
         gen = _PP_WORKER_GEN
     try:
-        # daemon=True: la shutdown, Kodi nu mai asteapta threadurile daemon
-        # pentru stop-ul invokerului. Workerul iese oricum singur (coada goala
-        # / abort Kodi), deci nu ramine viu peste inchidere.
+        # daemon=True so Kodi shutdown does not wait on this worker.
         t = threading.Thread(target=_pp_worker_loop, args=(gen,), daemon=True, name='punchplay-scrobble')
         t.start()
         _PP_WORKER_THREAD = t
@@ -208,8 +195,7 @@ def _pp_enqueue(label, fn, coalesce_key=None):
             if coalesce_key is not None and label == 'progress':
                 _PP_WORKER_QUEUE[:] = [j for j in _PP_WORKER_QUEUE if j[0] != coalesce_key]
             _PP_WORKER_QUEUE.append((coalesce_key or label, fn))
-            # Daca workerul tocmai a expirat cu coada goala, il repornim ca
-            # jobul asta sa nu ramina in coada.
+            # Worker just expired on empty queue: restart it for this job.
             needs_worker = not _PP_WORKER_STARTED
     except Exception:
         try:
@@ -289,8 +275,7 @@ class PunchplayAPI:
             try:
                 r = None
                 for _attempt in range(4):
-                    # client_id is REQUIRED: the backend rejects refresh calls
-                    # without it with HTTP 401 (public OAuth client flow).
+                    # client_id required (401 without it, public OAuth flow).
                     r = self.session.post(
                         f'{self.base_url}/auth/refresh',
                         json={'refresh_token': refresh_token, 'client_id': self.client_id},
@@ -364,9 +349,7 @@ class PunchplayAPI:
         if idempotency_key:
             headers['Idempotency-Key'] = idempotency_key
         if _pp_config.kodi_abort_requested():
-            # Kodi se inchide: nu mai pornim cereri noi (un request cu retry-uri
-            # 429 poate tine thread-ul viu minute intregi si blocheaza
-            # shutdown-ul invokerului).
+            # Kodi closing: start no new requests (429 retries block shutdown).
             return None
         _throttle()
         try:
@@ -745,9 +728,7 @@ class PunchplayAPI:
         return self._post(f'playback/{action}', data=body)
 
     def scrobble_start(self, media_type, tmdb_id, progress=0, season=None, episode=None, title=''):
-        # The session_id sent at start MUST match the one sent by
-        # pause/resume/progress/stop, otherwise the server rejects
-        # those events with 409 playback_state_conflict.
+        # session_id must match across events (else 409 conflict).
         _sess = ''
         try:
             with _PP_SESSIONS_LOCK:
@@ -1018,9 +999,7 @@ class PunchplayAPI:
         if season is not None and episode is not None:
             eps = [{'episodeNumber': int(episode)}]
             return self.log_episodes(tmdb_id, int(season), eps, title=title, year=year, watched_at=watched_at)
-        # Sezon intreg sau serial intreg: endpoint-ul de sezon NU accepta o lista
-        # goala de episoade ("episodes": [] nu inregistreaza nimic pe server),
-        # deci expandam episoadele din TMDb si logam per sezon, in bucati de max 100.
+        # Whole season/show: expand episodes from TMDb (empty list records nothing).
         wanted = None
         if season is not None and str(season) != '':
             wanted = [season]
@@ -1133,9 +1112,7 @@ class PunchplayAPI:
         if mt == 'movie':
             return self.clear_movie(tmdb_id)
         if episode is not None and str(episode) != '':
-            # Un singur episod: stergem DOAR entry-urile lui din istoric.
-            # ATENTIE: DELETE title/show/{id}/season/{N}/watch curata TOT sezonul,
-            # deci nu-l folosim niciodata pentru unwatch per episod.
+            # Single episode: delete only its entries (season DELETE wipes all).
             ids = self._find_history_episode_entries(tmdb_id, season, episode)
             if not ids:
                 xbmc.log(f'[PUNCHPLAY] unwatched episode: no history entry found for tmdb={tmdb_id} S{season}E{episode} (nothing deleted)', xbmc.LOGWARNING)

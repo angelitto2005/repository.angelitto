@@ -6,8 +6,8 @@ import xbmcgui
 import xbmcplugin
 import xbmc
 
-from resources.lib.core.config import ADDON as PROXIED_ADDON, PUNCHPLAY_COLOR, provider_color, provider_icon, provider_title, calendar_window_days, calendar_sort_flags
-from resources.lib.core.utils import select_ext_info_params, calendar_row_click_params, sort_calendar_items, calendar_context_menu, process_media_item, get_episode_air_stamp, prefetch_air_times, style_page_nav_item, next_page_label, PLUGIN_URL
+from resources.lib.core.config import ADDON as PROXIED_ADDON, PUNCHPLAY_COLOR, provider_color, provider_icon, provider_title, calendar_window_days, calendar_sort_flags, calendar_relative_label
+from resources.lib.core.utils import select_ext_info_params, calendar_row_click_params, sort_calendar_items, calendar_context_menu, process_media_item, get_episode_air_stamp, prefetch_air_times, style_page_nav_item, next_page_label, set_calendar_props, PLUGIN_URL, clean_episode_name, air_time_ahead
 
 PUNCHPLAY_ACTIONS = {
     'punchplay_menu',
@@ -243,8 +243,7 @@ def _view_account():
             _dur = f'{_mins} min'
     except Exception:
         _dur = ''
-    # segmente separate, fiecare cu tag-urile complet inchise (parserul Kodi
-    # afiseaza literal tag-urile cruzite/imbicate, ex. un [/B] orfan dupa hours)
+    # Separate segments, tags fully closed (Kodi shows broken tags literally).
     def _yn(_n):
         return f'[B][COLOR yellow]{_n}[/COLOR][/B]'
 
@@ -866,13 +865,15 @@ def _view_calendar():
                             'kind': kind, 'tag': it.get('tag') or '',
                             'show_title': it.get('title') or '', 'season': s, 'episode': e,
                             'ep_title': ne.get('name') or '', 'air_date': str(ne.get('airDate') or ne.get('air_date') or str(day.get('date'))[:10]),
+                            # PREMIERED uses the calendar day, not air_date.
+                            'cal_day': d.isoformat(),
                             'diff': (d - wnd['today']).days})
     if not entries:
         _empty('[No Calendar Events]')
         _end()
         return
     from resources.lib.core.config import IMG_BASE, BACKDROP_BASE, calendar_localized_label
-    from resources.lib.api.tmdb_api import set_metadata, _get_full_context_menu, _get_cached_details
+    from resources.lib.api.tmdb_api import set_metadata, _get_full_context_menu, _get_cached_details, tmdb_calendar_episode_images, calendar_motto_plot
     try:
         from resources.lib.providers.watched_provider import is_episode_watched as _wp_is_epw, is_movie_watched as _wp_is_mw, browse_command as _browse_cmd
     except ImportError:
@@ -946,32 +947,38 @@ def _view_calendar():
             show_title = cached_title if cached_latin else (db_title or 'Unknown Show')
         poster = f"{IMG_BASE}{cached.get('poster_path', '')}" if cached.get('poster_path') else ''
         fanart = f"{BACKDROP_BASE}{cached.get('backdrop_path', '')}" if cached.get('backdrop_path') else ''
+        if not poster and not fanart:
+            # Nothing cached (new titles): tile/hero would stay black.
+            try:
+                from resources.lib.api.tmdb_api import get_tmdb_item_details as _gdet
+                _det = _gdet(tid, 'movie' if is_movie else 'tv', lightweight=True) or {}
+                if not poster and _det.get('poster_path'):
+                    poster = f"{IMG_BASE}{_det['poster_path']}"
+                if not fanart and _det.get('backdrop_path'):
+                    fanart = f"{BACKDROP_BASE}{_det['backdrop_path']}"
+            except Exception:
+                pass
         plot = cached.get('overview', '') or ''
         if not is_movie:
             try:
                 plot = ep_overview_map.get((str(tid), int(en.get('season') or 0), int(en.get('episode') or 0)), '') or plot
             except Exception:
                 pass
+        plot = calendar_motto_plot(plot, cached)
         diff = en['diff']
-        try:
-            d = _dt.date.fromisoformat(str(en['air_date'])[:10])
-            date_label = calendar_localized_label(diff, d)
-        except:
-            date_label = str(en['air_date'])
-        # Ora de difuzare: PunchPlay o trimite in airDate, o folosim doar pe
-        # fereastra de azi (azi / maine). Nu se scrie in baza de date.
-        if -1 <= diff <= 1 and not is_movie:
+        date_label = calendar_relative_label(diff)
+        # Air time from airDate (today/tomorrow only, not stored).
+        if diff >= 0 and not is_movie:
             try:
                 _at = get_episode_air_stamp(tid, en.get('season'), en.get('episode'))[1]
-                if _at:
+                if _at and (diff > 0 or air_time_ahead(_at)):
                     date_label = f'{date_label} • {_at}'
             except Exception:
                 pass
         date_color = 'white' if diff == 0 else ('FF00FA9A' if diff < 0 else 'yellow')
-        # Categorii + culori ca pe site-ul PunchPlay:
-        # In Theaters = violet-300, Digital = amber-300, Anime = rose-300.
-        # Episoadele (normale / premiere / show nou) = toate acelasi emerald.
+        # Category colors as on PunchPlay (episodes all emerald).
         _pp_tag = str(en.get('tag') or '').lower()
+        ep_type_tag = ''
         if is_movie:
             if en.get('kind') == 'movie-digital':
                 cat_color, cat_badge = 'FFFCD34D', 'Digital'
@@ -980,16 +987,19 @@ def _view_calendar():
         else:
             cat_badge = ''
             _genres = (cached.get('genres') or []) if isinstance(cached, dict) else []
+            ep_type_tag = ''
             if any(isinstance(g, dict) and g.get('id') == 16 for g in _genres):
                 cat_color, cat_badge = 'FFFDA4AF', 'Anime'
             elif _pp_tag == 'series-premiere':
-                cat_color, cat_badge = 'FF6EE7B7', 'New Show'
+                # Premiere gets the episode-list badge, not text.
+                cat_color, cat_badge = 'FF6EE7B7', ''
+                ep_type_tag = 'series_premiere'
             elif _pp_tag == 'premiere':
-                cat_color, cat_badge = 'FF6EE7B7', 'Premiere'
+                cat_color, cat_badge = 'FF6EE7B7', ''
+                ep_type_tag = 'season_premiere'
             else:
                 cat_color = 'FF6EE7B7'  # episod normal: acelasi emerald
-        # Difuzat AZI: numele serialului + eticheta, galben bold.
-        # Numele episodului rmane lavanda FFCCCCFF (standardul din toate listele).
+        # Aired today: name+label bold yellow; episode name lavender.
         _today = (diff == 0)
         if is_movie:
             _tclr = 'yellow' if _today else cat_color
@@ -1007,14 +1017,57 @@ def _view_calendar():
                 ep_name = ep_name_map.get((str(tid), int(en.get('season') or 0), int(en.get('episode') or 0)), '') or en.get('ep_title')
             except Exception:
                 ep_name = en.get('ep_title')
+            ep_name = clean_episode_name(ep_name)
+            if not ep_name and en.get('episode'):
+                # Slot-only names: same 'Episode N' fallback as classic rows.
+                ep_name = 'Episode %d' % int(en['episode'])
             if ep_name:
                 display += f' - [B][I][COLOR FFCCCCFF]{ep_name}[/I][/COLOR][/B]'
-        if date_label:
-            _dclr = 'yellow' if _today else date_color
-            display += f' [COLOR {_dclr}] • [B]{date_label}[/B][/COLOR]'
+        # Data relativa nu se mai scrie in lista: PREMIERED (colorat) e sus.
+        if not is_movie:
+            try:
+                _tl_name = ep_name_map.get(
+                    (str(tid), int(en.get('season') or 0),
+                     int(en.get('episode') or 0)), '') or en.get('ep_title')
+                _tl_name = clean_episode_name(_tl_name)
+            except Exception:
+                _tl_name = ''
+            if not _tl_name and en.get('episode'):
+                _tl_name = 'Episode %d' % int(en['episode'])
         li = xbmcgui.ListItem(display)
         li.setProperty('cal_diff', str(diff))
-        li.setArt({'icon': poster, 'thumb': poster, 'poster': poster, 'fanart': fanart})
+        # Hero repeats relative label + category; calendar day wins for PREMIERED.
+        set_calendar_props(
+            li, diff,
+            cal_date=(str(en.get('cal_day') or en['air_date'])
+                      if (en.get('air_date') or en.get('cal_day')) else ''),
+            note=date_label if diff > 0 else '',
+            tag=cat_badge, tag_color='yellow' if _today else cat_color,
+            season=en.get('season') or 0, episode=en.get('episode') or 0,
+            episode_title=_tl_name if not is_movie else '', tile=not is_movie)
+        try:
+            if ep_type_tag:
+                li.setProperty('episode_type', ep_type_tag)
+        except Exception:
+            pass
+        _art = {'icon': poster, 'thumb': poster, 'poster': poster, 'fanart': fanart}
+        try:
+            from resources.lib.api.tmdb_api import _logo_from_details as _logo_for
+            _logo = _logo_for(cached)
+        except Exception:
+            _logo = ''
+        if _logo:
+            _art['clearlogo'] = _logo
+            _art['tvshow.clearlogo'] = _logo
+            _art['logo'] = _logo
+        if not is_movie:
+            _thumb, _landscape = tmdb_calendar_episode_images(
+                tid, en['season'], en['episode'], poster, fanart)
+            # No still: show fanart, not poster (tile/hero stay black).
+            _art['thumb'] = _thumb or _landscape or fanart or poster
+            if _landscape:
+                _art['landscape'] = _landscape
+        li.setArt(_art)
         if is_movie:
             watched = _wp_is_mw(tid)
             info = {'mediatype': 'movie', 'title': show_title}
@@ -1025,6 +1078,7 @@ def _view_calendar():
                 ep_name = ep_name_map.get((str(tid), int(en.get('season') or 0), int(en.get('episode') or 0)), '') or en.get('ep_title')
             except Exception:
                 ep_name = en.get('ep_title')
+            ep_name = clean_episode_name(ep_name)
             info = {'mediatype': 'episode', 'title': ep_name or ep_label, 'tvshowtitle': show_title,
                     'season': en['season'], 'episode': en['episode']}
         if plot:

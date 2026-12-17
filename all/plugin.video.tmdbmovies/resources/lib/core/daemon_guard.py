@@ -19,8 +19,7 @@ def install():
     original = threading.Thread.__init__
 
     def patched(self, *args, **kwargs):
-        # The hourglass is the bug, not the feature: nothing we start may hold
-        # Kodi open when the player is gone.
+        # Nothing we start may hold Kodi open at exit.
         kwargs['daemon'] = True
         original(self, *args, **kwargs)
 

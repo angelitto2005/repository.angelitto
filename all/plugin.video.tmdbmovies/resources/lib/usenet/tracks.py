@@ -15,8 +15,7 @@ ADD_MAPPING, ADD_TYPE, ADD_DATA = 0x41E4, 0x41E7, 0x41ED
 SIMPLE_BLOCK, BLOCK_GROUP, BLOCK = 0xA3, 0xA0, 0xA1
 DOVI_CONFIG = (0x64766343, 0x64767643)  # 'dvcC', 'dvvC': the Dolby Vision configuration record
 UNKNOWN = -1
-# Dolby Vision profile 7 (UHD Blu-ray) has an enhancement layer (EL) next to the picture: FEL carries real picture
-# data, MEL is almost empty. Measured over the first frames: the EL's share of the video bytes.
+# DV P7 EL share of video bytes: FEL carries picture, MEL is almost empty.
 MEL_BELOW, FEL_ABOVE, FRAMES_NEEDED = 0.01, 0.03, 4
 
 THREE = {"dut": "nl", "nld": "nl", "eng": "en", "ger": "de", "deu": "de", "fre": "fr", "fra": "fr", "spa": "es", "ita": "it",
@@ -251,8 +250,7 @@ def dolby(data, number, nal_size, start):
                 break
     except (ValueError, IndexError):
         pass
-    # what the Dolby Vision metadata itself says, as CoreELEC reads it (rc1.36: the size of the enhancement layer called
-    # a MEL release 'FEL': The Last of Us S02E01 MULTi VFi REMUX, CoreELEC played it as 'minimum enhancement layer')
+    # Trust DV metadata itself (CoreELEC rc1.36), not heuristics.
     said = set()
     for nal in share.get("rpu") or []:
         try:

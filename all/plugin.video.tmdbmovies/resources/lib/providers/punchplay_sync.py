@@ -190,8 +190,7 @@ def set_cached(key, data):
         pass
 
 def _is_punchplay_provider():
-    # Pe NUME, nu pe index: indecsii enum-ului se renumara o data (vezi remapul
-    # din watched_provider) si un '3' hardcodat ar insemna alt provider dupa reordonare.
+    # By name, not index (enum indexes get renumbered).
     try:
         from resources.lib.providers.watched_provider import get_provider
         return get_provider() == 'punchplay'
@@ -374,6 +373,8 @@ def drop_add_local(tmdb_id, title=''):
                        (str(tmdb_id), now, title or ''))
         _db_commit_retry(conn)
         conn.close()
+        from resources.lib.core.cache import notify_tvui_rows_changed
+        notify_tvui_rows_changed()
     except:
         pass
 
@@ -385,6 +386,8 @@ def drop_remove_local(tmdb_id):
         _db_exec_retry(c, "DELETE FROM punchplay_dropped WHERE tmdb_id=?", (str(tmdb_id),))
         _db_commit_retry(conn)
         conn.close()
+        from resources.lib.core.cache import notify_tvui_rows_changed
+        notify_tvui_rows_changed()
     except:
         pass
 
@@ -488,8 +491,7 @@ def restore_show(tmdb_id, media_type='show'):
     try:
         api = PunchplayAPI()
         mt = 'movie' if str(media_type).lower() == 'movie' else 'show'
-        # interact(show_status=None) OMITS the field server-side (no-op), so we
-        # must send {"showStatus": null} explicitly via clear_status.
+        # show_status=None omits the field server-side; send explicit null.
         res = api.clear_status(mt, tmdb_id, scope='title')
         xbmc.log(f'[PUNCHPLAY] Restore {mt} tmdb={tmdb_id}: {res}', xbmc.LOGINFO)
         if res is None:
@@ -650,6 +652,11 @@ def mark_as_watched_internal(tmdb_id, content_type, season=None, episode=None, n
         pass
     if refresh_ui:
         xbmc.executebuiltin('Container.Refresh')
+        try:
+            from resources.lib.core.cache import notify_tvui_rows_changed
+            notify_tvui_rows_changed()
+        except Exception:
+            pass
 
 def _sync_single_watched(tmdb_id, content_type, season=None, episode=None):
     try:
@@ -737,6 +744,11 @@ def mark_as_unwatched_internal(tmdb_id, content_type, season=None, episode=None,
         pass
     if refresh_ui:
         xbmc.executebuiltin('Container.Refresh')
+        try:
+            from resources.lib.core.cache import notify_tvui_rows_changed
+            notify_tvui_rows_changed()
+        except Exception:
+            pass
 
 def _sync_single_unwatched(tmdb_id, content_type, season=None, episode=None):
     try:
@@ -1193,10 +1205,7 @@ def _store_collection_snapshot(items, c):
     return len(rows)
 
 def _store_playback_snapshot(items, c):
-    # FIX "()" in In Progress: nu mai suprascriem metadatele locale (title/year/poster)
-    # cu randuri goale de pe server. Completam din itemul serverului sau din TMDb,
-    # pastram titlul/anul/posterul locale non-vida si resume-ul local in secunde exacte.
-    # 0. Snapshot local (playback_progress traieste in trakt_sync.db, nu in DB-ul PunchPlay)
+    # Never overwrite local metadata with empty server rows.
     local_meta = {}
     try:
         from resources.lib.providers import trakt_sync as _ts0
@@ -1540,9 +1549,7 @@ def _sync_up_next(api, c):
                     continue
                 _wc = get_watched_episodes_count(tid)
                 if _wc > 0:
-                    # Serial inceput, dar serverul nu l-a trimis in continue-watching
-                    # (ex: progresul vine dintr-un import de istoric facut DUPA sync).
-                    # Fara asta ar disparea complet din Up Next. Il calculam local.
+                    # Started show missing from continue-watching: compute locally.
                     try:
                         from resources.lib.api import tmdb_api as _ta2
                         from resources.lib.providers.trakt_sync import (_tmdb_next_unwatched as _nxtu2,
@@ -1571,11 +1578,7 @@ def _sync_up_next(api, c):
     except:
         pass
 
-    # === CORRECTIE LOCALA a episodului "urmator" ===
-    # PunchPlay poate propune un episod deja vizionat sau inapoi (Has Fallen:
-    # ultimul vizionat S02E3, serverul a propus S01E1). Pentru randurile care
-    # contrazic ultimul episod vizionat local, recalculam din sezonele TMDb,
-    # ca la Trakt/MDBList.
+    # Local next-episode correction (server may propose watched episodes).
     try:
         _stale = []
         for _r in rows:
@@ -1693,6 +1696,27 @@ def get_in_progress_tvshows_from_db():
         return rows
     except:
         return []
+
+def get_in_progress_movies_from_db():
+    """Filme in curs din tabela de playback PunchPlay (procent 0-100)."""
+    try:
+        _ensure_db()
+        conn = get_connection()
+        c = conn.cursor()
+        c.execute("""SELECT tmdb_id, progress, updated_at
+                     FROM punchplay_playback
+                     WHERE media_type='movie'
+                     AND (progress BETWEEN 1 AND 99 OR progress >= 1000000)
+                     ORDER BY updated_at DESC""")
+        rows = c.fetchall()
+        conn.close()
+    except:
+        return []
+    return [
+        {'id': str(r[0]), 'tmdb_id': str(r[0]), 'title': '', 'year': '',
+         'overview': '', 'progress': r[1] or 0, 'paused_at': r[2] or ''}
+        for r in rows if r[0]
+    ]
 
 def _precache_up_next(items):
     try:

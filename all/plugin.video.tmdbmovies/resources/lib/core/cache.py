@@ -41,9 +41,7 @@ class MainCache:
             self.dbcur.execute("""CREATE TABLE IF NOT EXISTS maincache 
                            (id text unique, data blob, expires integer)""")
             
-            # Modify table structure: add 'scanned_providers'
-            # If the table already exists without this column, the insert might error,
-            # so we try to add the column (simple migration)
+            # Migration: add scanned_providers if missing.
             self.dbcur.execute("""CREATE TABLE IF NOT EXISTS sources_cache 
                            (id text unique, streams blob, failed_providers text, scanned_providers text, sort_opt text, expires integer)""")
             
@@ -246,13 +244,7 @@ def get_fast_cache(key, fresh_only=False, version=None):
                 return cache_obj.get('items')
             if fresh_only:
                 return None
-            # FALLBACK "stale": daca ultima invalidare a fost un MARCAJ (nu un
-            # sync), lista veche e inca utilizabila. Altfel randarea ar trebui
-            # sa reconstruiasca lista de la zero (secunde bune de BusyDialog
-            # peste lista goala), doar pentru ca un film/serial tocmai a fost
-            # marcat. Bifa de vizionare e corectata la randare, din DB-ul
-            # local (vezi list_render._patch_watched_flags), deci ce se vedea
-            # e corect chiar daca lista e "veche".
+            # Stale fallback after a mark: old list renders, flags patched from DB.
             try:
                 _ss = float(window.getProperty("tmdbmovies_watched_stale_since") or 0)
                 if _ss > 0 and (time.time() - _ss) < UP_NEXT_STALE_MAX_S:
@@ -281,12 +273,7 @@ def set_fast_cache(key, items, version=None):
         window.setProperty(f"tmdbmovies_fast_{actual_key}", json.dumps(cache_obj))
     except: pass
 
-# Cat timp e servita lista "veche" dupa un marcaj, inainte de a fi reconstruita
-# oricum. Stale-while-revalidate tine containerul plin (fara pagina neagra), dar
-# NU poate permite ca episodul tocmai vizionat sa nu dispara niciodata. Dupa acest
-# prag: golirile de lista reince, iar randarea ignora cache-ul vechi.
-# Locuit in cache.py pentru ca clear_list_fast_cache() sa nu depinda de tmdb_api
-# (import circular); tmdb_api il importa pentru carpe-ul de corectitudine.
+# Stale window after a mark (kept here to avoid a tmdb_api import cycle).
 UP_NEXT_STALE_MAX_S = 30.0
 
 
@@ -445,10 +432,7 @@ def clear_list_fast_cache(force=False, stale_ok=False):
     Corectitudinea nu depinde de asta: carpe-ul din tmdb_api ignora cache-ul
     dupa prag, iar pre-randarea il rescrie imediat ce termina.
     """
-    # force=True: invalidam ORICE, chiar si in fereastra stale sau in timpul
-    # redarii. Folosit la oprirea din player, unde listele trebuie sa se
-    # reconstruiasca (bifa de vizionat sa apara imediat) - iar Up Next e
-    # pastrat separat, peste invalidare, ca sa nu produca pagina neagra.
+    # force: invalidate everything; Up Next is kept separately.
     if not force:
         if upnext_stale_active():
             return
@@ -459,28 +443,28 @@ def clear_list_fast_cache(force=False, stale_ok=False):
         window = xbmcgui.Window(10000)
         window.setProperty("tmdbmovies_fast_cache_version", str(time.time()))
         if stale_ok:
-            # Invalidare de la un marcaj: lista veche ramane utilizabila ca
-            # fallback (vezi get_fast_cache), ca randarea sa nu devina o
-            # reconstructie completa.
+            # Mark invalidation: old list stays usable as fallback.
             window.setProperty("tmdbmovies_watched_stale_since", str(time.time()))
         else:
-            # Invalidare normala (sync, setari): lista veche NU mai poate fi
-            # servita, continutul s-a schimbat real.
+            # Normal invalidation: old list must not be served.
             window.clearProperty("tmdbmovies_watched_stale_since")
     except: pass
+
+
+def notify_tvui_rows_changed():
+    """Semnal pentru interfata TV: listele curente trebuie reincarcate."""
+    try:
+        import xbmcgui
+        xbmcgui.Window(10000).setProperty('tmdbmovies_tv_rows', str(time.time()))
+    except Exception:
+        pass
 
 
 def clear_all_fast_cache(force=False):
     try:
         import xbmcgui
         window = xbmcgui.Window(10000)
-        # Fereastra stale-while-revalidate (vezi clear_list_fast_cache): versiunea
-        # de LISTE se pastreaza, ca lista veche sa poata fi randata imediat dupa
-        # un marcaj. Metadatele (RAM) se invalideaza oricum - nu produc pagina
-        # neagra, doar re-fetch. Fara asta, cele ~22 de apeluri din toate modulele
-        # (sync, ghost scraper, warm-up) goleau lista pe la gardul din
-        # clear_list_fast_cache, iar randarea de la intoarcerea din playercadea din
-        # cache la build complet - BusyDialog peste lista.
+        # Keep the list version in the stale window so renders stay instant.
         _stale = (not force) and (upnext_stale_active() or _playback_active())
         if not _stale:
             window.setProperty("tmdbmovies_fast_cache_version", str(time.time()))
@@ -502,9 +486,7 @@ def _ensure_ram_cache_ver():
         pass
 
 
-# =============================================================================
-# RAM META CACHE (Window Properties) — instant between plugin calls
-# =============================================================================
+# RAM meta cache (Window Properties).
 _RAM_WINDOW = None
 
 def _get_ram_window():
@@ -568,9 +550,7 @@ def ram_cache_clear_all():
     except:
         pass
 
-# =============================================================================
-# GLOBAL RAM META POOL (Python dict — no Window Property size limits)
-# =============================================================================
+# Global RAM meta pool (plain dict).
 _RAM_META_POOL = {}
 _RAM_META_POOL_MAX = 500
 

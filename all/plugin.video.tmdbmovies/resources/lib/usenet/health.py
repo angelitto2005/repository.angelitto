@@ -54,16 +54,32 @@ def _ttl(key, value):
     return OK_TTL
 
 
+_LOAD_CACHE = {'path': None, 'mtime': None, 'data': None}
+
+
 def _load():
     path = config.data_file('usenet_health.json')
     if not path:
         return {}
     try:
-        with open(path, encoding='utf-8') as handle:
-            data = json.load(handle)
-        return data if isinstance(data, dict) else {}
+        mtime = os.stat(path).st_mtime
     except Exception:
         return {}
+    cached = _LOAD_CACHE
+    if (cached['path'] == path and cached['mtime'] == mtime
+            and cached['data'] is not None):
+        return cached['data']
+    try:
+        with open(path, encoding='utf-8') as handle:
+            data = json.load(handle)
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        data = {}
+    cached['path'] = path
+    cached['mtime'] = mtime
+    cached['data'] = data
+    return data
 
 
 def _save(data):
@@ -79,7 +95,14 @@ def _save(data):
             json.dump(kept, handle)
         os.replace(temp, path)
     except Exception:
-        pass
+        _LOAD_CACHE['data'] = None
+        return
+    try:
+        _LOAD_CACHE['path'] = path
+        _LOAD_CACHE['mtime'] = os.stat(path).st_mtime
+        _LOAD_CACHE['data'] = kept
+    except Exception:
+        _LOAD_CACHE['data'] = None
 
 
 def cached(key):

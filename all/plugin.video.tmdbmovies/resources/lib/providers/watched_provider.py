@@ -13,17 +13,7 @@ import xbmcvfs
 
 from resources.lib.core.config import ADDON, ADDON_PATH, MDBLIST_API_URL, kodi_abort_requested
 
-# =============================================================================
-# REMAPARE ONE-TIME A INDEXULUI DE PROVIDER (v1 -> v2)
-# =============================================================================
-# Kodi salveaza un enum ca INDEX in lista de values. Ordinea veche (v1) era
-# trakt=0, mdblist=1, simkl=2, punchplay=3, local=4; ordinea noua (v2) e
-# local=0, trakt=1, mdblist=2, simkl=3, punchplay=4 (Local primul + default).
-# Fara remapare, reordonarea ar schimba silenios providerul fiecarui user
-# existent (0 = Trakt ar deveni Local). Remapul e DOAR o renumerotare: nu
-# comuta pe nimeni, nu porneste sync-uri, nu da notificari.
-# ATENTIE (downgrade): daca revii vreodata la fisierele vechi (v1), sterge manual
-# provider_index_v2 din setarile addonului, altfel indicii ramin renumarati.
+# One-time provider index remap v1->v2 (renumber only; see provider_index_v2).
 _PROVIDERS_V1 = ('trakt', 'mdblist', 'simkl', 'punchplay', 'local')
 _provider_index_migrated = False          # memo de proces (hot path: o citire de atribut)
 _provider_index_lock = threading.Lock()
@@ -67,8 +57,7 @@ def _provider_claim_age(_claim):
 
 def _provider_index_remap_once():
     """Un singur pas de remapare v1 -> v2 (vezi contractul de mai sus)."""
-    # 1. Stampila persistenta (supravietuieste restartului) sau claim-ul 'done' din
-    #    sesiunea curenta (RAM, Window 10000) -> deja remapat.
+    # 1. Persistent stamp or session 'done' claim: already remapped.
     if (ADDON.getSetting(_PROVIDER_INDEX_STAMP) or '') == 'true':
         return
     _win = None
@@ -80,8 +69,7 @@ def _provider_index_remap_once():
     _claim = _provider_claim_state(_win)
     if _claim == 'done':
         return
-    # 2. Alt proces remapeaza chiar acum (claim proaspat): astept max 10 x 150ms ca
-    #    sa prind valoarea finala, apoi il las pe el (nu dublez remapul).
+    # 2. Another process remapping now: wait briefly, do not double-remap.
     if _claim:
         _age = _provider_claim_age(_claim)
         if _age is not None and _age < _PROVIDER_INDEX_CLAIM_STALE:
@@ -95,17 +83,12 @@ def _provider_index_remap_once():
                 if (ADDON.getSetting(_PROVIDER_INDEX_STAMP) or '') == 'true':
                     return
             return
-    # 3. Fara alegere anterioara salvata (instalare noua / setting nefolosit): valoarea
-    #    vine din default-ul XML, care e deja Kodi (Local) -> doar stampila.
+    # 3. No saved choice: XML default is already Local, just stamp.
     if not _provider_setting_was_saved():
         _provider_index_stamp(_win)
         _provider_index_claim_done(_win)
         return
-    # 4. Renumar. Stampila se scrie PRIMA: un crash intre cele doua setSetting-uri
-    #    lasa valoarea veche interpretata in schema noua (o fereastra de doua scrieri,
-    #    acceptata deliberat) - ordinea inversa ar DUBLA remaparea (0 -> 2: Trakt ar
-    #    ajunge Simkl). Claim-ul se pune inainte, ca alt proces sa astepte, nu sa citeasca
-    #    o valoare pe jumatate mutata.
+    # 4. Renumber: stamp first (reverse order would double-remap), claim before.
     if _win is not None:
         try:
             import time as _t
@@ -116,8 +99,7 @@ def _provider_index_remap_once():
         _provider_index_stamp(_win)
         _provider_index_renumber()
     finally:
-        # 'done' abia ACUM: un alt proces care astepta trebuie sa vada valoarea deja
-        # renumarata, nu stampila scrisa peste valoarea veche.
+        # 'done' only now (waiters must see the renumbered value).
         _provider_index_claim_done(_win)
 
 
@@ -135,10 +117,7 @@ def _provider_index_renumber():
         _name = _PROVIDERS_V1[_old]
     else:
         _name = 'local'
-        # Diagnostic pentru suport: valoare corupta (non-numerica) SAU in afara
-        # intervalului -> Kodi (Local). Se scrie o singura data (remapul ruleaza o
-        # data). Valoarea goala e "niciodata ales" (cazul normal pe profilele noi,
-        # unde guardul N1 a sarit oricum peste remapare) -> fara zgomot in log.
+        # Corrupt/out-of-range value: log once, fall back to Local (no noise if empty).
         if _old is not None or str(_raw).strip() != '':
             try:
                 xbmc.log('[TMDb Movies] Provider index %s: %r -> Kodi (Local).'
@@ -210,9 +189,7 @@ def _migrate_provider_index():
 def _get_provider_raw():
     # Ordinea de pe disc e cea din _PROVIDERS_V1 pana la remapul one-time (lazy, aici).
     _migrate_provider_index()
-    # Valoare lipsa / non-numerica / in afara intervalului -> 'local' (indexul 0):
-    # singurul provider fara retea, deci nu poate ramane mort (e si default-ul din
-    # settings.xml). Golul cade pe ramura de exceptie, nu pe '0' = Trakt + pop-up.
+    # Missing/bad value -> 'local' (only provider that cannot be dead).
     try:
         idx = int(ADDON.getSetting('watched_status_provider') or '')
     except Exception:
@@ -223,16 +200,10 @@ def clear_cache():
     """No-op pastrat pentru compatibilitate (nu mai exista cache de invalidat)."""
     pass
 
-# Flag de modul: cand e True, _invalidate_fast_cache() NU sterge lista, pentru
-# orice subapel facut in timpul unui dispatch_mark_watched(defer_cache_clear=True).
-# Mai robust decat sa thread-Parametrul prin fiecare semnatura intermediara
-# (dispatch -> mark_watched_on_providers -> _fanout_mark -> ...).
+# Defer flag: fast-cache invalidation suppressed during mark dispatch.
 _DEFER_CACHE_CLEAR = {'on': False, 'at': 0.0}
 
-# Deferul trebuie sa acopere doar marcarea + pornirea pre-randarii (sub 2s).
-# Ca boolean simplu, ramanea True cand procesul Python era reutilizat (RLI) si
-# nu mai venea niciun dispatch cu defer=False - blocand invalidarile urmatoare.
-# Ca fereastra de timp, se auto-stinge si nu poate bloca nimic la nesfarsit.
+# Defer is a time window (<2s), not a flag (RLI reuse would pin it).
 _DEFER_WINDOW_S = 60.0
 
 
@@ -280,8 +251,7 @@ def _rebuild_upnext_after_mark(content_type):
         import threading as _th_u
         import time as _t
         from resources.lib.core.list_render import _prebuild_both_variants
-        # min_ts: asteapta ca daemonul providerului sa scrie randul nou, ca
-        # pre-randarea sa nu construiasca lista cu randul vechi
+        # min_ts: wait for the provider daemon's fresh row.
         _min_ts = _t.time() - 0.05
         _th_u.Thread(target=_prebuild_both_variants, args=(_min_ts,), daemon=True).start()
     except Exception:
@@ -317,12 +287,7 @@ def _watch_upnext_visible(max_wait=45.0):
             _folder = (_x.getInfoLabel('Container.FolderPath') or '').lower()
         except Exception:
             return
-        # Toate modurile de folder Up Next, nu doar 'up_next'/'next_episodes':
-        # mdblist_upnext / simkl_upnext / punchplay_upnext lipseau din verificare,
-        # deci pentru providerii care folosesc acele foldere supraveghetorul nu se
-        # declansa NICIODATA (al treilea loc cu aceeasi lista incompleta de moduri).
-        # Tokenii vin din list_render.upnext_variant_from_path (sursa unica); daca
-        # importul nu merge, ramine verificarea pe substring, cu 'upnext' adaugat.
+        # All Up Next folder modes (tokens from list_render, single source).
         _is_upnext = ('up_next' in _folder or 'upnext' in _folder or 'next_episodes' in _folder)
         try:
             from resources.lib.core.list_render import upnext_variant_from_path as _variant_of
@@ -388,9 +353,7 @@ def _invalidate_fast_cache(defer=False, keep_upnext=False, snap=None):
     marcajele de FILM - lista Up Next e despre episoade de serial, deci un
     film marcat nu o schimba, iar invalidarea globala o stergea oricum.
     """
-    # Setul de "complet vizionate" se goleste MEREU (e derivat din acelasi DB
-    # care tocmai s-a modificat); altfel un serial nou complet vizionat ar
-    # ramane fara bifa pana la urmatorul build.
+    # Fully-watched set always cleared (derived from the just-changed DB).
     try:
         clear_fully_watched_cache()
     except:
@@ -398,10 +361,7 @@ def _invalidate_fast_cache(defer=False, keep_upnext=False, snap=None):
     _snap = None
     _defer = bool(defer or _defer_active())
     if _defer:
-        # Marcam lista ca "veche": o servim ca stale ca sa nu ramanem cu container
-        # negru, dar NU la nesfarsit. Carpe-ul din tmdb_api (UP_NEXT_STALE_MAX_S)
-        # ignora cache-ul dupa acel interval, deci corectitudinea e garantata
-        # chiar daca pre-randarea nu reuseste sa rescrie lista.
+        # Mark list stale (served briefly; tmdb_api cap guarantees correctness).
         try:
             import time as _t
             import xbmcgui as _xg
@@ -409,21 +369,10 @@ def _invalidate_fast_cache(defer=False, keep_upnext=False, snap=None):
         except Exception:
             pass
     if keep_upnext and _snap is None:
-        # Pastram Up Next peste invalidare: un marcaj de FILM nu schimba
-        # lista de episoade, deci nu are rost sa o reconstruim (masurat:
-        # deschiderea Up Next dupa un unwatch de film reconstruia 13.8s).
-        #
-        # ATENTIE la ordine: providerii (mark_as_watched_internal) apeleaza
-        # clear_list_fast_cache() in worker, INAINTE de invalidarea de aici.
-        # Daca am face snapshotul aici, am prelua deja cache-ul gol. De aceea
-        # _fanout_mark ia snapshotul INAINTE sa porneasca workerii si il
-        # transmite prin parametrul snap.
+        # Keep Up Next across invalidation (snapshot taken before workers run).
         _snap = _snapshot_upnext()
         if not _snap:
-            # Cache-ul era deja gol (o golire anterioara l-a sters). Fara
-            # copie, lista Up Next ar ramane rece pana la urmatoarea
-            # constructie. O reconstruim in fundal - cu datele proaspete,
-            # ca prima deschidere sa fie instanta.
+            # Cache already empty: rebuild in background with fresh data.
             try:
                 import threading as _th_r
                 from resources.lib.core.list_render import _prebuild_both_variants
@@ -432,11 +381,7 @@ def _invalidate_fast_cache(defer=False, keep_upnext=False, snap=None):
                 pass
     try:
         from resources.lib.core.cache import clear_list_fast_cache
-        # stale_ok=True: lista veche ramane utilizabila ca fallback (vezi
-        # cache.get_fast_cache), deci randarea e instantana. Bifa de vizionare
-        # e corectata la randare, din DB-ul local (list_render._patch_watched_flags),
-        # deci ce se vedea e corect chiar daca lista e "veche". Dupa 30s
-        # fallback-ul expira si lista se reconstruieste normal.
+        # stale_ok: old list renders instantly, tick patched at render (30s cap).
         clear_list_fast_cache(force=_defer, stale_ok=_defer)
     except:
         pass
@@ -501,8 +446,7 @@ def widget_refresh_after(delay=2.5):
     Intarzierea + garzile evita exact race-ul documentat: UpdateLibrary in
     aceeasi secunda cu Container.Refresh a produs crash in CDirectoryCache.
     """
-    # Pe Estuary nu exista widgeturi de reincarcat: fara gardul asta, scriptul
-    # RunPlugin ar astepta 2.5s+ degeaba la fiecare "Delete Resume".
+    # Estuary has no widgets to reload (skip the pointless 2.5s wait).
     if not widget_refresh_enabled():
         return
     try:
@@ -579,18 +523,7 @@ def _prebuild_upnext_cache(container_path='', min_ts=0.0, warm_only=False, varia
     except Exception:
         variant = ''
     if variant not in ('tmdb', 'provider'):
-        # NU mai renuntam. Construim lista Up Next oricum, ca sa fie gata
-        # pentru momentul in care userul o deschide.
-        #
-        # Motivul (masurat): la marcarea unui FILM, cache-ul Up Next era
-        # invalidat (invalidarea e globala) si pre-randarea de la stop era
-        # sarita - pentru ca lista vizibila nu era Up Next. Cand userul
-        # deschidea Up Next peste 30s, cache-ul pierduse fallback-ul si lista
-        # se reconstruia de la zero: 14.5s de BusyDialog pe un device lent.
-        #
-        # Varianta: cea randata ultima data daca o stimem (upnext_view), altfel
-        # cea a providerului activ. Re-randarea (Container.Refresh) ramane
-        # conditionata de lista vizibila - vezi blocul de mai jos.
+        # Always build Up Next (a movie mark's global invalidation cost 14.5s).
         try:
             from resources.lib.core.utils import log
             _path = container_path or '(gol)'
@@ -600,10 +533,7 @@ def _prebuild_upnext_cache(container_path='', min_ts=0.0, warm_only=False, varia
                 _v = _xg.Window(10000).getProperty('tmdbmovies.upnext_view') or '(gol)'
             except Exception:
                 pass
-            # Ultima varianta folosita de user (persistata in setari) - daca
-            # o stimtem, e mai bine decat o ghicitura: o ghicitura gresita
-            # construia lista gresita, iar deschiderea celei reale reconstruia
-            # tot de la zero (masurat: 8.7s pe Android).
+            # Last user variant from settings beats a wrong guess (8.7s rebuild).
             try:
                 from resources.lib.core.list_render import get_last_upnext_variant
                 _last = get_last_upnext_variant()
@@ -617,12 +547,7 @@ def _prebuild_upnext_cache(container_path='', min_ts=0.0, warm_only=False, varia
     try:
         if min_ts:
             import time as _t
-            # Plafon 8s (era 3.0s). Calea de marcaj scrie acum randul SINCRON
-            # (_recompute_provider_row), deci in cazul normal asteptarea se
-            # termina instant; plafonul acopera doar cazul in care rescrierea
-            # sincrona a esuat si randul vine de la daemonul providerului.
-            # 8s x 2 variante = 16s, sub plafonul de 25s al safety pass-ului,
-            # care oricum asteapta build-ul variantei vizibile.
+            # 8s cap (mark path writes synchronously; cap covers daemon fallback).
             _cap = 8.0
             _end = _t.time() + _cap
             while _upnext_row_updated_stamp() < min_ts and _t.time() < _end:
@@ -637,20 +562,12 @@ def _prebuild_upnext_cache(container_path='', min_ts=0.0, warm_only=False, varia
                     pass
         params = {'use_tmdb': 'true'} if variant == 'tmdb' else {}
         from resources.lib.api import tmdb_api
-        # WARM_ONLY: doar cache-urile. Nu ne atingem de _PREBUILD['busy'] si nici de
-        # proprietatea prebuild_busy: randarea reala n-are de ce sa astepte un
-        # warm-up, iar asta era intentionat de la inceput.
+        # warm_only: caches only, never touch the busy flags.
         if warm_only:
             tmdb_api.get_next_episodes(params, warm_only=True)
             return True
         if _PREBUILD['busy']:
-            # allow_pending=False: apelantul e OPORTUNIST si stie ca altcineva
-            # construieste deja. Fara asta, threadul de dupa stop din player si
-            # ciclul de la marcaj se otravesc reciproc: pierzatorul seteaza
-            # `pending`, iar cistigatorul face o tura in plus si rescrie EXACT
-            # aceeasi lista (log 23:34: tmdb 05.02 + tmdb 05.45, apoi provider).
-            # 0.2-0.5s irositi per marcaj pe Windows, mai mult pe Android -
-            # si fara nicio schimbare de continut (aceleasi randuri din DB).
+            # allow_pending=False: opportunistic caller (no duplicate builds).
             if allow_pending:
                 _PREBUILD['pending'] = True
             return False
@@ -660,29 +577,30 @@ def _prebuild_upnext_cache(container_path='', min_ts=0.0, warm_only=False, varia
             _xg.Window(10000).setProperty('tmdbmovies.prebuild_busy', 'true')
         except Exception:
             pass
-        # Pre-randarea ruleaza PE TOATE dispozitivele, chiar si lente. Motivul
-        # pentru care o saram (sa nu compita cu randarea) nu mai exista: cu
-        # stale-while-revalidate randarea e un cache-hit de ~200ms si nu consuma
-        # practic nimic, deci backgroundul nu se mai ciocneste cu nimic.
-        # Corectitudinea e garantata de carpe-ul de 30s de mai jos (stale_since),
-        # nu de faptul ca o sarim.
+        # Defer build while TV searches/prepares (GUI starvation wedges the player).
+        try:
+            import xbmcgui as _xgd
+            import time as _td
+            _wait_deadline = _td.time() + 60.0
+            while _td.time() < _wait_deadline:
+                _wd = _xgd.Window(10000)
+                if (_wd.getProperty('tmdbmovies.searching') != '1'
+                        and _wd.getProperty('tmdbmovies.play_resolving') != '1'):
+                    break
+                _td.sleep(0.4)
+        except Exception:
+            pass
+        # Pre-render runs on all devices (renders are ~200ms cache hits).
         try:
             from resources.lib.core.utils import log
             _last_ms = float(tmdb_api.get_last_next_build_ms() or 0)
             log(f"[UP NEXT] pre-randare pornita (varianta {variant}, ultimul build {_last_ms:.0f}ms)")
         except Exception:
             pass
-        # Daca randarea reala ruleaza acum, _list_build_wait aici NU construieste
-        # in paralel: asteapta cache-ul ei (sau preia daca ea moare).
+        # Real render running: wait for its cache instead of building parallel.
         while True:
             _PREBUILD['pending'] = False
-            # Alt apelant (player-ul isi porneste propria pre-randare, calea de
-            # marcaj porneste amindoua variantele) a rescris DEJA aceasta
-            # varianta dupa ultimul marcaj. Al doilea build al aceleiasi liste
-            # e munca irosita: log real 15:24:19.325 si 15:24:21.014 = doua
-            # build-uri provider la acelasi stop (~1-2s pe Windows, 10-16s pe
-            # Android). Stampul e momentul CITIRII randurilor, deci "proaspat"
-            # chiar inseamna continut de dupa marcaj.
+            # Variant already rebuilt post-mark: a second build is wasted work.
             _tgt_pre = 0.0
             _built_at = None
             try:
@@ -702,11 +620,7 @@ def _prebuild_upnext_cache(container_path='', min_ts=0.0, warm_only=False, varia
             tmdb_api.get_next_episodes(params, cache_only=True)
             if not _PREBUILD['pending']:
                 break
-        # Re-randarea exista DOAR ca sa corecteze lista "veche" pe care containerul
-        # a servit-o dupa un marcaj. Daca nu s-a deschis fereastra stale (nimic
-        # marcat), nu e nimic de corectat si Container.Refresh ar fi gratuit -
-        # ba chiar daunator: pe calea de incalzire de la 85% s-a declansat astfel
-        # IN TIMPUL REDARII (fereastra neagra + BusyDialog).
+        # Re-render only corrects the stale list; no mark = nothing to fix.
         try:
             from resources.lib.core.cache import upnext_stale_since as _read_ss
             _ss = _read_ss()
@@ -720,11 +634,7 @@ def _prebuild_upnext_cache(container_path='', min_ts=0.0, warm_only=False, varia
                 pass
             return True
 
-        # La stop, refreshul listei apartine safety pass-ului din player: el
-        # asteapta sa termine build-ul de aici si abia apoi re-randeaza.
-        # Altfel pornesc DOUA refresh-uri la 0.2-1s unul de altul: al nostru
-        # prinde cache-ul inca vechi (build-ul abia incepe) si lista ramane
-        # pe randul vechi pina la urmatorul build (log 22:52:27).
+        # At stop the safety pass owns the refresh (waits for this build).
         try:
             import time as _tp
             import xbmcgui as _xgp
@@ -739,17 +649,7 @@ def _prebuild_upnext_cache(container_path='', min_ts=0.0, warm_only=False, varia
                 pass
             return True
 
-        # STALE-WHILE-REVALIDATE: lista a fost servita "veche" la revenire, ca
-        # containerul sa nu ramana negru. Acum cache-ul contine datele noi.
-        #
-        # ATENTIE - CRASH pe Android: prima varianta pornea Container.Refresh imediat
-        # din thread de fundal si a corupt containerul (fereastra goala + crash).
-        # In log, ultimele doua randuri erau chiar:
-        #   [UP NEXT] lista rescinsa in fundal, re-randare instant
-        #   CGUIMediaWindow::OnMessage - updating in progress
-        # Deci: intarziere de asentare, asteptam sa se linisteasca containerul,
-        # verificare de abort, si ne oprim daca tot se actualizeaza. Nu fortam.
-        # Replica garzile din player._safety_refresh, care sunt stabile.
+        # Stale-while-revalidate: settle delay + player._safety_refresh guards.
         try:
             from resources.lib.core.cache import UP_NEXT_STALE_MAX_S as _STALE_MAX
         except Exception:
@@ -757,26 +657,12 @@ def _prebuild_upnext_cache(container_path='', min_ts=0.0, warm_only=False, varia
         try:
             import time as _t
             import xbmc as _x
-            # 0. Daca lista vizibila NU e Up Next, re-randarea noastra nu are ce
-            #    corecta: ar redesena orice alta lista (ex. Trending) fara sa
-            #    schimbe nimic, doar cu o rotita busy in plus. Cache-ul e scris
-            #    oricum, deci lista Up Next va fi corecta cand o deschizi.
-            #    (Masurat: userul era in Trending, iar re-randarea a redesenat
-            #    Trending cu 0.7s de BusyDialog pentru nimic.)
+            # 0. Visible list is not Up Next: nothing for this re-render to correct.
             try:
                 _folder = (_x.getInfoLabel('Container.FolderPath') or '').lower()
             except Exception:
                 _folder = ''
-            # NU se restrictioneaza la lista Up Next: re-randarea este si
-            # MECANISMUL DE REPARARE al listei vizibile. Daca refreshul imediat
-            # al playerului a picat in fereastra in care fereastra media se
-            # re-initializeaza, lista ramane corupta (goala, sau titluri dublate
-            # cu thumbnail in fata numelui). Re-randarea de la +5-8s o
-            # reconstruieste corect. Fara ea, utilizatorul trebuie sa iasa si sa
-            # intre din nou in lista.
-            #
-            # 1. Asetare: dialogul de binge tocmai s-a inchis, containerul inca se
-            # rearanjeaza. 2s e suficient si nu se simte.
+            # Repair path for a list corrupted in the media re-init window.
             _settle = _t.time() + 2.0
             while _t.time() < _settle:
                 try:
@@ -799,8 +685,7 @@ def _prebuild_upnext_cache(container_path='', min_ts=0.0, warm_only=False, varia
                 except Exception:
                     break
                 _t.sleep(250)
-            # 3. Daca tot se actualizeaza, nu insistam: e mai bine o lista
-            #    veche decat un container corupt. Ramane carpe-ul de 30s.
+            # 3. Still updating: old list beats a corrupt container.
             try:
                 if _x.getCondVisibility('Container.IsUpdating'):
                     from resources.lib.core.utils import log
@@ -854,15 +739,12 @@ def _upnext_refresh_now():
         import xbmcgui
         import time
         _w = xbmcgui.Window(10000)
-        # Semnal pentru pre-randarea din player: am fost chemati dupa o rescriere
-        # de rand, deci lista din cache poate fi construita cu date noi.
+        # Signal for player pre-render: cache may now hold fresh data.
         try:
             _w.setProperty('tmdbmovies.upnext_row_updated', str(time.time()))
         except Exception:
             pass
-        # Gardele se citesc PRIMele, fara nicio lucru greu: daca un dialog modal
-        # (binge/autoplay/rating) sau playerul e deschis, NU randam nimic acum:
-        # randarea in spatele dialogului se vedea ca un flash de lista.
+        # Guards first: modal dialog/player open means render nothing now.
         try:
             _b = float(_w.getProperty('tmdbmovies.binge_open') or 0)
         except Exception:
@@ -874,13 +756,7 @@ def _upnext_refresh_now():
                 return False
         except Exception:
             pass
-        # Un stop tocmai s-a intamplat: re-randarea listei apartine safety
-        # pass-ului din player, care asteapta sa se aseze fereastra media si
-        # build-ul. Aici NU re-randam, oricine ne-ar chema. Motivul e un dump
-        # real (16:53:47): dupa ce s-a inchis dialogul de binge, un refresh
-        # pornit din thread-ul de reincercare a aterizat la ~70ms, exact cit
-        # GUI-ul demonta dialogul, si Kodi a crapat in CDirectory::GetDirectory
-        # copiind o lista nula.
+        # Just stopped: the player safety pass owns the re-render.
         try:
             _stop_pend = float(_w.getProperty('tmdbmovies.stop_refresh_pending') or 0)
         except Exception:
@@ -889,9 +765,7 @@ def _upnext_refresh_now():
             return False
         try:
             if xbmc.getCondVisibility('System.HasModalDialog'):
-                # Dialog modal deschis: randarea in spatele lui s-ar vedea ca
-                # un flash de lista. Dar renuntarea definitiva face ca lista sa
-                # para reimprospatata -> programam re-incercare + notificare.
+                # Modal open: schedule a retry instead of rendering behind it.
                 try:
                     _schedule_pending_refresh()
                     _notify_upnext_refresh_pending()
@@ -901,8 +775,7 @@ def _upnext_refresh_now():
         except Exception:
             pass
         if _on_home_widget():
-            # Home sau containerul altui addon: pe Home re-randeaza widget-urile
-            # din skin (Container.Refresh nu le atinge), in rest nu ne apartine.
+            # Home/other addon container: skin widgets need UpdateLibrary.
             if xbmc.getInfoLabel('Container.FolderPath'):
                 return False
             widget_refresh()
@@ -910,9 +783,7 @@ def _upnext_refresh_now():
         _cp = xbmc.getInfoLabel('Container.FolderPath') or ''
         if _cp and 'plugin.video.tmdbmovies' not in _cp.lower():
             return False
-        # Containerul se incarca deja: refresh-ul ar cadea in mijlocul unei
-        # re-randari si ar randa iar o lista pe jumatate construita. Lista care
-        # se incarca isi citeste oricum cache-ul proaspat la final.
+        # Container already loading: it reads the fresh cache at the end.
         try:
             if xbmc.getCondVisibility('Container.IsUpdating'):
                 return False
@@ -960,10 +831,7 @@ def _schedule_pending_refresh():
             except Exception:
                 break
             _t2.sleep(0.5)
-        # Dialogul tocmai s-a inchis: lasa GUI-ul sa-l demonteze inainte de a
-        # cere o re-randare. Un Container.Refresh in acele prime zeci de
-        # milisecunde a crapat Kodi in CDirectory::GetDirectory (dump
-        # 16:53:47, la 70ms dupa "Buton apasat").
+        # Dialog just closed: let the GUI dismantle it before re-rendering.
         _t2.sleep(1.0)
         try:
             import xbmc as _x2
@@ -1008,22 +876,15 @@ def browse_command(url):
         pass
     return 'Container.Update(%s)' % url
 
-# Ordinea canonica din settings.xml (enum watched_status_provider):
-# local=0, trakt=1, mdblist=2, simkl=3, punchplay=4.
-# NU se schimba niciodata fara o remapare one-time (vezi _migrate_provider_index):
-# .index() scrie inapoi in setarea Kodi, deci ordinea asta E contractul cu discul.
+# Canonical enum order (contract with disk; remap required to change).
 PROVIDERS_ALL = ('local', 'trakt', 'mdblist', 'simkl', 'punchplay')
 # Tintele ONLINE (fanout), derivate - fara al doilea tuplu hardcodat.
 PROVIDERS_ONLINE = tuple(p for p in PROVIDERS_ALL if p != 'local')
 
 _WATCHED_MARK_PROVIDERS = PROVIDERS_ONLINE  # tintte ONLINE (fanout)
-# NOTE fanout: local nu e in _WATCHED_MARK_PROVIDERS (nu e tintta de retea). Cind
-# activul e local, scrierea merge pe traseul "active provider" din dispatch_mark_*;
-# cind activul e online si userul bifeaza watched_mark_local in Custom selection,
-# dispatch_mark_* adauga local explicit (util pt. migrare ulterioara spre Local).
+# Local is not a fanout target; dispatch adds it explicitly when requested.
 
-# Culorile providerilor vin din config (sursa unica de adevar); PUNCHPLAY_COLOR
-# ramane in config pentru compatibilitate cu importurile existente.
+# Provider colors live in config (single source; alias kept for imports).
 from resources.lib.core.config import PROVIDER_COLORS as _CFG_PROVIDER_COLORS, PROVIDER_ICONS as _CFG_PROVIDER_ICONS, provider_title as _cfg_provider_title
 
 _WATCHED_MARK_COLORS = {p: _CFG_PROVIDER_COLORS[p] for p in ('trakt', 'mdblist', 'simkl', 'punchplay', 'local')}
@@ -1119,8 +980,7 @@ def _mark_targets():
     prov = _get_provider_raw()
     if prov in connected and prov not in targets:
         targets.append(prov)
-    # Ordine stabila; 'local' poate fi in targets (scris pe traseu separat in dispatch,
-    # nu prin fanout-ul online).
+    # Stable order; 'local' may be in targets (separate dispatch path).
     return [p for p in PROVIDERS_ALL if p in targets]
 
 
@@ -1208,10 +1068,7 @@ def ensure_active_provider(notify=True, interactive=True):
         return False
     if prov in connected:
         return False
-    # Starea "nu am putut citi" (ex. fereastra de update a addonului, cand
-    # xbmcaddon.Addon e temporar invalid) NU e "deconectat". Nu promptam
-    # nimic in acest caz - altfel apare un dialog inselator la pornire, iar
-    # userul poate schimba providerul activ fara sa stie. Retry mai jos.
+    # Unreadable state is not "disconnected": no prompt, retry below.
     try:
         unknown = list(_PROVIDER_UNKNOWN.get('list') or [])
     except Exception:
@@ -1221,13 +1078,9 @@ def ensure_active_provider(notify=True, interactive=True):
                  'reverific in %ds.' % (prov, _PROVIDER_RETRY_DELAY_S), xbmc.LOGINFO)
         _schedule_provider_recheck()
         return False
-    # Tinta e MEREU Kodi (Local), pe ambele cai: dialog (alegerea userului) si
-    # silentioasa (avertizarea oprita). Regula: addonul nu muta NICIODATA singur
-    # marcajele pe alt cont - Local nu are cont si nu poate ramane mort.
+    # Target is always Local (never move marks to another account silently).
     fallback = 'local'
-    # True = userul a ales reconectarea, dar ea a picat sau a fost anulata
-    # (Back/Esc in fereastra QR). Atunci NU ramane pe providerul deconectat:
-    # cade mai jos, pe Local, ca in restul cazurilor.
+    # True = reconnect chosen but failed/cancelled: falls through to Local.
     _reconnect_failed = False
     _prompt = _prompt_enabled()
     xbmc.log('[TMDb Movies] Provider check: activ=%s conectati=%s prompt=%s'
@@ -1239,8 +1092,7 @@ def ensure_active_provider(notify=True, interactive=True):
             dead_clr = _PROVIDER_COLORS.get(prov, 'yellow')
             new_lbl = _PROVIDER_LABELS.get(fallback, fallback)
             new_clr = _PROVIDER_COLORS.get(fallback, 'yellow')
-            # Dialog nativ cu 2 optiuni: Yes = reconectare (QR), No/Back/Esc = Local.
-            # yesno intoarce False si pe Back/Esc, deci Esc ajunge exact pe Local.
+            # Native yes/no: Yes = reconnect (QR), No/Back/Esc = Local.
             heading = '[B][COLOR %s]%s[/COLOR][/B] [COLOR FFFF4444]is not connected[/COLOR]' % (dead_clr, dead_lbl)
             msg = ('In [B]Settings[/B] > [B]Accounts[/B] the active provider is set to '
                    '[B][COLOR %s]%s[/COLOR][/B], but it is [B][COLOR FFFF4444]not connected[/COLOR][/B].\n'
@@ -1261,8 +1113,7 @@ def ensure_active_provider(notify=True, interactive=True):
                     reconnected = False
                 if reconnected:
                     try:
-                        # Indexul CANONIC (PROVIDERS_ALL), nu ordinea online: altfel
-                        # 0 ar insemna Kodi (Local) in loc de providerul reconectat.
+                        # Canonical PROVIDERS_ALL index (0 would mean Local).
                         ADDON.setSetting('watched_status_provider', str(PROVIDERS_ALL.index(prov)))
                     except Exception:
                         return False
@@ -1278,9 +1129,7 @@ def ensure_active_provider(notify=True, interactive=True):
                         except Exception:
                             pass
                     return True
-                # Reconectarea a picat sau a fost anulata cu Back/Esc in fereastra QR.
-                # NU ne oprim aici: providerul e inca deconectat, deci mai jos se
-                # comuta pe Local (regula: niciodata raminem pe un provider mort).
+                # Reconnect failed/cancelled: fall through to Local (never stay dead).
                 _reconnect_failed = True
         except Exception:
             pass
@@ -1292,10 +1141,7 @@ def ensure_active_provider(notify=True, interactive=True):
         _invalidate_fast_cache()
     except Exception:
         pass
-    # Semnalizam TOTDEAUNA mutarea pe Local, inclusiv cu avertizarea oprita: comutarea
-    # pe Local chiar inseamna "nu mai ai unde sincroniza", iar tacerea ar ascunde exact
-    # consecinta (marcajele nu mai ajung in cont). Decizie asumata: bifa "Warn me..."
-    # controleaza dialogul de la boot, nu informarea asta de o secunda.
+    # Always signal the Local switch (marks stop reaching any account).
     if notify:
         try:
             import xbmcgui
@@ -1344,9 +1190,7 @@ def _fanout_mark(watched, tmdb_id, content_type, season, episode, providers, not
         return []
     done = []
     lock = threading.Lock()
-    # Snapshot-ul Up Next se ia ACUM, inainte de workeri: fiecare provider
-    # apeleaza clear_list_fast_cache() in mark_as_*_internal, deci daca am
-    # astepta pana la invalidarea finala, am prelua deja cache-ul gol.
+    # Up Next snapshot now (workers clear the cache inside their marks).
     _upnext_snap = _snapshot_upnext() if keep_upnext else None
 
     def _one(prov):
@@ -1389,18 +1233,13 @@ def _fanout_mark(watched, tmdb_id, content_type, season, episode, providers, not
         t.join(30)
     _refresh_tmdb_up_next(tmdb_id)
     _verify_tmdb_upnext_heal(tmdb_id)
-    # Ordinea e cea a caii single-provider (dispatch_mark_watched): invalidarea
-    # trebuie sa fie INTRE _upnext_ui_sync si _rebuild_upnext_after_mark, altfel
-    # poate sterge exact lista proaspat pre-randata.
+    # Order matters: invalidation between UI sync and rebuild.
     try:
         _upnext_ui_sync(preserve_binge=(not do_refresh))
     except Exception:
         pass
     _invalidate_fast_cache(keep_upnext=keep_upnext, snap=_upnext_snap)
-    # Ordinea conteaza: dupa _invalidate_fast_cache (fereastra stale deschisa, deci
-    # golirea de liste din _trigger_ui_refresh e suprimate) si inainte de
-    # _rebuild_upnext_after_mark, care porneste pre-randarea - asa pre-randarea
-    # citeste garantat randul nou al providerului (vezi _recompute_provider_row).
+    # Order: after invalidation, before rebuild (pre-render reads the new row).
     _recompute_provider_row(tmdb_id, content_type)
     try:
         _rebuild_upnext_after_mark(content_type)
@@ -1489,9 +1328,7 @@ def dispatch_mark_watched(tmdb_id, content_type, season=None, episode=None, noti
         pass
     targets = _mark_targets()
     prov = _get_provider_raw()
-    # 'local' nu e target de fanout online: il extragem si il scriem pe un traseu
-    # separat (local_sync), ca marcajele locale sa nu se piarda in modurile All/Custom.
-    # Providerul ACTIV local se scrie mereu (paritate cu fortarea activului de la _mark_targets).
+    # Local is written on a separate path (never lost in All/Custom modes).
     local_pending = False
     if targets is not None and 'local' in targets:
         targets = [p for p in targets if p != 'local']
@@ -1516,9 +1353,7 @@ def dispatch_mark_watched(tmdb_id, content_type, season=None, episode=None, noti
             mark_as_watched_internal(tmdb_id, content_type, season, episode, notify=notify, sync_punchplay=sync_provider, refresh_ui=do_refresh)
         _refresh_tmdb_up_next(tmdb_id)
         _verify_tmdb_upnext_heal(tmdb_id)
-        # Randul TMDB Up Next (sursa listei "TMDb UP Next") trebuie rescris INTOTDEAUNA
-        # in acest flux, nu async: async lasa lista TMDB cu episodul vechi daca UI-ul
-        # s-a randat inaintea thread-ului (fara refresh ulterior).
+        # TMDb Up Next row rewritten synchronously here (async races the render).
         _upnext_snap = _snapshot_upnext() if _is_movie_change(content_type) else None
         _upnext_ui_sync(preserve_binge=(not do_refresh))
         _invalidate_fast_cache(snap=_upnext_snap, keep_upnext=_is_movie_change(content_type))
@@ -1598,14 +1433,9 @@ def dispatch_mark_unwatched(tmdb_id, content_type, season=None, episode=None, sy
 def dispatch_scrobble(action, tmdb_id, content_type, season, episode, progress, duration_seconds=0, position_seconds=0, watched=None, watched_threshold=None):
     prov = _get_provider_raw()
     if prov == 'local':
-        # CAPCANA (plan, amendament "else → PunchPlay"): fara acest elif, scrobble-urile
-        # cu Local activ ar ajunge tacut in API-ul PunchPlay. Local: progresul e deja
-        # scris local de player.py (tabela partajata playback_progress) — doar listele
-        # se invalideaza la stop.
+        # Without this, Local scrobbles would silently hit the PunchPlay API.
         if action == 'stop':
-            # Un scrobble de FILM nu schimba lista Up Next (ea e despre episoade de
-            # serial), deci o pastram - altfel cache-ul se pierdea la fiecare
-            # actualizare de progres si prima deschidere dupa aceea era rece.
+            # Film scrobble does not change episode Up Next: keep its cache.
             _invalidate_fast_cache(keep_upnext=_is_movie_change(content_type))
         return
     if prov == 'trakt':
@@ -1622,9 +1452,7 @@ def dispatch_scrobble(action, tmdb_id, content_type, season, episode, progress, 
             api.scrobble_pause(content_type, tmdb_id, progress, season, episode)
         elif action == 'stop':
             api.scrobble_stop(content_type, tmdb_id, progress, season, episode)
-            # Un scrobble de FILM nu schimba lista Up Next (ea e despre episoade de
-            # serial), deci o pastram - altfel cache-ul se pierdea la fiecare
-            # actualizare de progres si prima deschidere dupa aceea era rece.
+            # Film scrobble does not change episode Up Next: keep its cache.
             _invalidate_fast_cache(keep_upnext=_is_movie_change(content_type))
     elif prov == 'simkl':
         from resources.lib.providers.simkl_api import SIMKLAPI
@@ -1635,9 +1463,7 @@ def dispatch_scrobble(action, tmdb_id, content_type, season, episode, progress, 
             api.scrobble_pause(content_type, tmdb_id, progress, season, episode)
         elif action == 'stop':
             api.scrobble_stop(content_type, tmdb_id, progress, season, episode)
-            # Un scrobble de FILM nu schimba lista Up Next (ea e despre episoade de
-            # serial), deci o pastram - altfel cache-ul se pierdea la fiecare
-            # actualizare de progres si prima deschidere dupa aceea era rece.
+            # Film scrobble does not change episode Up Next: keep its cache.
             _invalidate_fast_cache(keep_upnext=_is_movie_change(content_type))
     else:
         from resources.lib.providers.punchplay_api import PunchplayAPI, _pp_enqueue
@@ -1655,9 +1481,7 @@ def dispatch_scrobble(action, tmdb_id, content_type, season, episode, progress, 
             _pp_enqueue('resume', lambda: api.scrobble_resume(content_type, tmdb_id, progress, season, episode, duration_seconds=duration_seconds, position_seconds=position_seconds))
         elif action == 'stop':
             _pp_enqueue('stop', lambda: api.scrobble_stop(content_type, tmdb_id, progress, season, episode, duration_seconds=duration_seconds, position_seconds=position_seconds, watched=watched, watched_threshold=watched_threshold))
-            # Un scrobble de FILM nu schimba lista Up Next (ea e despre episoade de
-            # serial), deci o pastram - altfel cache-ul se pierdea la fiecare
-            # actualizare de progres si prima deschidere dupa aceea era rece.
+            # Film scrobble does not change episode Up Next: keep its cache.
             _invalidate_fast_cache(keep_upnext=_is_movie_change(content_type))
 
 def _kodi_delete_resume_bookmark(tmdb_id, content_type, season=None, episode=None):
@@ -1770,10 +1594,7 @@ def dispatch_remove_progress(tmdb_id, content_type='movie', season=None, episode
     remove_from_progress(tmdb_id, content_type, season, episode)
     # 3. Bookmark Kodi (dialogul nativ de resume nu mai trebuie sa apara la click)
     _kodi_delete_resume_bookmark(tmdb_id, content_type, season, episode)
-    # 4. Refresh widget-uri de pe Home (UpdateLibrary) — Container.Refresh din
-    #    remove_from_progress doar reimprospateaza containerul activ, nu widget-urile.
-    #    Pasul pentru widgeturi il face apelantul (entry.remove_progress), dupa ce
-    #    a pornit refresh-ul de container: vezi widget_refresh_after().
+    # 4. Home widget refresh is the caller's step (see widget_refresh_after).
     _invalidate_fast_cache(keep_upnext=_is_movie_change(content_type))
     refresh_ui()
 
@@ -1801,10 +1622,7 @@ def get_watched_counts_map(tmdb_ids):
         return None
 
 
-# Cache pentru setul de seriale "complet vizionate", pe durata unui build de
-# lista. is_fully_watched_show deschide O CONEXIUNE SQLITE NOUA per apel, iar
-# Up Next apela o data pe rand: pe Android, 164 de randuri = 164 de conexiuni
-# = ~3,4s doar pentru asta. Setul se citeste o singura data si se tine in RAM.
+# Fully-watched set cached per build (per-row connections cost ~3.4s).
 _FULLY_WATCHED_CACHE = {'prov': None, 'ids': None}
 
 _FULLY_WATCHED_TABLES = {
@@ -2095,8 +1913,7 @@ def _recompute_provider_row(tmdb_id, content_type=None):
         if not tmdb_id:
             return False
         if content_type and _is_movie_change(content_type):
-            # Lista Up Next e despre episoade de serial; un film nu are rand de
-            # episod (si _rebuild_upnext_after_mark iese oricum imediat).
+            # Up Next is about episodes; films have no episode row.
             return False
         prov = _get_provider_raw()
         import time as _t
@@ -2164,9 +1981,7 @@ def _verify_tmdb_upnext_heal(tmdb_id):
                 pseason, pep = int(row[0]), int(row[1])
             except Exception:
                 return
-            # Referinta = rindul providerului activ (aceeasi sursa ca listele
-            # Up Next dinamice). Daca exista si difera de rindul TMDB, oferim
-            # prilejul de heal (TMDB scris de alt thread poate ramine in urma).
+            # Reference is the active provider row; heal TMDb row if it differs.
             ref = None
             try:
                 mod = get_source_module()
@@ -2213,10 +2028,7 @@ def _upnext_ui_sync(preserve_binge=True):
     """
     import time as _time
     import xbmcgui
-    # Respectam defer_cache_clear: la oprirea din player vrem sa SERVIM lista
-    # veche (stale-while-revalidate), ca sa nu ramana containerul negru. Daca
-    # golim aici, orice randare de dupa marcaj reconstruieste tot (6-8s pe
-    # Android) si lista reapare doar dupa acea reconstructie, cu BusyDialog.
+    # Respect defer_cache_clear: serve the old list instead of a black container.
     if not _defer_active():
         try:
             from resources.lib.core.cache import clear_list_fast_cache
@@ -2260,9 +2072,7 @@ def get_season_watched_count(tmdb_id, season):
         from resources.lib.providers.punchplay_sync import get_watched_season_episodes_count as _chk
         return _chk(tmdb_id, season)
 
-# =============================================================================
-# DISPATCHER SYNC SECVENTIAL UNIFICAT (Smart / Force / auto-sync 30 min)
-# =============================================================================
+# Unified sequential sync dispatcher.
 _SYNC_LOCK_KEY = 'tmdbmovies_sync_active'
 _SYNC_START_STAMP_KEY = 'tmdbmovies_sync_started'
 _SYNC_OWNER_KEY = 'tmdbmovies_sync_owner'
@@ -2415,6 +2225,16 @@ def sync_full_library(silent=False, force=False, source='manual', post_update=Fa
     import time as _time
     import xbmcgui as _xg
 
+    if source == 'auto':
+        try:
+            from resources.lib.core.utils import is_low_memory_device
+            from resources.lib.core.cache import _playback_active
+            if is_low_memory_device() and _playback_active():
+                xbmc.log('[SYNC DISPATCH] Auto sync deferred: playback active (low-memory device)', xbmc.LOGINFO)
+                return 'deferred'
+        except Exception:
+            pass
+
     window = _xg.Window(10000)
     _acq, _own = _sync_lock_acquire(post_update=post_update, update_stamp=update_stamp)
     if _acq != 'acquired':
@@ -2430,16 +2250,14 @@ def sync_full_library(silent=False, force=False, source='manual', post_update=Fa
 
     _ICON = os.path.join(ADDON_PATH, 'icon.png')
 
-    # Paritate cu dispatcherul vechi: la sync-uri vizibile validam conexiunea
-    # providerului activ (popup doar daca lipseste; early-return pentru local).
+    # Visible syncs validate the active provider connection first.
     if not silent:
         try:
             ensure_active_provider()
         except Exception:
             pass
 
-    # Un singur DialogProgressBG pe toata durata; heading-ul se coloreaza cu
-    # culoarea providerului scanat in acel moment.
+    # One DialogProgressBG throughout; heading colored by current provider.
     p_dialog = None
     if not silent:
         try:
@@ -2469,8 +2287,7 @@ def sync_full_library(silent=False, force=False, source='manual', post_update=Fa
             local_toggled = ADDON.getSetting('watched_mark_local') == 'true'
         except Exception:
             local_toggled = False
-        # Local: rebuild Up Next (cost TMDb per serial) doar daca local e ACTIV
-        # sau bifat in Custom selection (paritate cu dispatcherul vechi).
+        # Local rebuild only if Local is active or custom-selected.
         local_rebuild = (prov == 'local') or (mark_mode == '2' and local_toggled)
 
         connected = 0
@@ -2516,8 +2333,7 @@ def sync_full_library(silent=False, force=False, source='manual', post_update=Fa
                     from resources.lib.core.config import TMDB_V4_TOKEN_FILE
                     _sess = read_json(TMDB_V4_TOKEN_FILE)
                     if _sess and isinstance(_sess, dict) and _sess.get('access_token'):
-                        # Acelasi gating ca in picioarele Trakt/MDBList:
-                        # 30 min smart / 60s dedup la force.
+                        # Same gating as Trakt/MDBList legs (30min smart / 60s force dedup).
                         _last_tmdb = _ts.get_local_last_sync().get('tmdb_sync_ts', 0)
                         tmdb_needed = (_time.time() - _last_tmdb > 1800) or (force and (_time.time() - _last_tmdb > 60))
                         if tmdb_needed:
@@ -2588,16 +2404,7 @@ def sync_full_library(silent=False, force=False, source='manual', post_update=Fa
             window.setProperty(_LAST_SYNC_STAMP_KEY, str(_t0))
             _say(100, 'FF00CED1', 'TMDb Movies', 'Sync complete')
             xbmc.log('[SYNC DISPATCH] === SYNC COMPLETE (%d/%d legs ok) ===' % (succeeded, connected), xbmc.LOGINFO)
-            # Incalzeste AMBELE liste Up Next (TMDb + provider) in cache.
-            #
-            # De ce aici si nu in fiecare lega: legile se pot sari (ex. TMDb leg
-            # skipped daca s-a sincronizat cu 28 min in urma) si o lega care ruleaza
-            # la randul ei goleeste cache-ul la final -> pre-randarea legii
-            # anterioare se pierdea. Aici, dupa tot sync-ul, nimic nu mai sterge
-            # nimic, deci ambele liste raman calde.
-            #
-            # Masurat: fara asta, prima deschidere dupa restart reconstruia tot
-            # de la zero (13.3s pentru varianta TMDb).
+            # Warm both Up Next lists after the whole sync (legs clear cache).
             try:
                 import threading as _th_wu
                 from resources.lib.core.list_render import _prebuild_both_variants

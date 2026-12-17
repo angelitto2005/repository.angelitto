@@ -218,8 +218,7 @@ def apply_view(view_type, content=None):
                 break
             xbmc.sleep(int(_POLL_STEP * 1000))
         if not matched:
-            # Aplicam oricum: poll-ul e doar o garda anti-container-vechi, iar 2s acopera
-            # lejer swap-ul listei. Log DEBUG ca sa depistam valorile neasteptate.
+            # Poll is just an old-container guard; 2s covers the swap.
             _log('poll timeout for %s (accepted=%r, current=%r) - applying anyway'
                  % (view_type, accepted, current))
     try:

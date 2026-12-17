@@ -44,11 +44,11 @@ root_list = [
     {'name': '[B][COLOR gray]Downloads[/COLOR][/B]', 'iconImage': 'download.png', 'mode': 'downloads_menu'}, 
     {'name': '[B][COLOR FFFDBD01]Search[/COLOR][/B]', 'iconImage': 'search.png', 'mode': 'search_menu'},
     {'name': '[B][COLOR FF00E5FF]My Debrid Cloud[/COLOR][/B]', 'iconImage': 'debrid.png', 'mode': 'debrid_menu'},
+    {'name': '[B][COLOR FF00CED1]TV Interface[/COLOR][/B]', 'iconImage': 'tv.png', 'mode': 'open_tv_ui', 'folder': False},
     {'name': '[B][COLOR gray]Settings[/COLOR][/B]', 'iconImage': 'settings.png', 'mode': 'settings_menu'}
 ]
 
-# Setarile care ascund/afiseaza directoare din root (pagina Menu din setari).
-# Citite prin proxy-ul din config (mtime-validat) — toggle-urile iau efect instant.
+# Root visibility settings (read via config proxy, instant effect).
 _ROOT_MENU_SETTINGS = {
     'trakt_main_menu': 'show_menu_trakt',
     'mdblist_menu': 'show_menu_mdblist',

@@ -61,9 +61,7 @@ class MDBListAPI:
         self.client_id = MDBLIST_CLIENT_ID
         self._session = _get_session()
 
-    # ------------------------------------------------------------------
-    # AUTH
-    # ------------------------------------------------------------------
+    # Auth.
     def _get_token(self):
         return (ADDON.getSetting('mdblist_access_token') or '').strip()
 
@@ -122,9 +120,7 @@ class MDBListAPI:
     def is_authenticated(self):
         return bool(self._get_token()) or bool(self._get_api_key())
 
-    # ------------------------------------------------------------------
-    # REQUEST
-    # ------------------------------------------------------------------
+    # Request.
     def _request(self, method, path, params=None, json_data=None, silent_404=False):
         url = f'{self.base_url}/{path.lstrip("/")}'
         headers = {
@@ -199,9 +195,7 @@ class MDBListAPI:
             r = self._session.post(url, data=data, headers=headers, timeout=15)
             if r.status_code == 200:
                 return r.json()
-            # OAuth device flow: 400 authorization_pending / access_denied / expired_token
-            # sunt raspunsuri ASTEPTATE la polling — nu erori. Returnam body-ul
-            # ca apelantul sa le poata trata (fara spam in log).
+            # Expected polling answers (pending/denied/expired): return body, no log spam.
             if path.startswith('oauth/'):
                 try:
                     return r.json()
@@ -222,9 +216,7 @@ class MDBListAPI:
     def _patch(self, path, data=None):
         return self._request('PATCH', path, json_data=data)
 
-    # ------------------------------------------------------------------
-    # PAGINATION
-    # ------------------------------------------------------------------
+    # Pagination.
     def _paginated(self, path, params=None, limit=100):
         params = dict(params or {})
         params.setdefault('limit', limit)
@@ -240,9 +232,7 @@ class MDBListAPI:
             params['cursor'] = pagination.get('next_cursor')
         return items
 
-    # ------------------------------------------------------------------
-    # AUTH FLOW
-    # ------------------------------------------------------------------
+    # Auth flow.
     def auth_get_device_code(self):
         data = {
             'client_id': self.client_id,
@@ -270,9 +260,7 @@ class MDBListAPI:
     def set_username(self, username):
         ADDON.setSetting('mdblist_username', username)
 
-    # ------------------------------------------------------------------
-    # SYNC WATCHED
-    # ------------------------------------------------------------------
+    # Sync watched.
     def get_last_activities(self):
         return self._get('sync/last_activities/')
 
@@ -330,9 +318,7 @@ class MDBListAPI:
             result = self._post('sync/watched/remove', data=data)
         return result
 
-    # ------------------------------------------------------------------
-    # SYNC RATINGS
-    # ------------------------------------------------------------------
+    # Sync ratings.
     def get_sync_ratings(self, cursor=None, limit=100):
         params = {'limit': limit}
         if cursor:
@@ -365,9 +351,7 @@ class MDBListAPI:
             data = {'shows': [{'ids': ids}]}
         return self._post('sync/ratings/remove', data=data)
 
-    # ------------------------------------------------------------------
-    # SYNC COLLECTION
-    # ------------------------------------------------------------------
+    # Sync collection.
     def get_collection(self, cursor=None, limit=100, mediatype=None):
         params = {'limit': limit}
         if cursor:
@@ -393,9 +377,7 @@ class MDBListAPI:
             data = {'shows': [{'ids': ids}]}
         return self._post('sync/collection/remove', data=data)
 
-    # ------------------------------------------------------------------
-    # SYNC DROPPED
-    # ------------------------------------------------------------------
+    # Sync dropped.
     def get_dropped(self, cursor=None, limit=100):
         params = {'limit': limit}
         if cursor:
@@ -411,9 +393,7 @@ class MDBListAPI:
         data = {'shows': [{'ids': {'tmdb': int(tmdb_id)}}]}
         return self._post('sync/dropped/remove', data=data)
 
-    # ------------------------------------------------------------------
-    # SCROBBLE
-    # ------------------------------------------------------------------
+    # Scrobble.
     def _scrobble_body(self, media_type, tmdb_id, progress, season=None, episode=None):
         try:
             p = min(max(float(progress), 0.0), 100.0)
@@ -446,9 +426,7 @@ class MDBListAPI:
             data['show']['season'] = {'number': int(season), 'episode': {'number': int(episode)}}
         return self._post('scrobble/clear', data=data, silent_404=silent_404)
 
-    # ------------------------------------------------------------------
-    # CHECKIN
-    # ------------------------------------------------------------------
+    # Checkin.
     def checkin_get(self):
         return self._get('checkin')
 
@@ -472,18 +450,14 @@ class MDBListAPI:
     def checkin_stop(self):
         return self._delete('checkin')
 
-    # ------------------------------------------------------------------
-    # PLAYBACK
-    # ------------------------------------------------------------------
+    # Playback.
     def get_playback_sessions(self):
         return self._get('sync/playback')
 
     def get_now_playing(self):
         return self._get('sync/now-playing/')
 
-    # ------------------------------------------------------------------
-    # UP NEXT
-    # ------------------------------------------------------------------
+    # Up Next.
     def get_upnext(self, limit=20, offset=0, hide_unreleased=True):
         params = {'limit': limit, 'offset': offset}
         if hide_unreleased:
@@ -496,9 +470,7 @@ class MDBListAPI:
     def get_upnext_watchlist(self, limit=20, offset=0):
         return self._get('upnext/watchlist/', params={'limit': limit, 'offset': offset})
 
-    # ------------------------------------------------------------------
-    # CALENDAR
-    # ------------------------------------------------------------------
+    # Calendar.
     def calendar_events(self, start=None, end=None, limit=1000):
         params = {'limit': limit}
         if start:
@@ -507,9 +479,7 @@ class MDBListAPI:
             params['end'] = end
         return self._get('calendar/events/', params=params)
 
-    # ------------------------------------------------------------------
-    # WATCHLIST
-    # ------------------------------------------------------------------
+    # Watchlist.
     def get_watchlist(self, mediatype=None, cursor=None, limit=100):
         params = {'limit': limit}
         if mediatype:
@@ -538,9 +508,7 @@ class MDBListAPI:
             data = {'movies': [{'ids': ids}]}
         return self._post('watchlist/items/remove/', data=data)
 
-    # ------------------------------------------------------------------
-    # LISTS
-    # ------------------------------------------------------------------
+    # Lists.
     def get_user_lists(self):
         return self._get('lists/user/')
 
@@ -594,9 +562,7 @@ def prompt_mdblist_rating(tmdb_id, content_type, season, episode, title):
     _prompt_trakt_rating(tmdb_id, content_type, season, episode, title, service='mdblist')
 
 
-# ------------------------------------------------------------------
-# AUTH UI FLOW (Device Code)
-# ------------------------------------------------------------------
+# Auth UI flow (device code).
 def mdblist_auth():
     """OAuth Device Code authentication flow with DialogProgress."""
     client_id = MDBLIST_CLIENT_ID
@@ -623,17 +589,13 @@ def mdblist_auth():
     interval = int(device_data.get('interval', 5))
     expires_in = int(device_data.get('expires_in', 600))
 
-    # Auto-aprobare: codul pus direct in URL (query param) — pagina MDBList
-    # citeste ?user_code= si il precompleteaza, user doar da Approve.
+    # Auto-approve: code in URL query, user only approves.
     try:
         from urllib.parse import quote
         auth_url = f"{verification_url.rstrip('/')}/?user_code={quote(user_code)}"
     except: auth_url = verification_url
 
-    # ══════════════════════════════════════════════════════════
-    # QR CODE AUTH (stil Umbrella) — dialog custom cu QR + cod
-    # doModal() pe MAIN THREAD (input garantat); polling in background
-    # ══════════════════════════════════════════════════════════
+    # QR auth dialog (main thread doModal, background polling).
     from resources.lib.core.utils import make_qr
     from resources.lib.core.auth_dialog import QRProgressDialog, run_modal_main_thread
     qr_path = make_qr(auth_url, 'mdblist_qr.png')

@@ -93,8 +93,7 @@ def show_my_plays_menu(params):
 
     if not year and premiered: year = premiered[:4]
     
-    # === CITIRE SETARI PLAYERE ===
-    # != 'false' asigura ca, daca setarea nu a fost inca salvata in settings.xml, va functiona ca TRUE implicit.
+    # Player settings (!= 'false' means default true when unsaved).
     show_pov = ADDON.getSetting('use_pov') != 'false'
     show_salts = ADDON.getSetting('use_salts') != 'false'
     show_fenlight = ADDON.getSetting('use_fenlight') != 'false'
@@ -118,9 +117,7 @@ def show_my_plays_menu(params):
     is_playable_context = (c_type in ['movie', 'episode'])
     prefix = "Play with" if is_playable_context else "Search with"
 
-    # =========================================================================
-    # 0. SERIALE (TV)
-    # =========================================================================
+    # 0. TV shows.
     if c_type == 'tv':
         if show_tmdbhelper:
             url = f"plugin://plugin.video.themoviedb.helper/?info=search&type=tv&query={safe_title}"
@@ -133,14 +130,13 @@ def show_my_plays_menu(params):
             xbmcgui.Dialog().notification("My Plays", "Toate playerele sunt dezactivate!", xbmcgui.NOTIFICATION_WARNING)
             return
             
-        ret = xbmcgui.Dialog().contextmenu(options)
+        from resources.lib.core.menu_ui import show as show_menu
+        ret = show_menu(options, 'My Plays')
         if ret >= 0:
             xbmc.executebuiltin(f'ActivateWindow(Videos,"{actions[ret]}",return)')
         return
 
-    # =========================================================================
-    # 1. PLAYERE DIRECTE
-    # =========================================================================
+    # 1. Direct players.
     if c_type != 'season':
         # External addon integration (optional player)
         if show_pov:
@@ -221,9 +217,7 @@ def show_my_plays_menu(params):
             is_luc_kodi_action.append(False)
 
 
-        # =========================================================================
-        # 2. luc_Kodi
-        # =========================================================================
+        # 2. luc_Kodi.
         meta_enc = "" # O definim aici sa fie accesibila si la Umbrella
         if show_luckodi or show_umbrella:
             meta_obj = {
@@ -261,9 +255,7 @@ def show_my_plays_menu(params):
                 is_folder_list.append(False)
                 is_luc_kodi_action.append(True)
 
-        # =========================================================================
-        # 3. UMBRELLA
-        # =========================================================================
+        # 3. Umbrella.
         if show_umbrella:
             if c_type == 'movie':
                 umb_url = f"plugin://plugin.video.umbrella/?action=play&title={safe_title}&year={year}&imdb={correct_imdb_id}&tmdb={tmdb_id}&meta={meta_enc}&select=0"
@@ -275,9 +267,7 @@ def show_my_plays_menu(params):
             is_folder_list.append(False)
             is_luc_kodi_action.append(True)
 
-        # =========================================================================
-        # 4. ELEMENTUM
-        # =========================================================================
+        # 4. Elementum.
         if show_elementum:
             if c_type == 'movie':
                 elem_url = f"plugin://plugin.video.elementum/library/play/movie/{tmdb_id}"
@@ -289,9 +279,7 @@ def show_my_plays_menu(params):
             is_folder_list.append(False)
             is_luc_kodi_action.append(True)
 
-        # =========================================================================
-        # 5. CINEBOX
-        # =========================================================================
+        # 5. Cinebox.
         if show_cinebox:
             if c_type == 'movie':
                 cine_url = f"plugin://plugin.video.cinebox/?action=find_sources&media_type=movie&title={safe_title}&year={year}&tmdb_id={tmdb_id}&imdb_id={correct_imdb_id}&poster={quote_plus(poster)}&autoplay=false"
@@ -303,9 +291,7 @@ def show_my_plays_menu(params):
             is_folder_list.append(False)
             is_luc_kodi_action.append(True)
             
-        # =========================================================================
-        # 6. SEREN
-        # =========================================================================
+        # 6. Seren.
         if show_seren:
             trakt_media = 'movie' if c_type == 'movie' else 'show'
             trakt_id = get_trakt_id(correct_imdb_id, tmdb_id, trakt_media)
@@ -331,9 +317,7 @@ def show_my_plays_menu(params):
                 is_folder_list.append(True)
                 is_luc_kodi_action.append(False)
             
-        # =========================================================================
-        # 7. MRSP Lite
-        # =========================================================================
+        # 7. MRSP Lite.
         if show_mrsplite:
             if c_type == 'movie':
                 mrsp_url = f"plugin://plugin.video.romanianpack/?action=searchSites&searchSites=cuvant&cuvant={safe_title}+{year}&tmdb_id={tmdb_id}&imdb_id={correct_imdb_id}&mediatype=movie"
@@ -347,9 +331,7 @@ def show_my_plays_menu(params):
             is_folder_list.append(False)
             is_luc_kodi_action.append(False)
 
-        # =========================================================================
-        # 8. TMDb Helper
-        # =========================================================================
+        # 8. TMDb Helper.
         if show_tmdbhelper:
             if c_type == 'movie':
                 actions.append(f"plugin://plugin.video.themoviedb.helper/?info=search&type=movie&query={safe_title}")
@@ -374,7 +356,8 @@ def show_my_plays_menu(params):
         xbmcgui.Dialog().notification("My Plays", "Toate playerele sunt dezactivate!", xbmcgui.NOTIFICATION_WARNING)
         return
 
-    ret = xbmcgui.Dialog().contextmenu(options)
+    from resources.lib.core.menu_ui import show as show_menu
+    ret = show_menu(options, 'My Plays')
     if ret >= 0:
         target = actions[ret]
         

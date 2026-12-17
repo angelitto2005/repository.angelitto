@@ -119,6 +119,7 @@ def episode_token(key, season=None, episode=None, alt_season=None, alt_episode=N
 RELEASE_KEEP_SECONDS = 45 * 86400
 RELEASE_MAX = 500
 _RELEASE_LOCK = threading.Lock()
+_RELEASE_CACHE = {'path': None, 'mtime': None, 'data': None}
 
 
 def release_records():
@@ -127,11 +128,24 @@ def release_records():
     if not path:
         return {}
     try:
-        with open(path, encoding='utf-8') as handle:
-            data = json.load(handle)
-        return data if isinstance(data, dict) else {}
+        mtime = os.stat(path).st_mtime
     except Exception:
         return {}
+    cached = _RELEASE_CACHE
+    if (cached['path'] == path and cached['mtime'] == mtime
+            and cached['data'] is not None):
+        return dict(cached['data'])
+    try:
+        with open(path, encoding='utf-8') as handle:
+            data = json.load(handle)
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        data = {}
+    cached['path'] = path
+    cached['mtime'] = mtime
+    cached['data'] = data
+    return dict(data)
 
 
 def remember_release(key, info, played=True):
@@ -161,7 +175,14 @@ def remember_release(key, info, played=True):
                 json.dump(dict(kept), handle)
             os.replace(temp, path)
         except Exception:
-            pass
+            _RELEASE_CACHE['data'] = None
+            return
+        try:
+            _RELEASE_CACHE['path'] = path
+            _RELEASE_CACHE['mtime'] = os.stat(path).st_mtime
+            _RELEASE_CACHE['data'] = dict(kept)
+        except Exception:
+            _RELEASE_CACHE['data'] = None
 
 
 RAR_INDEX_MAX = 120

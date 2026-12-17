@@ -6,18 +6,13 @@ import os
 import sys
 import threading
 
-# =============================================================================
-# BASIC CONFIGURATION (ULTRA-LIGHT)
-# =============================================================================
+# Basic configuration.
 
 _SETTINGS_DICT = None  # Python-level cache (RLI-safe, per-process)
 _SETTINGS_STAMP = None  # st_mtime_ns-ul fisierului la ultimul parse
 _SETTINGS_CACHE_KEY = 'tmdbm_settings'  # Window Property care supravietuieste intre procese
 _WINDOW = None  # lazy init
-# Serializeaza ciclul citire-modificare-scriere din setSetting: doi scriitori
-# concurenti (thread de service + thread de script) isi pot suprascrie reciproc
-# copia pre-C++ si atunci un update se pierde. RLock, ca un apel ajuns inapoi
-# in acelasi thread (callback de setari) sa nu se blocheze singur.
+# RLock serializing settings read-modify-write (two writers lose updates).
 _SETTINGS_WRITE_LOCK = threading.RLock()
 
 
@@ -119,9 +114,7 @@ def _write_settings_xml(_root, _path, setting_id=None, value=None):
         for _el in _root.iter('setting'):
             if _el.get('id') == setting_id:
                 _el.text = str(value)
-                # Kodi scrie default="true" doar cat timp valoarea e default. La load,
-                # CSettingsManager::LoadSetting face FromString(text) si apoi Reset()
-                # daca atributul e inca prezent -> valoarea scrisa aici s-ar pierde.
+                # Kodi resets a just-written default; write non-defaults only.
                 _el.attrib.pop('default', None)
                 _found = True
                 break
@@ -130,9 +123,7 @@ def _write_settings_xml(_root, _path, setting_id=None, value=None):
     _out = ET.tostring(_root, encoding='utf-8')
     if not _out.startswith(b'<?xml'):
         _out = b'<?xml version="1.0" encoding="utf-8"?>\n' + _out
-    # Scriere atomica: un crash/virus scan la mijloc nu mai lasa settings.xml
-    # trunchiat (ar insemna pierderea tuturor setarilor). Daca replace e refuzat
-    # (fisier blocat), scriem direct, ca valoarea sa ajunga totusi pe disc.
+    # Atomic write (a crash mid-write must not truncate settings.xml).
     _tmp = _path + '.tmp'
     try:
         with open(_tmp, 'wb') as _f:
@@ -184,6 +175,14 @@ def clear_settings_cache():
     except:
         pass
 
+def bump_tv_settings():
+    """Anunta interfata TV (daca e deschisa) ca auth/provider s-au schimbat."""
+    try:
+        import time
+        _get_window().setProperty('tmdbmovies_tv_settings', str(time.time()))
+    except Exception:
+        pass
+
 def _get_settings_dict():
     """Python-level cache → stamp check → Window Property → XML parse."""
     global _SETTINGS_DICT, _SETTINGS_STAMP
@@ -204,10 +203,7 @@ def _get_settings_dict():
         if _raw:
             _d = json.loads(_raw)
             if _d:
-                # Validam stamp-ul fisierului inainte sa acceptam Window Property:
-                # proprietatea persista intre procese (RLI), dar fisierul settings.xml
-                # se poate schimba (ex. provider schimbat din GUI) — fara aceasta
-                # verificare, procesele noi foloseau valori stale pana la un clear.
+                # Validate the file stamp before trusting the Window property.
                 _stamp = _settings_stamp()
                 _prop_stamp = _get_window().getProperty(_SETTINGS_CACHE_KEY + '_stamp')
                 if _stamp is not None and _prop_stamp and str(_prop_stamp) == str(_stamp):
@@ -219,8 +215,7 @@ def _get_settings_dict():
         pass
     return _load_settings_dict()
 
-# Wrapper care intermediaza ADDON.getSetting prin Window Property cache (bypass RLI stale cache).
-# Citeste direct din settings.xml pe disk — RLI nu poate cache-ui asta.
+# getSetting via Window Property cache (reads settings.xml directly).
 class _AddonProxy:
     def __init__(self, addon):
         self._addon = addon
@@ -349,8 +344,7 @@ TMDB_V4_TOKEN_FILE = os.path.join(ADDON_DATA_DIR, 'tmdb_v4_token.json')
 LAST_SYNC_FILE = os.path.join(ADDON_DATA_DIR, 'last_sync.json')
 
 def lib_json_path(name):
-    # Ancorat pe radacina addonului, nu pe __file__: ramane corect daca
-    # consumatorul SAU config.py se muta in subfoldere.
+    # Anchored on the addon root, not __file__.
     return os.path.join(ADDON_PATH, 'resources', 'lib', 'json', name)
 
 LISTS_CACHE_TTL = 3600
@@ -362,9 +356,7 @@ API_KEY = "28af5f8c53c4bd145a3a39525ccbf764"
 TRAKT_CLIENT_ID = ADDON.getSetting('trakt_client_id') or "67149cca60e6dd23f9f56ba45e1187ce0f9cb9c73363364eb24560c7627c3daf"
 TRAKT_CLIENT_SECRET = ADDON.getSetting('trakt_client_secret') or '7a237effa309ecb580cc167985b5df05f04b1dc163edfd6d2000b8536fc44a92'
 TRAKT_API_URL = "https://api.trakt.tv"
-# Trakt muta TOATE fluxurile de login (device code, exchange, refresh) pe auth.trakt.tv;
-# din 1 februarie 2027 requesturile de login pe api.trakt.tv pot fi refuzate.
-# Endpointurile de date (sync, scrobble, liste) raman pe api.trakt.tv.
+# Trakt login flows move to auth.trakt.tv; data stays on api.trakt.tv.
 TRAKT_AUTH_URL = "https://auth.trakt.tv"
 TRAKT_SYNC_INTERVAL = 300
 MDBLIST_API_URL = "https://api.mdblist.com"
@@ -375,20 +367,7 @@ PUNCHPLAY_API_URL = "https://punchplay.tv/api/platform/v1"
 PUNCHPLAY_CLIENT_ID = ADDON.getSetting('punchplay_client_id') or "ppc_b409dfbdf612ab1917f519a2"
 PUNCHPLAY_COLOR = "FFFF6600"
 
-# =============================================================================
-# IDENTITATE VIZUALA PER PROVIDER (sursa unica de adevar pentru randari / CM /
-# notificari): culori + iconite pentru Trakt, MDBList, Simkl, PunchPlay si TMDb.
-# - PROVIDER_COLORS / PROVIDER_ICONS: chei canonice 'trakt'|'mdblist'|'simkl'|
-#   'punchplay' (+ 'tmdb' la iconite);
-# - PROVIDER_ALIASES: variantele de chei folosite in randare ('show'/'shows'/'tv'
-#   pentru seriale, 'movie'/'movies' pentru filme, 'anime') -> cheie canonica;
-# - provider_color(key) / provider_icon(key) intoarce mereu o valoare valida
-#   (fallback: TMDb icon / 'white'), deci randarile nu pot pica pe chei noi;
-# - provider_title(key) construieste titlul standard de notificare
-#   '[B][COLOR x]Nume[/COLOR][/B]' — sursa unica pentru toate notificarile.
-# Consumatori: watched_provider (dicturile _WATCHED_MARK_*), tmdb_api
-# (Up Next show_color), trakt_api/mdblist/simkl/punchplay (randari + calendare).
-# =============================================================================
+# Provider visual identity (colors/icons/titles); single source of truth.
 PROVIDER_COLORS = {
     'trakt': 'pink',
     'mdblist': 'lightskyblue',
@@ -407,10 +386,7 @@ PROVIDER_ICONS = {
     'local': os.path.join(ADDON_PATH, 'resources', 'media', 'kodi.png'),
 }
 
-# URL-ul pluginului. NU folosim argv[0] pentru URL-uri de lista sau de meniu:
-# in pre-randarea din fundal (thread al serviciului) argv[0] este gol sau
-# apartine altui script -> se construiesc URL-uri relative ("?mode=...")
-# pe care Kodi nu le mai rezolva -> "Playback failed" la click.
+# Plugin base URL; argv[0] is unreliable in background threads.
 PLUGIN_URL = 'plugin://plugin.video.tmdbmovies/'
 
 PROVIDER_ALIASES = {
@@ -481,13 +457,10 @@ def provider_title(key, name=None):
         label = str(key or '')
     return '[B][COLOR %s]%s[/COLOR][/B]' % (color, label)
 
-# --- V4 API CONFIGURATION (TV SHOWS) ---
-# Path where we save the user token (if it doesn't already exist, check line 35)
+# V4 API config (token storage).
 TMDB_V4_TOKEN_FILE = os.path.join(ADDON_DATA_DIR, 'tmdb_v4_token.json')
 
-# App read token (Developer Read Token)
-# This allows the addon to request user permissions.
-# Copy the "API Read Access Token" from the TMDb website (Settings -> API)
+# App read token (Developer Read Token from TMDb settings).
 TMDB_V4_READ_TOKEN = "eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOiIyOGFmNWY4YzUzYzRiZDE0NWEzYTM5NTI1Y2NiZjc2NCIsIm5iZiI6MTU1NzQwMzU0NC42NTIsInN1YiI6IjVjZDQxNzk4OTI1MTQxMDMyNjNiNWU2YiIsInNjb3BlcyI6WyJhcGlfcmVhZCJdLCJ2ZXJzaW9uIjoxfQ.i065NOMgVeRfJ5nLLUlPRSssh8DXNnz93VnBQDsD4sU"
 
 
@@ -524,9 +497,7 @@ def get_session():
 # Cache RAM pentru TV Meta
 TV_META_CACHE = {}
 
-# =============================================================================
-# USER AGENTS - LAZY
-# =============================================================================
+# User agents (lazy).
 _USER_AGENTS = None
 _CURRENT_SESSION_UA = None  # Global variable to remember the UA
 
@@ -559,9 +530,7 @@ def get_headers():
         'Connection': 'keep-alive',
     }
 
-# =============================================================================
-# TORRSERVER HELPERS
-# =============================================================================
+# TorrServer helpers.
 
 def get_torrserver_host():
     """Returneaza URL-ul complet TorrServer bazat pe modul selectat (Local/Custom)."""
@@ -677,9 +646,7 @@ def get_stream_headers(url=None):
             pass
     return headers
 
-# =============================================================================
-# GENRE MAP
-# =============================================================================
+# Genre map.
 GENRE_MAP = {
     28: "Action", 12: "Adventure", 16: "Animation", 35: "Comedy", 80: "Crime", 99: "Documentary",
     18: "Drama", 10751: "Family", 14: "Fantasy", 36: "History", 27: "Horror", 10402: "Music",
@@ -688,9 +655,7 @@ GENRE_MAP = {
     10764: "Reality", 10765: "Sci-Fi & Fantasy", 10766: "Soap", 10767: "Talk", 10768: "War & Politics"
 }
 
-# =============================================================================
-# LANGUAGE HELPERS
-# =============================================================================
+# Language helpers.
 LANG_TO_TMDB = {
     'enro': 'en-US', 'ro': 'ro-RO', 'en': 'en-US', 'es': 'es-ES', 'fr': 'fr-FR',
     'de': 'de-DE', 'it': 'it-IT', 'hu': 'hu-HU', 'pt': 'pt-PT',
@@ -794,6 +759,14 @@ def get_plot_img_lang():
         return 'en,null'
     return f'{code},en,null'
 
+
+def get_art_lang_mode():
+    """'localized' (limba setata pentru plot) sau 'en' pentru poster/fanart."""
+    try:
+        return 'en' if str(ADDON.getSetting('tvui_art_lang')).strip() == '1' else 'localized'
+    except:
+        return 'localized'
+
 def _fmt_dmy(ds):
     try:
         import datetime as _dtm
@@ -875,6 +848,27 @@ def utc_to_local_time(iso_ts):
     except:
         return ''
 
+def calendar_relative_label(diff):
+    """Doar cuvintul relativ pentru calendare: Azi / Maine / peste 3 zile /
+    acum 7 zile. Data exacta nu se mai repeta in eticheta - apare sus, la
+    PREMIERED, colorata dupa caz."""
+    try:
+        is_ro = get_plot_language_code() == 'ro'
+    except Exception:
+        is_ro = False
+    if diff == 0:
+        return 'Astazi' if is_ro else 'Today'
+    if diff == 1:
+        return 'Maine' if is_ro else 'Tomorrow'
+    if diff == -1:
+        return 'Ieri' if is_ro else 'Yesterday'
+    if diff >= 2:
+        return 'peste %d zile' % diff if is_ro else 'in %d days' % diff
+    if diff <= -2:
+        return 'acum %d zile' % (-diff) if is_ro else '%d days ago' % (-diff)
+    return ''
+
+
 def calendar_localized_label(diff, ds):
     """Relative date label for calendars: RO when plot_language='ro', else English.
     Data e afisata dupa setarea date_format (EU dd.mm.yyyy sau US mm/dd/yyyy)."""
@@ -886,8 +880,7 @@ def calendar_localized_label(diff, ds):
     if diff == 0:
         return 'Astazi' if is_ro else 'Today'
     if diff == 1:
-        # Maine: cuvantul relativ + data reala (daca e primita), ca in
-        # "Maine (29.09.2026)". "doar azi si maine" primesc acest tratament.
+        # Tomorrow: relative word + real date, like classic.
         base = 'Maine' if is_ro else 'Tomorrow'
         return f'{base} ({ds})' if ds else base
     if diff == -1:
@@ -899,13 +892,7 @@ def calendar_localized_label(diff, ds):
     return ds
 
 
-# =============================================================================
-# Calendar window (shared by every provider's calendar: Trakt, MDBList,
-# Simkl, PunchPlay, TMDb). Sursa de adevarat pentru valori e settings.xml
-# (mdblist_cal_previous_days / mdblist_cal_future_days) - listele de mai jos
-# trebuie sa ramana in pas cu acelea. Fiecare modul avea propria copie, deci
-# o valoare noua adaugata in Settings putea ramane necapatuta intr-un calendar
-# si ferestrele difereau intre provideri.
+# Calendar window shared by all providers (values from settings.xml).
 CAL_PREV_DAYS = (0, 1, 3, 7, 14, 30)
 CAL_FUT_DAYS = (0, 7, 14, 21, 30, 60, 90)
 _CAL_PREV_DEFAULT_IDX = 3   # 7 zile, la fel ca default din settings.xml
@@ -948,14 +935,7 @@ def calendar_sort_flags():
     return (sort_asc, today_top)
 
 
-# =============================================================================
-# Daemon-thread safety net (fix shutdown hang: "script didn't stop in 5
-# seconds"). ThreadPoolExecutor workers are NON-daemon by default since
-# Python 3.9; at interpreter exit (reused invoker, reuselanguageinvoker=true)
-# threading._shutdown joins them, so any worker stuck in a network call holds
-# Kodi open until it is killed. Forcing daemon=True on every Thread created in
-# this interpreter makes exit independent of in-flight background work.
-# =============================================================================
+# Daemon-thread safety net (ThreadPoolExecutor workers are non-daemon).
 try:
     import threading as _thr
     _orig_init = _thr.Thread.__init__
@@ -972,15 +952,7 @@ except Exception:
     pass
 
 
-# =============================================================================
-# Addon-wide shutdown hook: la inchiderea interpretului (shutdown Kodi / RLI
-# teardown / stale-invoker SystemExit), buclele infinite de fundal (ex.
-# worker-ul de scrobble PunchPlay, care asteapta pe xbmc.sleep) pot concura
-# cu teardown-ul si il pot tine peste fereastra de 5s a lui Kodi. Acest hook
-# (rulat garantat la exit, inclusiv la SystemExit) seteaza fiecare Event
-# inregistrat si inchide generatoarele inregistrate, eliberand buclele care
-# asteapta pe ele -> thread-urile ies imediat, interpretul se termina curat.
-# =============================================================================
+# Shutdown hook: release background loops waiting on registered events.
 try:
     import atexit as _atexit
 
@@ -1028,14 +1000,7 @@ try:
 except Exception:
     _ADDON_SHUTTING_DOWN = [False]
 
-# =============================================================================
-# Helper de shutdown pentru buclele de fundal: Kodi (CPythonInvoker) NU intrerupe
-# firele Python la inchidere - trimite doar un AbortNotify catre monitoarele din
-# interpretul respectiv, apoi asteapta 5s si ucide invokerul daca firele inca
-# ruleaza ("script didn't stop in 5 seconds"), lasind procesul agatat. Orice
-# bucla de fundal trebuie sa iasa singura: fie pe evenimentul de shutdown, fie
-# pe kodi_abort_requested().
-# =========================================================================
+# Background loops must exit on their own (Kodi does not interrupt threads).
 _KODI_ABORT_MONITOR = None
 
 def kodi_abort_requested():

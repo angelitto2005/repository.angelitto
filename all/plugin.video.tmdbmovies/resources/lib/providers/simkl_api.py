@@ -87,9 +87,7 @@ class SIMKLAPI:
         self.client_id = SIMKL_CLIENT_ID
         self.session = _get_session()
 
-    # ------------------------------------------------------------------
-    # SETTINGS / TOKEN
-    # ------------------------------------------------------------------
+    # Settings/token.
     def _get_token(self):
         return (ADDON.getSetting('simkl_access_token') or '').strip()
 
@@ -113,9 +111,7 @@ class SIMKLAPI:
             'app-version': APP_VERSION,
         }
 
-    # ------------------------------------------------------------------
-    # REQUEST
-    # ------------------------------------------------------------------
+    # Request.
     def _request(self, method, path, params=None, json_data=None, silent_404=False, is_auth=False):
         url = f'{self.base_url}/{path.lstrip("/")}'
         qp = self._base_params()
@@ -170,9 +166,7 @@ class SIMKLAPI:
             if r.status_code == 204:
                 return {}
             if r.content:
-                # 200 cu body JSON null (ex. remove-from-list, history/remove) —
-                # e SUCCES, nu eroare. None e rezervat pentru esec (401/412/429/
-                # HTTPError), altfel `if result is not None` rateaza remove-urile.
+                # 200 with null JSON body is success; None means failure only.
                 try:
                     j = r.json()
                 except Exception:
@@ -198,9 +192,7 @@ class SIMKLAPI:
     def _delete(self, path, data=None):
         return self._request('DELETE', path, json_data=data)
 
-    # ------------------------------------------------------------------
-    # AUTH (PIN FLOW)
-    # ------------------------------------------------------------------
+    # Auth (PIN flow).
     def auth_get_pin(self):
         return self._get('oauth/pin', is_auth=True)
 
@@ -230,22 +222,15 @@ class SIMKLAPI:
             xbmc.log(f'[SIMKL] get_user_info error: {e}', xbmc.LOGERROR)
         return None
 
-    # ------------------------------------------------------------------
-    # SYNC WATCHED (Phase 1: fara date_from; Phase 2: all-items cu date_from)
-    # NOTA: /sync/shows, /sync/movies, /sync/anime sunt RETRASE (200 null) —
-    # totul vine din GET /sync/all-items.
-    # ------------------------------------------------------------------
+    # Sync watched (all-items only; legacy endpoints withdrawn).
     def get_all_items(self, date_from):
-        # extended=full e obligatoriu: fara el, serialele nu au seasons in
-        # raspuns si episoadele watched nu pot fi enumerate (Lioness 0 eps).
+        # extended=full required (else no seasons/episodes enumerated).
         return self._get('sync/all-items/', params={'date_from': date_from, 'extended': 'full'})
 
     def get_activities(self):
         return self._get('sync/activities')
 
-    # ------------------------------------------------------------------
-    # WATCHED MUTATIONS
-    # ------------------------------------------------------------------
+    # Watched mutations.
     def _show_ids_body(self, media_type, tmdb_id):
         ids = {'tmdb': int(tmdb_id)}
         key = 'movies' if media_type == 'movie' else 'shows'
@@ -281,9 +266,7 @@ class SIMKLAPI:
             data = {'shows': [{'ids': {'tmdb': int(tmdb_id)}}]}
         return self._post('sync/history/remove', data=data)
 
-    # ------------------------------------------------------------------
-    # SYNC RATINGS
-    # ------------------------------------------------------------------
+    # Sync ratings.
     def get_sync_ratings(self, extended='full'):
         return self._get('sync/ratings', params={'extended': extended})
 
@@ -333,9 +316,7 @@ class SIMKLAPI:
             return None
         return self._post('sync/ratings', data=data)
 
-    # ------------------------------------------------------------------
-    # WATCHLIST (5 statusuri: plantowatch, watching, hold, dropped, completed)
-    # ------------------------------------------------------------------
+    # Watchlist (5 statuses).
     def get_watchlist(self, status=None, extended='full'):
         params = {'extended': extended}
         data = self._get('sync/all-items', params=params)
@@ -359,10 +340,7 @@ class SIMKLAPI:
         return self._post('sync/add-to-list', data=data)
 
     def watchlist_remove(self, media_type, tmdb_id, status='watching'):
-        # /sync/remove-from-list e MORT la Simkl (200 null, nu scoate nimic —
-        # verificat live). Endpoint-ul corect pt "Remove from List" e
-        # /sync/history/remove fara seasons: scoate itemul din library complet
-        # (watchlist + history), identic cu butonul de pe site.
+        # remove-from-list is dead (200 null); history/remove is the real endpoint.
         if media_type in ('show', 'tv', 'episode'):
             data = {'shows': [{'ids': {'tmdb': int(tmdb_id)}}]}
         else:
@@ -406,9 +384,7 @@ class SIMKLAPI:
             return None
         return self._post('sync/history', data=data)
 
-    # ------------------------------------------------------------------
-    # PLAYBACK / SCROBBLE
-    # ------------------------------------------------------------------
+    # Playback/scrobble.
     def get_playback(self):
         return self._get('sync/playback')
 
@@ -462,19 +438,14 @@ class SIMKLAPI:
         if media_type == 'movie':
             body['movie'] = {'ids': {'tmdb': int(tmdb_id)}}
         else:
-            # FORMATUL REAL al API-ului (verificat live 2026-08-19): episodul
-            # se trimite ca seasons[].episodes[] (ca la sync/history), NU ca
-            # show.season nested — show.season -> 404 id_err, top-level season
-            # -> 201 dar rezolva gresit (S1E4 pentru Reacher S4E4).
+            # Real format: seasons[].episodes[] (show.season 404s, top-level misresolves).
             body['show'] = {'ids': {'tmdb': int(tmdb_id)}}
             if season is not None and episode is not None:
                 body['show']['seasons'] = [{'number': int(season),
                                             'episodes': [{'number': int(episode)}]}]
         return body
 
-    # ------------------------------------------------------------------
-    # CALENDAR (CDN public, fara auth)
-    # ------------------------------------------------------------------
+    # Calendar (public CDN, no auth).
     def calendar_events(self):
         """Calendar CDN v2 (tv + anime), combinat intr-un singur payload
         {"calendar": [...], "metadata": {...}} (metadata keyed by str(simkl_id))."""
@@ -500,9 +471,7 @@ class SIMKLAPI:
         return merged if merged['calendar'] else None
 
 
-# ------------------------------------------------------------------
-# AUTH UI FLOW (PIN + QR deep-link)
-# ------------------------------------------------------------------
+# Auth UI flow (PIN + QR deep-link).
 def simkl_auth():
     client_id = SIMKL_CLIENT_ID
     if not client_id:

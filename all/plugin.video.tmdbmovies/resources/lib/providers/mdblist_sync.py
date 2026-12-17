@@ -178,9 +178,7 @@ def init_database():
     conn.commit()
     conn.close()
 
-# ------------------------------------------------------------------
-# SYNC META HELPERS
-# ------------------------------------------------------------------
+# Sync meta helpers.
 def get_sync_meta(key, default=''):
     conn = get_connection()
     c = conn.cursor()
@@ -196,9 +194,7 @@ def set_sync_meta(key, value):
     conn.commit()
     conn.close()
 
-# ------------------------------------------------------------------
-# LIST CACHE HELPERS (fara TTL, invalidat de activitati)
-# ------------------------------------------------------------------
+# List cache helpers (no TTL, activity-invalidated).
 def get_cached(key, ttl=0):
     """Returneaza data cache-uita sau None. ttl>0 = expirare in secunde."""
     if not os.path.exists(DB_PATH):
@@ -257,9 +253,7 @@ def clear_cache_prefix(prefix):
     except:
         pass
 
-# ------------------------------------------------------------------
-# WATCHLIST MIRROR (stare instant pentru context menu)
-# ------------------------------------------------------------------
+# Watchlist mirror (instant context-menu state).
 def is_in_watchlist(tmdb_id):
     if not os.path.exists(DB_PATH):
         return False
@@ -326,9 +320,7 @@ def sync_watchlist_local(items):
     finally:
         conn.close()
 
-# ------------------------------------------------------------------
-# WATCHED STATUS
-# ------------------------------------------------------------------
+# Watched status.
 def is_movie_watched(tmdb_id):
     if not os.path.exists(DB_PATH):
         return False
@@ -427,9 +419,7 @@ def is_fully_watched_show(tmdb_id):
     conn.close()
     return found
 
-# ------------------------------------------------------------------
-# MARK WATCHED
-# ------------------------------------------------------------------
+# Mark watched.
 def mark_as_watched_internal(tmdb_id, content_type, season=None, episode=None, notify=True, sync_mdblist=True, refresh_ui=True):
     from resources.lib.api import tmdb_api
     import threading
@@ -545,6 +535,11 @@ def mark_as_watched_internal(tmdb_id, content_type, season=None, episode=None, n
 
     if refresh_ui:
         xbmc.executebuiltin('Container.Refresh')
+        try:
+            from resources.lib.core.cache import notify_tvui_rows_changed
+            notify_tvui_rows_changed()
+        except Exception:
+            pass
 
 def _sync_single_watched(tmdb_id, content_type, season=None, episode=None):
     from resources.lib.providers.mdblist_api import MDBListAPI
@@ -583,9 +578,7 @@ def _mark_activities_seen_local():
             cached[key] = now
     set_sync_meta('last_activities', json.dumps(cached))
 
-# ------------------------------------------------------------------
-# MARK UNWATCHED
-# ------------------------------------------------------------------
+# Mark unwatched.
 def mark_as_unwatched_internal(tmdb_id, content_type, season=None, episode=None, notify=True, sync_mdblist=True, refresh_ui=True):
     import threading
 
@@ -680,6 +673,11 @@ def mark_as_unwatched_internal(tmdb_id, content_type, season=None, episode=None,
 
     if refresh_ui:
         xbmc.executebuiltin('Container.Refresh')
+        try:
+            from resources.lib.core.cache import notify_tvui_rows_changed
+            notify_tvui_rows_changed()
+        except Exception:
+            pass
 
 def _sync_single_unwatched(tmdb_id, content_type, season=None, episode=None):
     from resources.lib.providers.mdblist_api import MDBListAPI
@@ -689,9 +687,7 @@ def _sync_single_unwatched(tmdb_id, content_type, season=None, episode=None):
     except:
         pass
 
-# ------------------------------------------------------------------
-# UP NEXT RECOMPUTE (paritate cu Trakt refresh_next_episode)
-# ------------------------------------------------------------------
+# Up Next recompute.
 def refresh_next_episode_mdblist(tmdb_id, ignore_hidden=False):
     """Recalculeaza episodul Up Next local dupa mark watched/unwatched.
 
@@ -770,8 +766,7 @@ def refresh_next_episode_mdblist(tmdb_id, ignore_hidden=False):
             _trigger_ui_refresh()
             return
 
-        # Urmatorul episod nevizionat dupa ultimul vizionat cronologic
-        # (helper comun: verifica si sezonul real cand episode_count e incomplet)
+        # Next unwatched episode after the last watched (shared helper).
         from resources.lib.providers.trakt_sync import _tmdb_next_unwatched as _nxtu
         next_ep = _nxtu(show_details, watched_eps, last_row, tmdb_id)
 
@@ -814,8 +809,7 @@ def refresh_next_episode_mdblist(tmdb_id, ignore_hidden=False):
                         air_date = air_date_raw.split('T')[0]
                     break
 
-        # Episoadele viitoare raman in lista (paritate Trakt + hide_unreleased=False):
-        # filtrarea pe upnext_show_future se face la afisare, nu la stocare.
+        # Future episodes stay stored; upnext_show_future filters at display.
         now_str = datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S.000Z")
         _db_exec_retry(c,
             "INSERT OR REPLACE INTO mdblist_next_episodes "
@@ -832,9 +826,7 @@ def refresh_next_episode_mdblist(tmdb_id, ignore_hidden=False):
     except Exception as e:
         xbmc.log(f'[MDBList] refresh_next_episode_mdblist error: {e}', xbmc.LOGERROR)
 
-# ------------------------------------------------------------------
-# SYNC FULL LIBRARY
-# ------------------------------------------------------------------
+# Full library sync.
 SYNC_LOCK_KEY = 'mdblist_sync_active'
 
 def sync_full_library(silent=False, force=False):
@@ -940,11 +932,7 @@ def _mdblist_leg(silent=False, force=False, progress_cb=None, suppress_notificat
                 if _changed('dropped_at'):
                     clear_cached('dropped')
                 set_sync_meta('last_activities', json.dumps(activities))
-                # Plasa de siguranta: 1x/zi (24h) re-import mirror-ul watched+upnext
-                # indiferent de activitati. EDIT 4 suprimau detectarea remote a
-                # schimbarilor locale (timestamp local ridicat la now dupa push
-                # reusit) — fara asta, daca nimeni nu marcheaza nimic pe site/extern,
-                # baza locala n-ar mai fi re-importata deloc intre force sync-uri.
+                # Safety net: daily re-import regardless of activities.
                 try:
                     last_import_ts = float(get_sync_meta('last_watched_import_ts', '0') or 0)
                     if time.time() - last_import_ts >= 86400:
@@ -956,11 +944,7 @@ def _mdblist_leg(silent=False, force=False, progress_cb=None, suppress_notificat
                 xbmc.log('[MDBList] Activity check failed, skipping sync', xbmc.LOGINFO)
                 return
 
-        # --- GATING PE PROVIDER: datele interferente (watched, playback, up next,
-        # ratings) se sincronizeaza doar daca MDBList e providerul de watched status.
-        # Dropped ramane mereu activ (curatare manuala, tabele separate de
-        # trakt_hidden_shows — fara interferenta). Collection, liste si calendar
-        # raman mereu active (non-interferente). ---
+        # Provider gate: interfering data syncs only when MDBList is active.
         try:
             from resources.lib.providers.watched_provider import is_mdblist as _is_mdblist_provider
             from resources.lib.providers.watched_provider import _get_provider_raw as _get_prov_raw
@@ -981,9 +965,7 @@ def _mdblist_leg(silent=False, force=False, progress_cb=None, suppress_notificat
         if need_upnext:
             _prog(55, 'Sync: [B][COLOR lightskyblue]Up Next[/COLOR][/B]')
             _sync_up_next(api)
-            # Invalideaza fast cache-ul RAM al listei Up Next — altfel randarea
-            # get_next_episodes() se opreste la get_fast_cache() si intoarce lista
-            # veche (episoade pre-sync), fara sa citeasca DB-ul actualizat.
+            # Invalidate Up Next RAM cache (else renders serve pre-sync rows).
             from resources.lib.core.cache import clear_all_fast_cache
             clear_all_fast_cache()
             # Pre-cache detalii (show + season) pentru intrare instanta in Up Next (paritate Trakt)
@@ -1007,15 +989,13 @@ def _mdblist_leg(silent=False, force=False, progress_cb=None, suppress_notificat
             _prog(88, 'Sync: [B][COLOR lightskyblue]Calendar[/COLOR][/B]')
             _sync_calendar(api)
 
-        # --- SINCRONIZARE CONT TMDB (sarit din dispatcher: faza TMDb dedicata
-        # ruleaza deja inaintea picioarelor; skip evita dubla scanare) ---
+        # TMDb account sync skipped here (dedicated phase already ran).
         if skip_tmdb_phase:
             xbmc.log('[MDBList SYNC] TMDb phase skipped (dispatcher already ran it).', xbmc.LOGINFO)
         else:
             try:
                 from resources.lib.providers import trakt_sync as _ts
-                # Force nu re-sincronizeaza TMDb daca tocmai a fost sincronizat (<60s):
-                # in lantul dublu (provider activ + al doilea serviciu) TMDb nu se duplica.
+                # Force skips TMDb if synced <60s ago (no double scan).
                 _last_tmdb = _ts.get_local_last_sync().get('tmdb_sync_ts', 0)
                 tmdb_needed = (time.time() - _last_tmdb > 1800) or (force and (time.time() - _last_tmdb > 60))
                 if tmdb_needed:
@@ -1066,8 +1046,7 @@ def _sync_watched_all(api):
     conn = get_connection()
     c = conn.cursor()
     try:
-        # Mirror complet (paritate Trakt): randurile locale care lipsesc de pe site
-        # se sterg — altfel un mark ramas doar local (push esuat) ramane pe vecie.
+        # Full mirror: rows missing on the site are deleted.
         c.execute("DELETE FROM mdblist_watched_movies")
         c.execute("DELETE FROM mdblist_watched_episodes")
         c.execute("DELETE FROM mdblist_fully_watched_shows")
@@ -1118,13 +1097,7 @@ def _sync_watched_all(api):
             if not pagination.get('has_more'):
                 break
             cursor = pagination.get('next_cursor')
-        # MDBList trimite in sync/watched.shows ORICE serial cu activitate, nu
-        # doar pe cele complet vizionate (ex. Lioness 16/17 apare tot acolo).
-        # Fara asta, 70/207 seriale primeau badge "Complet" in In Progress chiar
-        # daca aveau 1-2 episoade din 40. Stergem doar randurile contrazise de
-        # oglinda noastra de episoade; cele fara episoade se pastreaza (sunt
-        # exact cazul pentru care tabela exista). Ruleaza DUPA ultima pagina,
-        # ca sa nu numaram episoadele partiale.
+        # MDBList lists any active show as watched: drop rows our mirror contradicts.
         try:
             c.execute("""DELETE FROM mdblist_fully_watched_shows
                           WHERE total_episodes > 0 AND tmdb_id IN (
@@ -1161,9 +1134,7 @@ def _sync_up_next(api):
             if not data.get('has_more') or not items:
                 break
             offset += len(items)
-        # Episoade viitoare (peste 7 zile): /upnext/upcoming nu le returneaza.
-        # NOTA: days=90 e buggy pe server (testat live 2026-08-03: Lioness S3E2 pe
-        # 09-aug dispare din raspuns cu days=90/180, dar apare cu days<=60).
+        # days=90 is buggy server-side (shows vanish); days<=60 works.
         offset = 0
         for _ in range(20):
             if _abort_requested():
@@ -1210,11 +1181,7 @@ def _sync_up_next(api):
             rows.append((tmdb_id, show_title, season, episode, ep_title, air_date,
                          watched_count, total_count, last_watched_at))
 
-        # DEDUPE pe tmdb_id: /upnext (episodul curent/difuzat) are prioritate peste
-        # /upnext/upcoming (episod viitor) — all_items combina ambele raspunsuri, deci
-        # Lioness poate aparea si cu S3E1 (upnext) si cu S3E2 (upcoming). Fara dedupe,
-        # INSERT OR REPLACE pe PK tmdb_id lasa sa castige ULTIMUL rand (upcoming),
-        # suprascriind episodul difuzat pe care il arata site-ul.
+        # Dedupe by tmdb_id: /upnext wins over /upcoming.
         seen_ids = set()
         deduped_rows = []
         for r in rows:
@@ -1224,12 +1191,7 @@ def _sync_up_next(api):
             deduped_rows.append(r)
         rows = deduped_rows
 
-        # MERGE: serverul nu intoarce niciodata episoade viitoare/TBA (doar cele difuzate).
-        # Randurile locale cu episodul urmator in viitor sau fara data se pastreaza
-        # (ex: Lioness S3E2 pe 09-aug dupa marcarea S3E1 ca vizionat) DOAR DACA serialul
-        # nu apare deloc in raspunsul serverului. Daca serverul intoarce serialul cu alt
-        # episod (ex. un-watch pe site: S3E2 -> S3E1), serverul e autoritatea — randul
-        # local vechi se arunca (altfel INSERT OR REPLACE pe PK tmdb_id l-ar suprascrie).
+        # Merge: keep local future/TBA rows only if the show is absent server-side.
         try:
             c.execute("SELECT tmdb_id, show_title, season, episode, ep_title, air_date, "
                       "watched_count, total_count, last_watched_at FROM mdblist_next_episodes")
@@ -1329,11 +1291,7 @@ def _sync_up_next(api):
         except Exception as e:
             xbmc.log(f'[MDBList] Up Next unstarted watchlist error: {e}', xbmc.LOGWARNING)
 
-        # === CORECTIE LOCALA a episodului "urmator" ===
-        # MDBList NU stie sa urceasca "urmatorul episod de la ultimul vizionat": /upnext
-        # intoarce S01E1 chiar daca S01E6 e vizionat, iar cand next_episode lipseste
-        # codul cadea pe "or 1" -> tot S01E1. Pentru randurile care contrazic ultimul
-        # episod vizionat local, recalculam din sezonele TMDb (ca Trakt/PunchPlay).
+        # Local next-episode correction (MDBList returns S01E1 regardless).
         try:
             stale = []
             for _r in rows:
@@ -1511,6 +1469,35 @@ def get_in_progress_tvshows_from_db():
         for r in rows
     ]
 
+def get_in_progress_movies_from_db():
+    """Filme in curs din tabela de playback MDBList (procent 0-100).
+
+    Serialele au tabela Up Next, filmele n-au una, deci sursa e sesiunea de
+    playback a providerului. Procentul ajunge la in_progress_movies, care il
+    transforma in resume point cu durata TMDb.
+    """
+    if not os.path.exists(DB_PATH):
+        return []
+    conn = get_connection()
+    c = conn.cursor()
+    try:
+        c.execute("SELECT tmdb_id, progress, updated_at "
+                  "FROM mdblist_playback_progress "
+                  "WHERE media_type='movie' "
+                  "AND (progress BETWEEN 1 AND 99 OR progress >= 1000000) "
+                  "ORDER BY updated_at DESC")
+        rows = c.fetchall()
+    except Exception as e:
+        xbmc.log(f'[MDBList] get_in_progress_movies_from_db error: {e}', xbmc.LOGERROR)
+        rows = []
+    finally:
+        conn.close()
+    return [
+        {'id': str(r[0]), 'tmdb_id': str(r[0]), 'title': '', 'year': '',
+         'overview': '', 'progress': r[1] or 0, 'paused_at': r[2] or ''}
+        for r in rows if r[0]
+    ]
+
 def _sync_ratings(api):
     conn = get_connection()
     c = conn.cursor()
@@ -1600,9 +1587,7 @@ def _sync_dropped(api):
     conn = get_connection()
     c = conn.cursor()
     try:
-        # Mirror complet: randurile locale care nu mai sunt pe site se sterg
-        # (altfel un show re-dropped/un-dropped pe site ramane blocat local si
-        # chiar exclude serialul din Up Next prin tabela mdblist_dropped).
+        # Full mirror: local rows missing on site are deleted.
         c.execute("DELETE FROM mdblist_dropped")
         conn.commit()
         cursor = None
@@ -1690,10 +1675,7 @@ def _sync_playback(api):
     if not _sync_ok:
         return
 
-    # --- IMPORT IN TABELA LOCALA DE RESUME (playback_progress din trakt_sync.db) ---
-    # Paritate cu trakt_sync._sync_playback: secunde exacte locale pastrate (valoare magica
-    # >1.000.000), skip progress <=1 sau >=99, randuri locale recente (<24h) mentinute.
-    # Ruleaza doar cand MDBList este providerul de watched status.
+    # Resume import (MDBList provider only; magic >1e6 local seconds kept).
     try:
         from resources.lib.providers.watched_provider import is_mdblist as _is_mdblist_provider
         if not _is_mdblist_provider():
@@ -1787,9 +1769,7 @@ def _sync_calendar(api):
     except Exception as e:
         xbmc.log(f'[MDBList] _sync_calendar error: {e}', xbmc.LOGERROR)
 
-# ------------------------------------------------------------------
-# COLLECTION / DROPPED HELPERS
-# ------------------------------------------------------------------
+# Collection/dropped helpers.
 def is_in_collection(tmdb_id):
     if not os.path.exists(DB_PATH):
         return False
@@ -1821,6 +1801,11 @@ def drop_add_local(tmdb_id, title=''):
               (str(tmdb_id), datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%S.000Z'), title or ''))
     conn.commit()
     conn.close()
+    try:
+        from resources.lib.core.cache import notify_tvui_rows_changed
+        notify_tvui_rows_changed()
+    except Exception:
+        pass
 
 def drop_remove_local(tmdb_id):
     conn = get_connection()
@@ -1828,6 +1813,11 @@ def drop_remove_local(tmdb_id):
     c.execute("DELETE FROM mdblist_dropped WHERE tmdb_id=?", (str(tmdb_id),))
     conn.commit()
     conn.close()
+    try:
+        from resources.lib.core.cache import notify_tvui_rows_changed
+        notify_tvui_rows_changed()
+    except Exception:
+        pass
 
 def drop_show(tmdb_id, title=''):
     """Drop un serial pe MDBList (API + local). Returneaza True/False."""

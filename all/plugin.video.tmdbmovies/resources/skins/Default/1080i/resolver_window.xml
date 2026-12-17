@@ -26,18 +26,24 @@
         <!-- BACKGROUND + FANART -->
         <control type="group">
             <animation effect="zoom" start="0" end="100" time="200" center="auto" tween="quadratic" easing="out">WindowOpen</animation>
-            <control type="image">
+            <control type="image" id="9101">
                 <width>1920</width>
                 <height>1080</height>
                 <texture colordiffuse="FF000000">special://home/addons/plugin.video.tmdbmovies/resources/skins/Default/media/white.png</texture>
             </control>
-            <control type="image">
+            <control type="image" id="9102">
                 <width>1920</width>
                 <height>1080</height>
                 <texture background="true">$INFO[Window(10000).Property(tmdbmovies.fanart)]</texture>
                 <colordiffuse>80FFFFFF</colordiffuse>
                 <animation effect="fade" start="0" end="100" time="0">WindowOpen</animation>
             </control>
+        </control>
+        <!-- Loading fanart surface. -->
+        <control type="videowindow" id="9200">
+            <width>1920</width>
+            <height>1080</height>
+            <visible>false</visible>
         </control>
         <!-- HEADER: Icon always visible, text changes by mode -->
         <control type="group">
@@ -86,7 +92,7 @@
             <width>776</width>
             <centerleft>50%</centerleft>
             <!-- Clearlogo -->
-            <control type="image">
+            <control type="image" id="9103">
                 <top>5</top>
                 <height max="160">auto</height>
                 <width max="480">auto</width>
@@ -96,7 +102,7 @@
                 <centerleft>50%</centerleft>
             </control>
             <!-- Poster fallback -->
-            <control type="image">
+            <control type="image" id="9104">
                 <top>-110</top>
                 <height>256</height>
                 <width max="480">auto</width>

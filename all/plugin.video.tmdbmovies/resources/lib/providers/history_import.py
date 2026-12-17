@@ -49,9 +49,7 @@ def _now_iso():
     return datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%S.000Z')
 
 
-# =============================================================================
-# FETCH SURSA/DESTINATIE (direct din API)
-# =============================================================================
+# Source/destination fetch (direct from API).
 
 def _fetch_trakt_history():
     """Returneaza (movies, episodes) din API-ul Trakt.
@@ -226,9 +224,7 @@ def _fetch_punchplay_history(api):
     return movies, episodes
 
 
-# =============================================================================
-# PAYLOAD + PUSH
-# =============================================================================
+# Payload + push.
 
 def _build_movie_payload(movies):
     return {'movies': [{'ids': {'tmdb': int(tid)}, 'watched_at': d}
@@ -342,9 +338,7 @@ def _push_to_punchplay(api, movies, episodes, progress_cb):
     return added_m, added_e
 
 
-# =============================================================================
-# MIRROR LOCAL (baza destinatiei)
-# =============================================================================
+# Local mirror (destination base).
 
 def _mirror_to_mdblist_db(movies, episodes):
     from resources.lib.providers import mdblist_sync
@@ -398,9 +392,7 @@ def _mirror_to_punchplay_db(movies, episodes):
         [(tid, s, e, d) for tid, s, e, _t, d in episodes])
 
 
-# =============================================================================
-# ENTRY POINT
-# =============================================================================
+# Entry point.
 
 def import_history(direction):
     """direction: 'trakt_to_mdblist' | 'mdblist_to_trakt' | 'trakt_to_simkl' | 'simkl_to_trakt' | ..."""
@@ -546,10 +538,7 @@ def import_history(direction):
             "Error: %s" % e, xbmcgui.NOTIFICATION_ERROR, 6000, False)
 
 
-# =============================================================================
-# WATCHLIST IMPORT (Trakt / MDBList / TMDb — toate directiile)
-# =============================================================================
-# Item shape: (tmdb_id, title, year, added_at, poster, overview)
+# Watchlist import (all directions); item = (tmdb_id, title, year, added_at, poster, overview).
 
 def _fetch_trakt_watchlist(media_type):
     """media_type: 'movies' | 'shows' (endpoint Trakt)."""
@@ -1072,11 +1061,7 @@ def import_watchlist(direction, media_type):
             "Error: %s" % e, xbmcgui.NOTIFICATION_ERROR, 6000, False)
 
 
-# =============================================================================
-# RATINGS IMPORT (Trakt / MDBList / Simkl - fara TMDb)
-# =============================================================================
-# Item shape: (tmdb_id, media_type, season, episode, rating, rated_at)
-# media_type: 'movie' | 'show' | 'season' | 'episode'
+# Ratings import (no TMDb); item = (tmdb_id, media_type, season, episode, rating, rated_at).
 
 def _fetch_trakt_ratings():
     from resources.lib.api import trakt_api
@@ -1585,10 +1570,7 @@ def import_ratings(direction):
             "Error: %s" % e, xbmcgui.NOTIFICATION_ERROR, 6000, False)
 
 
-# =============================================================================
-# DROPPED IMPORT (Trakt / MDBList / Simkl - TV shows, fara TMDb)
-# =============================================================================
-# Item shape: (tmdb_id, title, dropped_at)
+# Dropped import (TV shows, no TMDb); item = (tmdb_id, title, dropped_at).
 
 def _enrich_dropped_titles(items):
     try:
@@ -1764,8 +1746,8 @@ def _mirror_dropped_to_trakt_db(items):
     from resources.lib.providers import trakt_sync
     conn = trakt_sync.get_connection()
     try:
-        conn.executemany("INSERT OR REPLACE INTO trakt_hidden_shows VALUES (?)",
-                         [(t,) for t, _title, _d in items])
+        conn.executemany("INSERT OR REPLACE INTO trakt_hidden_shows (tmdb_id, title) VALUES (?,?)",
+                         [(t, title or '') for t, title, _d in items])
         conn.commit()
     finally:
         conn.close()
@@ -1983,9 +1965,7 @@ def import_dropped(direction):
             "Error: %s" % e, xbmcgui.NOTIFICATION_ERROR, 6000, False)
 
 
-# =============================================================================
-# DISPATCHER (selector din Settings -> Accounts)
-# =============================================================================
+# Dispatcher (Settings -> Accounts selector).
 
 _DIR_12 = [
     'trakt_to_mdblist', 'mdblist_to_trakt',

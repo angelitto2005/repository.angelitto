@@ -11,9 +11,7 @@ import time
 from urllib.parse import parse_qsl, urlencode, quote, unquote
 from resources.lib.core.config import provider_title, PROVIDER_ICONS, ADDON_PATH as CONFIG_ADDON_PATH, PLUGIN_URL
 
-# =============================================================================
-# CACHE GLOBAL PENTRU VITEZA
-# =============================================================================
+# Global speed cache.
 _addon = None
 _handle = None
 _profile = None
@@ -92,9 +90,7 @@ def get_params():
         return dict(parse_qsl(sys.argv[1]))
     return {}
 
-# =============================================================================
-# MENIU RAPID (OPTIMIZAT)
-# =============================================================================
+# Fast menu (optimized).
 
 def build_fast_menu(items, content_type='', no_cache=False, view_type=None):
     """Construieste meniul RAPID fara import-uri externe."""
@@ -169,8 +165,7 @@ def build_fast_menu(items, content_type='', no_cache=False, view_type=None):
     _t2 = time.time()
     xbmcplugin.addDirectoryItems(handle, listing, len(listing))
     try:
-        # Set Views: content determinist si pentru meniuri ('' - reteta POV); poll-ul din
-        # apply_view accepta ''/files/videos, deci acopera orice skin/Kodi.
+        # Menus get deterministic '' content (POV recipe; poll accepts it).
         xbmcplugin.setContent(handle, content_type if content_type else '')
     except:
         pass
@@ -183,13 +178,9 @@ def build_fast_menu(items, content_type='', no_cache=False, view_type=None):
     except:
         pass
     _t3 = time.time()
-    # DEBUG TIMING (pastreaza — util la depanare lag pornire):
-    # if len(listing) < 15:
-    #     xbmc.log(f"[TIMING] build_fast_menu: prepare={int((_t1-_t0)*1000)}ms loop={int((_t2-_t1)*1000)}ms add={int((_t3-_t2)*1000)}ms total={int((_t3-_t0)*1000)}ms items={len(listing)}", xbmc.LOGINFO)
+    # Debug timing (kept for startup-lag debugging).
 
-# =============================================================================
-# MENIURI STATICE (CITITE LOCAL, FARA API)
-# =============================================================================
+# Static menus (local, no API).
 
 def get_providers_menu_items():
     """Construieste directorul Providers - cei 4 provideri (cele 8 setari conectare)."""
@@ -318,8 +309,7 @@ def get_settings_menu_items():
     simkl_token = addon.getSetting('simkl_access_token')
     punchplay_token = addon.getSetting('punchplay_access_token')
     if (trakt_user and trakt_user != 'Disconnected') or mdblist_token or mdblist_api_key or simkl_token or punchplay_token or _is_local_provider_active():
-        # Cand nu exista niciun provider online, butoanele promit un sync care nu aduce
-        # nimic vizibil - etichetam explicit ca ruleaza doar pe baza locala.
+        # No online provider: label buttons as local-DB only.
         _local_only = ''
         try:
             _online = bool(trakt_user and trakt_user != 'Disconnected') or bool(mdblist_token) or bool(mdblist_api_key) or bool(simkl_token) or bool(punchplay_token)
@@ -390,9 +380,7 @@ def get_search_menu_items():
     return items
 
 
-# =============================================================================
-# ROUTER PRINCIPAL
-# =============================================================================
+# Main router.
 
 def _youtube_fmt_dur(sec):
     try:
@@ -427,6 +415,25 @@ def _youtube_plot(channel='', views='', date='', dur='', desc=''):
     if desc:
         return (head + '\n\n' + desc) if head else desc
     return head
+
+
+def _youtube_hero_art(video_id):
+    """16:9 thumbnail without baked bars, for the TV hero card."""
+    if not video_id:
+        return ''
+    base = 'https://img.youtube.com/vi/%s/' % video_id
+    try:
+        import requests
+        for name in ('maxresdefault', 'hq720'):
+            try:
+                r = requests.head(base + name + '.jpg', timeout=4)
+                if r.status_code == 200:
+                    return base + name + '.jpg'
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return base + 'mqdefault.jpg'
 
 
 def _youtube_queue_entry(vid, title, views='', date='', dur=''):
@@ -653,11 +660,7 @@ def _youtube_autoplay_loop(seen_ids, order, titles):
     except:
         return
 
-# =============================================================================
-# NOTIFICARE PROVIDER ACTIV LA DESCHIDEREA ADDONULUI
-# Opt-in (Settings > Accounts > Watched Status Provider) si o SINGURA data per
-# sesiune Kodi: flag pe Window(10000), care se pierde la restartul Kodi.
-# =============================================================================
+# Active provider notice at addon open (opt-in, once per Kodi session).
 _PROVIDER_NOTIFY_FLAG = 'tmdbmovies_provider_notify_shown'
 
 def _notify_active_provider():
@@ -667,15 +670,13 @@ def _notify_active_provider():
         window = xbmcgui.Window(10000)
         if window.getProperty(_PROVIDER_NOTIFY_FLAG):
             return
-        # Import lazy: calea 'fara mode' (meniul root) nu trebuie incarcata cu
-        # watched_provider cand notificarea e oprita (default).
+        # Lazy import: root menu stays light when the notice is off.
         from resources.lib.providers.watched_provider import get_provider, get_label, get_color, get_icon
         get_provider()  # forteaza remapul one-time de index inainte de a citi eticheta
         label = get_label()
         color = get_color()
         icon = get_icon()
-        # Flag INAINTE de afisare: daca notificarea esueaza pe o skin-atura, nu
-        # vrem sa reincercam la fiecare revenire in meniul root.
+        # Flag before showing (no retry loop on skin hiccups).
         window.setProperty(_PROVIDER_NOTIFY_FLAG, '1')
         xbmcgui.Dialog().notification(
             '[B][COLOR FF00CED1]TMDb [COLOR FFCCCCFF]Movies[/COLOR][/B]',
@@ -727,8 +728,7 @@ def _usenet_test_indexers():
         return
     names = [entry.get('name') or '?' for entry in entries]
     if len(set(names)) < len(names):
-        # Two hosts may share a short name; show the address so the test
-        # result cannot be mistaken for the other indexer.
+        # Show the address too (two hosts may share a short name).
         for entry in entries:
             host = (entry.get('url') or '').split('://', 1)[-1].split('/', 1)[0]
             entry['name'] = '%s (%s)' % (entry.get('name') or '?', host)
@@ -826,6 +826,49 @@ def _install_vfs_action():
             '[B][COLOR FFF535AA]not installed[/COLOR][/B].',
             icon, 5000, False)
 
+def _open_tv_ui(handle):
+    try:
+        xbmc.executebuiltin('Dialog.Close(busydialog,true)', True)
+        xbmc.executebuiltin('Dialog.Close(busydialognocancel,true)', True)
+    except Exception:
+        pass
+    target = None
+    try:
+        from resources.lib.tvui import open_window
+        target = open_window(tv_only=False, close_busy=True)
+    except Exception as e:
+        xbmc.log('[TMDb Movies] TV UI failed: %s' % e, xbmc.LOGERROR)
+        try:
+            xbmcgui.Dialog().notification(
+                'TMDb Movies', 'Could not open TV interface',
+                xbmcgui.NOTIFICATION_ERROR, 4000)
+        except Exception:
+            pass
+    if target == 'closed':
+        # Modal close re-runs this directory: draw the classic menu.
+        try:
+            xbmcgui.Window(10000).clearProperty('tmdbmovies_tv_closed')
+        except Exception:
+            pass
+        try:
+            from resources.lib.lists import menus
+            build_fast_menu(menus.root_menu(), no_cache=True)
+        except Exception as e:
+            xbmc.log('[TMDb Movies] classic restore failed: %s' % e,
+                     xbmc.LOGERROR)
+        return
+    if target == 'busy':
+        return
+    try:
+        if handle and handle > 0:
+            xbmcplugin.endOfDirectory(handle, succeeded=True, cacheToDisc=False)
+    except Exception:
+        pass
+    if target == 'classic':
+        # Nothing to do: the 'closed' path handles the rerun.
+        return
+
+
 def run_plugin():
     global _handle
     import time
@@ -873,9 +916,7 @@ def run_plugin():
         _t3 = time.time()
         # Dupa ce meniul e desenat: notificarea nu intarzie pornirea.
         _notify_active_provider()
-        # Verificarea providerului se face la intrarea in addon, nu la boot:
-        # in fereastra de update a addonului setarile pot citi gol, iar dialogul
-        # "not connected" ar fi fals. O data la 5 minute, in fundal.
+        # Provider check at addon entry (not boot), every 5 min in background.
         try:
             _wprov = xbmcgui.Window(10000)
             _nowp = time.time()
@@ -889,8 +930,11 @@ def run_plugin():
                 threading.Thread(target=_eap, daemon=True, name='ProviderCheck').start()
         except Exception:
             pass
-        # DEBUG TIMING (pastreaza — util la depanare lag pornire):
-        # xbmc.log(f"[TIMING] root menu: import={int((_t2-_t1)*1000)}ms build={int((_t3-_t2)*1000)}ms total={int((_t3-_t0)*1000)}ms", xbmc.LOGINFO)
+        # Debug timing (kept for startup-lag debugging).
+        return
+
+    if mode == 'open_tv_ui':
+        _open_tv_ui(handle)
         return
 
     if mode == 'usenet_test_provider':
@@ -921,16 +965,11 @@ def run_plugin():
         return
 
     if mode == 'clear_provider_cache':
-        # Apelat din settings.xml onchange la schimbarea watched_status_provider.
-        # Curata TOATE cache-urile; sync-ul principal e declansat de TMDbMonitor
-        # (procesul service, long-lived) — thread-ul de aici e doar fallback
-        # (deduplicat de lock-ul tmdbmovies_sync_active din sync_full_library).
-        # FARA Container.Refresh aici: monitorul face unul dupa sync, iar
-        # onWindowActivated inca unul (cu cooldown) — 4-5 refresh-uri simultane
-        # produceau ping-pong de reincarcari = spinner infinit la navigare.
+        # Provider-change handler: clear caches; monitor syncs (no refresh here).
         try:
-            from resources.lib.core.config import clear_settings_cache
+            from resources.lib.core.config import clear_settings_cache, bump_tv_settings
             clear_settings_cache()
+            bump_tv_settings()
         except:
             pass
         from resources.lib.providers.watched_provider import clear_cache
@@ -946,6 +985,11 @@ def run_plugin():
                 xbmc.log(f"[TMDb Movies] clear_provider_cache fallback sync -> {_prov} (force). Starting...", xbmc.LOGINFO)
                 _sfl(silent=True, force=True)
                 xbmc.log(f"[TMDb Movies] clear_provider_cache fallback sync ({_prov}) complete.", xbmc.LOGINFO)
+                try:
+                    from resources.lib.core.config import bump_tv_settings as _bump
+                    _bump()
+                except:
+                    pass
             except Exception as e:
                 xbmc.log(f"[TMDb Movies] Provider switch sync error: {e}", xbmc.LOGERROR)
         threading.Thread(target=_provider_switch_sync, daemon=True).start()
@@ -1118,8 +1162,7 @@ def run_plugin():
         return
 
     if mode == 'detonate_worker':
-        # Sarcina de fundal lansata prin RunPlugin (invocare separata,
-        # fire-and-forget): prefetch metadate sau refresh foldere cloud.
+        # Background task via RunPlugin (fire-and-forget).
         action = params.get('action', '')
         from resources.lib.cloud import detonate
         links = detonate.get_links()
@@ -1169,7 +1212,8 @@ def run_plugin():
             _yr = _yr or xbmc.getInfoLabel('ListItem.Year') or ''
         if video_id or _tid:
             play_trailer(video_id or '', tmdb_id=_tid, dbtype=_dbtype,
-                         title=_ttl, year=_yr, plot=params.get('plot'),
+                         title=_ttl, year=_yr, season=params.get('season'),
+                         plot=params.get('plot'),
                          studio=params.get('studio'), tagline=params.get('tagline'),
                          genre=params.get('genre'),
                          imdb_id=params.get('imdb_id') or xbmc.getInfoLabel('ListItem.UniqueID(imdb)') or '')
@@ -1270,13 +1314,23 @@ def run_plugin():
             from concurrent.futures import ThreadPoolExecutor, wait
             from resources.lib.context.extended_info_mod import get_youtube_video_meta
             _yt_meta = {}
+            _yt_hero = {}
             _yt_ex = ThreadPoolExecutor(max_workers=10)
             try:
-                _yt_fm = {_yt_ex.submit(get_youtube_video_meta, _d.get('id')): _d.get('id') for _d in _yt_found if _d.get('id')}
-                _yt_done, _ = wait(set(_yt_fm), timeout=8)
+                _yt_fm = {}
+                for _d in _yt_found:
+                    _vid = _d.get('id')
+                    if _vid:
+                        _yt_fm[_yt_ex.submit(get_youtube_video_meta, _vid)] = ('meta', _vid)
+                        _yt_fm[_yt_ex.submit(_youtube_hero_art, _vid)] = ('hero', _vid)
+                _yt_done, _ = wait(set(_yt_fm), timeout=10)
                 for _f in _yt_done:
+                    _kind, _vid = _yt_fm[_f]
                     try:
-                        _yt_meta[_yt_fm[_f]] = _f.result() or {}
+                        if _kind == 'meta':
+                            _yt_meta[_vid] = _f.result() or {}
+                        else:
+                            _yt_hero[_vid] = _f.result() or ''
                     except:
                         pass
             finally:
@@ -1286,6 +1340,7 @@ def run_plugin():
                     pass
         except:
             _yt_meta = {}
+            _yt_hero = {}
         _yt_listing = []
         for _d in _yt_found:
             _yt_vid = _d.get('id') or ''
@@ -1310,7 +1365,9 @@ def run_plugin():
             _plot = _youtube_plot(channel=_ch, views=_head_views, date=_head_date, dur=_dur_txt, desc=_desc)
             _yt_li = xbmcgui.ListItem(label=_yt_t)
             _yt_thumb = _d.get('thumb') or f"https://img.youtube.com/vi/{_yt_vid}/mqdefault.jpg"
-            _yt_li.setArt({'icon': _yt_thumb, 'thumb': _yt_thumb, 'poster': _yt_thumb, 'fanart': f"https://img.youtube.com/vi/{_yt_vid}/sddefault.jpg"})
+            # The hero card needs a 16:9 still without the sddefault bars.
+            _yt_fan = _yt_hero.get(_yt_vid) or f"https://img.youtube.com/vi/{_yt_vid}/mqdefault.jpg"
+            _yt_li.setArt({'icon': _yt_thumb, 'thumb': _yt_thumb, 'poster': _yt_thumb, 'fanart': _yt_fan})
             try:
                 _tag = _yt_li.getVideoInfoTag()
                 _tag.setTitle(_yt_t)
@@ -1466,14 +1523,17 @@ def run_plugin():
         tmdb_api.tmdb_calendar_my()
         return
     if mode == 'tmdb_up_next':
+        # Keep tvui_upnext=1 (excludes unstarted, separate cache).
+        tmdb_params = dict(params or {})
+        tmdb_params['use_tmdb'] = 'true'
         try:
             from resources.lib.core.list_render import try_render_cached_next_episodes
-            if try_render_cached_next_episodes({'use_tmdb': 'true'}):
+            if try_render_cached_next_episodes(tmdb_params):
                 return
         except Exception:
             pass
         from resources.lib.api import tmdb_api
-        tmdb_api.get_next_episodes({'use_tmdb': 'true'})
+        tmdb_api.get_next_episodes(tmdb_params)
         return
     if mode == 'tmdb_list_items':
         from resources.lib.api import tmdb_api
@@ -1573,9 +1633,7 @@ def run_plugin():
         return
 
     if mode == 'next_episodes':
-        # Cale rapida: daca lista Up Next e deja in fast cache, o randam fara sa
-        # importam tmdb_api/trakt_sync (~700ms de importuri). Conteaza la intoarcerea
-        # din player, unde toate randarile pornesc cu interpretor nou.
+        # Fast path: render from fast cache without importing tmdb_api/trakt_sync.
         try:
             from resources.lib.core.list_render import try_render_cached_next_episodes
             if try_render_cached_next_episodes(params):
@@ -1583,7 +1641,7 @@ def run_plugin():
         except Exception:
             pass
         from resources.lib.api import trakt_api
-        trakt_api.get_next_episodes()
+        trakt_api.get_next_episodes(params)
         return
     if mode == 'trakt_favorites_list':
         from resources.lib.api import trakt_api
@@ -1863,8 +1921,7 @@ def run_plugin():
         mtype = params.get('type', 'movie')
         if tmdb_id:
             from resources.lib.context.extended_info_mod import run_extended_info
-            # season/episode/tv_name: fara ele, un rand de EPISOD ar deschide serialul.
-            # (acelasi lucru il trimite si context item-ul 'TMDb Info' din context_extended.py)
+            # Without season/episode/tv_name an episode row would open the show.
             def _sel_int(val):
                 try:
                     s = str(val).strip()
@@ -2246,18 +2303,11 @@ def run_plugin():
         season = params.get('season')
         episode = params.get('episode')
         
-        # 0. Capturam calea folderului ACUM, in contextul RunPlugin (fereastra e
-        #    inca activa). Daca o citim in thread dupa 300ms, pe AF3 returneaza
-        #    des gol / neactualizata -> refresh-ul nu face nimic.
+        # 0. Capture the folder path now (in a thread it reads stale on AF3).
         current_path = xbmc.getInfoLabel('Container.FolderPath') or ''
         xbmc.log(f"[TMDb Movies] [RESUME] remove_progress: path capturat = {current_path}", xbmc.LOGINFO)
         
-        # 0b. Pentru EPISOADE, reconstruim URL-ul episoadelor DOAR cand path-ul
-        #     capturat e gol (widget/subcontainer pe AF3). Daca suntem deja intr-o
-        #     lista plugin (Next Episodes / sezon / details), pastram path-ul — DAR
-        #     refresh-ul se face cu Container.Refresh (in-place, pastreaza Back),
-        #     nu cu Container.Update(path,replace), care strict navigarea inapoi
-        #     (Back salta direct la root in loc de show/sezon) pe AF3.
+        # 0b. Episodes: rebuild URL only if the captured path is empty.
         refresh_path = current_path
         if content_type == 'episode' and tmdb_id and season and not current_path.startswith('plugin://'):
             try:
@@ -2282,9 +2332,7 @@ def run_plugin():
             xbmc.sleep(500)
             try:
                 if folder_path.startswith('plugin://'):
-                    # Suntem deja in containerul plugin -> refresh in place.
-                    # Container.Refresh re-invoce lista curenta FARA sa modifice
-                    # istoricul de navigare (Back ramane pe show -> trending).
+                    # In the plugin container: refresh in place (Back preserved).
                     xbmc.log(f"[TMDb Movies] [RESUME] Container.Refresh (in-place) path={folder_path}", xbmc.LOGINFO)
                     xbmc.executebuiltin("Container.Refresh")
                 else:
@@ -2295,10 +2343,7 @@ def run_plugin():
                 xbmc.executebuiltin("Container.Refresh")
 
         threading.Thread(target=delayed_refresh, args=(refresh_path,), daemon=True).start()
-        # Widgeturile de pe Home nu reactioneaza la Container.Refresh. Asteptam
-        # sincron (scriptul ramane viu, deci traieste si thread-ul de mai sus)
-        # si abia apoi fortam UpdateLibrary: altfel widgetul pastreaza cercul
-        # de resume sters pana la urmatoarea navigare.
+        # Home widgets ignore Container.Refresh: wait, then force UpdateLibrary.
         try:
             from resources.lib.providers.watched_provider import widget_refresh_after
             widget_refresh_after()
@@ -2540,9 +2585,7 @@ def run_plugin():
         utils.rename_download_folder(params)
         return
 
-# =============================================================================
-# SERVICE
-# =============================================================================
+# Service.
 
 _forced_widget_refresh_done = [False]
 
@@ -2576,8 +2619,7 @@ def _maybe_refresh_widgets_after_sync(force=False):
             if widget_refresh():
                 xbmc.log("[TMDb Movies] TraktMonitor Service Update - Widget Refresh Performed", xbmc.LOGINFO)
             else:
-                # widget_refresh() e gardat de Skin Compatibility: pe Estuary nu
-                # are ce sa reincarce, deci nu raportam "Performed".
+                # widget_refresh is Skin-Compatibility guarded (Estuary: nothing to do).
                 xbmc.log("[TMDb Movies] TraktMonitor Service Update - Widget Refresh not needed (Estuary skin)", xbmc.LOGINFO)
         else:
             xbmc.log("[TMDb Movies] TraktMonitor Service Update - Widget Refresh Disabled. Skipping", xbmc.LOGINFO)
@@ -2588,20 +2630,7 @@ _refresh_last_fired = [0.0]
 
 
 def _deferred_plugin_refresh(delay_ms=700):
-    # Container.Refresh amanat cu garda de context.
-    # Race cunoscut (crash raportat pe AF3/Android): userul da OK in setari,
-    # onWindowActivated programeaza refresh-ul, apoi apasa Back — refresh-ul
-    # loveste containerul tocmani cand Kodi il distruge/reincarca -> segfault
-    # nativ (fara traceback Python). Garzi: suntem inca intr-un container
-    # tmdbmovies SI containerul nu e in plina incarcare (Container.IsUpdating).
-    #
-    # COOLDOWN GLOBAL: la schimbarea providerului pleaca 4-5 refresh-uri din
-    # surse diferite (clear_provider_cache x2, monitor pre/post-sync,
-    # onWindowActivated). Fiecare asteapta IsUpdating sa se elibereze si
-    # trage refresh exact cand lista noua s-a terminat de incarcat -> Kodi o
-    # reincarca -> urmatorul refresh asteapta din nou -> ping-pong de
-    # reincarcari = spinner infinit (reproducibil si pe Estuary). Cooldown-ul
-    # lasa maxim un refresh la 2.5s; celelalte surse il considera acoperit.
+    # Deferred guarded refresh: context checks + 2.5s global cooldown.
     def _run():
         try:
             if delay_ms:
@@ -2617,8 +2646,7 @@ def _deferred_plugin_refresh(delay_ms=700):
             if 'tmdbmovies' not in _plugin.lower():
                 xbmc.log("[TMDb Movies] Deferred refresh SKIP (outside plugin container)", xbmc.LOGINFO)
                 return
-            # Rezerva slotul de cooldown INAINTE de asteptarea IsUpdating,
-            # altfel thread-urile care asteapta containerul il ocolesc.
+            # Reserve the cooldown slot before waiting on IsUpdating.
             _refresh_last_fired[0] = time.time()
             _waited = 0
             for _ in range(30):
@@ -2679,18 +2707,14 @@ def _run_forced_post_update_sync(t_detect=0.0, monitor=None):
     except Exception:
         return
 
-    # Da-i Kodi cateva secunde sa termine remontarea addonului (fereastra in care
-    # xbmcaddon arunca "Unknown addon id"). Sync-urile ruleaza oricum in thread-uri
-    # daemon, independent de waitForAbort — deci intarzierea nu reintroduce bug-ul.
+    # Give Kodi a few seconds to remount the addon (syncs run in daemon threads).
     try:
         xbmc.sleep(5000)
     except Exception:
         pass
 
     def _run_providers():
-        # Post-update: dispatcherul UNIC secvential (Local -> TMDb -> Trakt ->
-        # MDBList -> Simkl -> PunchPlay). TMDb nu mai depinde de tokenul Trakt;
-        # providerii neconectati se sara elegant; o singura notificare finala.
+        # Post-update: single sequential dispatcher, one final notification.
         try:
             from resources.lib.providers.watched_provider import sync_full_library as _disp
             _status = _disp(silent=True, force=True, post_update=True, update_stamp=t_detect)
@@ -2728,9 +2752,7 @@ def run_service():
     except Exception as _usenet_start_error:
         xbmc.log('[TMDb Movies] Usenet server error: %s' % _usenet_start_error, xbmc.LOGERROR)
 
-    # --- Dialogurile de dupa stop (binge / rating). Invocarea de play scrie o
-    # cerere si pleaca; dialogul il arata bucla de aici, ca invocarea (singura
-    # pe care Kodi o asteapta la final) sa nu fie tinuta cit sta omul in dialog. ---
+    # Post-stop dialogs (binge/rating) shown by this loop, not the play invocation.
     try:
         from resources.lib.playback import post_stop_prompt as _post_stop_prompt
         _post_stop_prompt.start()
@@ -2738,9 +2760,7 @@ def run_service():
         xbmc.log('[TMDb Movies] [POST-STOP] bucla nu a pornit: %s' % _post_stop_error,
                  xbmc.LOGERROR)
 
-    # --- Usenet: dupa un film, release-ul tinut deschis (plan + buffere) da
-    # memoria inapoi; conexiunile doar dupa un idle lung. Ruleaza in service,
-    # acolo unde traieste serverul. ---
+    # Usenet memory watchdog (runs in the service, where the server lives).
     try:
         from resources.lib.usenet import memory as _usenet_memory
         _usenet_memory.start()
@@ -2748,9 +2768,7 @@ def run_service():
         xbmc.log('[TMDb Movies] [MEMORY] bucla nu a pornit: %s' % _usenet_memory_error,
                  xbmc.LOGERROR)
 
-    # --- Usenet (NZB): trim the caches kept in the profile (NZBs 3 days / 256 MB,
-    # VFS plans 12 h). The HTTP server does the NZB pass itself, but the VFS path
-    # never starts it, so this runs on every boot regardless of the stream engine. ---
+    # Usenet profile cache trim on every boot (VFS path never starts the server).
     def _usenet_cache_cleanup():
         try:
             xbmc.sleep(3000)
@@ -2764,15 +2782,7 @@ def run_service():
             pass
     threading.Thread(target=_usenet_cache_cleanup, daemon=True).start()
 
-    # --- GIL responsiveness (fix spinner-infinit dupa provider switch) ---
-    # Kodi ruleaza serviciul + pluginul + callbackurile GUI in ACELASI
-    # interpret Python (GIL partajat). Sync-ul de provider switch porneste
-    # ~20 thread-uri care parseaza JSON-uri mari / scriu in DB si tin GIL-ul
-    # in portii lungi; evenimentul GUI de 'director incarcat' (trimis de
-    # endOfDirectory) nu mai ajunge sa fie procesat -> spinner permanent,
-    # desi codul addonului a terminat corect. Debug logging masca problema
-    # (I/O la fiecare log = eliberari frecvente de GIL). Interval mai mic =
-    # toate thread-urile cedeaza GIL-ul des -> GUI-ul prinde rand.
+    # GIL responsiveness: small sys.setswitchinterval so the GUI keeps up.
     try:
         sys.setswitchinterval(0.001)
     except Exception:
@@ -2785,9 +2795,7 @@ def run_service():
     except:
         pass
 
-    # --- PRE-IMPORT modulele grele in fundal (fix deadlock de import: Kodi
-    # ruleaza toate invocarile in acelasi interpret; primul-import concomitent
-    # navigare-user vs sync poate bloca permanent threadul pluginului) ---
+    # Pre-import heavy modules in background (concurrent first imports deadlock).
     def _warm():
         try:
             xbmc.sleep(1500)  # lasa Kodi sa termine boot-ul
@@ -2813,11 +2821,7 @@ def run_service():
     class TMDbMonitor(xbmc.Monitor):
         def __init__(self):
             xbmc.Monitor.__init__(self)
-            # Atributele accesate de onSettingsChanged/onWindowActivated trebuie
-            # initializate IMEDIAT (indeajuns de devreme ca niciun callback sa nu le
-            # vada nedesetate). Kodi poate invoca onSettingsChanged in timp ce __init__
-            # inca ruleaza (ex. la update: _run_forced_post_update_sync + check_addon_update
-            # fac I/O lent) — fara defaults, callback-ul pica cu 'has no attribute'.
+            # Callback attributes initialized at once (callbacks can fire during __init__).
             self.first_run = True
             self._version_changed = False
             self._post_update_forced_done = False
@@ -2826,6 +2830,8 @@ def run_service():
             self._settings_pending = False
             self._last_provider = None
             self._last_tmdb_unstarted = None
+            self._playback_sync_defer_logged = False
+            self._tv_sig = self._tv_settings_sig()
             self.update_context_menu_property()
 
             try:
@@ -2856,16 +2862,57 @@ def run_service():
             except:
                 pass
 
+        # Everything whose change must refresh the TV window (live-handled ones excluded).
+        _TV_SIG_KEYS = (
+            # providers / auth
+            'watched_status_provider', 'trakt_access_token',
+            'mdblist_access_token', 'mdblist_api', 'simkl_access_token',
+            'punchplay_access_token',
+            # labels, dates, art in lists and hero
+            'show_air_time', 'date_format', 'timezone_override',
+            'episodes_art', 'show_motto_genre', 'plot_language',
+            'page_limit', 'skin_type',
+            # row content
+            'upnext_show_future', 'tmdb_upnext_show_unstarted',
+            'tmdb_upnext_enabled', 'hide_unaired_episodes',
+            'show_specials', 'flatten_single_season',
+            'anime_alt_numbering', 'personal_lists_sort',
+            # what a click opens
+            'select_ext_info', 'select_skip_inprogress',
+            'select_skip_upnext',
+            # TV interface tab
+            'tvui_hero_art', 'tvui_art_lang', 'tvui_upnext_source',
+            'tvui_watchlist_source', 'tvui_calendar_source',
+            # rail and context menus are built from these
+            'show_menu_trakt', 'show_menu_mdblist', 'show_menu_simkl',
+            'show_menu_punchplay', 'show_menu_tmdb_lists',
+            'show_menu_bollywood', 'show_menu_romania',
+            'show_menu_actors', 'show_menu_downloads', 'show_menu_debrid',
+            'enable_global_context', 'enable_extended_context',
+            'enable_trailer_context', 'enable_library_context',
+            'all_providers_menu',
+            'show_cm_trakt', 'show_cm_tmdb', 'show_cm_mdblist',
+            'show_cm_simkl', 'show_cm_punchplay', 'show_cm_youtube',
+            'show_cm_detonate', 'show_cm_my_plays',
+            'use_pov', 'use_salts', 'use_fenlight', 'use_redlight',
+            'use_fen', 'use_forge', 'use_magneto', 'use_luckodi',
+            'use_umbrella', 'use_elementum', 'use_cinebox', 'use_seren',
+            'use_mrsplite', 'use_tmdbhelper',
+        )
+
+        def _tv_settings_sig(self):
+            try:
+                return tuple(ADDON.getSetting(key)
+                             for key in self._TV_SIG_KEYS)
+            except Exception:
+                return None
+
         def onWindowActivated(self, windowId):
-            # Cand se inchide dialogul de setari, fereastra de dedesubt se reactiveaza.
-            # Kodi restaureaza containerele vizitate din memorie (fara re-invocarea
-            # plugin-ului) — deci dupa o schimbare de setari (Menu show/hide etc.),
-            # fortam refresh-ul la prima activare a unei ferestre (ex. inchiderea setarilor).
+            # Settings close reactivates the window without re-invoking the plugin.
             if self._settings_pending or self._provider_pending:
                 self._settings_pending = False
                 self._provider_pending = False
-                # Refresh amanat cu garda (vezi _deferred_plugin_refresh) —
-                # Back imediat dupa OK in setari producea crash nativ pe AF3.
+                # Guarded deferred refresh (Back right after OK crashed natively).
                 _deferred_plugin_refresh(700)
 
         def onSettingsChanged(self):
@@ -2882,15 +2929,22 @@ def run_service():
                 clear_settings_cache()
             except:
                 pass
+            # Notify the TV window only on auth/provider/display changes.
+            try:
+                from resources.lib.core.config import bump_tv_settings
+                _sig = self._tv_settings_sig()
+                if _sig is not None and _sig != getattr(self, '_tv_sig', None):
+                    self._tv_sig = _sig
+                    bump_tv_settings()
+            except:
+                pass
             # Clear watched provider cache (provider switching takes effect immediately)
             try:
                 from resources.lib.providers.watched_provider import clear_cache as clear_provider_cache
                 clear_provider_cache()
             except:
                 pass
-            # --- DETECTIE SCHIMBARE PROVIDER (watched_status_provider) ---
-            # Sync-ul ruleaza in procesul SERVICE (long-lived) — thread-urile daemon
-            # dintr-un apel RunPlugin mor cu procesul pluginului (router.py SystemExit).
+            # Provider-change detection (sync runs in the long-lived service).
             try:
                 from resources.lib.providers.watched_provider import get_provider as _get_prov
                 _current = _get_prov()
@@ -2899,11 +2953,7 @@ def run_service():
                     self._provider_pending = True
 
                     def _provider_switch_sync(_prev_snap=None):
-                        # _prev_snap e capturat SINCRON de caller: daca am citi
-                        # self._last_provider aici, firul principal l-ar suprascrie
-                        # cu providerul NOU inainte de primul sleep(2000) si am
-                        # pierde complet "providerul anterior" (butonul Keep ar
-                        # disparea iar Back/Esc ar cadea pe Local).
+                        # Snapshot captured synchronously (main thread would overwrite).
                         _prev0 = _prev_snap if _prev_snap is not None else getattr(self, '_last_provider', None)
                         try:
                             xbmc.sleep(2000)
@@ -2927,22 +2977,14 @@ def run_service():
                                     _connected = True  # local: mereu conectat
                                 else:
                                     _connected = bool(get_addon().getSetting('mdblist_access_token') or get_addon().getSetting('mdblist_api'))
-                                # True = finalul comutarii a fost deja anuntat cu un mesaj
-                                # specific (Local ales, Keep/revert, sau esec de conectare).
-                                # Daca ramane False, anuntam schimbarea la final.
+                                # True = switch end already announced specifically.
                                 _notified = False
                                 if not _connected:
                                     _name = {'trakt': 'Trakt', 'mdblist': 'MDBList', 'simkl': 'Simkl', 'punchplay': 'PunchPlay', 'local': 'Kodi (Local)'}.get(_prov, _prov)
                                     _clr = {'trakt': 'pink', 'mdblist': 'lightskyblue', 'simkl': 'mediumpurple', 'punchplay': 'FFFF6600', 'local': 'FFF70D1A'}.get(_prov, 'yellow')
-                                    # Iconita addonului din root (icon.png), cale statica
-                                    # via ADDON_PATH - fara apeluri care pot esua in
-                                    # thread-ul de service.
+                                    # Static root icon via ADDON_PATH (no fallible calls).
                                     _notif_icon = os.path.join(CONFIG_ADDON_PATH, 'icon.png')
-                                    # POARTA (nu doar informare): userul NU poate ramine pe un
-                                    # provider deconectat. Ori se conecteaza (si trece verificarea),
-                                    # ori setarea revine automat la providerul anterior / la primul
-                                    # provider CONECTAT gasit. Back/Esc (fara alegere) = tot revert.
-                                    # Inainte raminea activat un provider mort, cu o simpla notificare.
+                                    # Gate: never stay on a disconnected provider (connect or revert).
                                     _NAMES = {'trakt': 'Trakt', 'mdblist': 'MDBList', 'simkl': 'Simkl', 'punchplay': 'PunchPlay', 'local': 'Kodi (Local)'}
                                     _CLRS = {'trakt': 'pink', 'mdblist': 'lightskyblue', 'simkl': 'mediumpurple', 'punchplay': 'FFFF6600', 'local': 'FFF70D1A'}
 
@@ -2972,12 +3014,7 @@ def run_service():
                                     _prov_clr = _CLRS.get(_prov, 'FFFF6600')
                                     _loc_clr = _CLRS.get('local', 'FFF70D1A')
                                     _loc_name = _NAMES.get('local', 'local')
-                                    # "Tine providerul anterior" exista doar daca e conectat
-                                    # SI e altfel decat Local: pe Local butonul ar fi
-                                    # identic cu "Switch to Kodi (Local)". Altfel eticheta
-                                    # ramane goala si Kodi NU afiseaza butonul custom
-                                    # (GUIDialogYesNo: "Button only visible when label is
-                                    # not empty") -> raman doar 2 butoane.
+                                    # Keep-previous button only if connected and not Local.
                                     _can_keep = _can_revert and _prev != 'local' and _is_conn(_prev)
                                     _keep_lbl = ('[COLOR %s]Keep %s[/COLOR]'
                                                  % (_CLRS.get(_prev, 'FFFF6600'), _prev_name)) if _can_keep else ''
@@ -2991,8 +3028,7 @@ def run_service():
                                             'or switch to %s?[/COLOR]' % (_prov_clr, _name, _loc_name))
                                     _yes_l = '[COLOR %s]Connect %s now (QR)[/COLOR]' % (_prov_clr, _name)
                                     _no_l = '[COLOR %s]Switch to %s[/COLOR]' % (_loc_clr, _loc_name)
-                                    # yesnocustom: -1 = Back/Esc, 0 = No, 1 = Yes, 2 = Custom.
-                                    # Singurul mod nativ de a deosebi Back/Esc de butoane.
+                                    # yesnocustom: -1 Back/Esc, 0 No, 1 Yes, 2 Custom.
                                     try:
                                         try:
                                             _r = xbmcgui.Dialog().yesnocustom(
@@ -3015,8 +3051,7 @@ def run_service():
                                     elif _r == 2:
                                         _action = 'keep'
                                     else:
-                                        # Back/Esc: ramanem pe providerul anterior daca era
-                                        # conectat, altfel pe Kodi (Local).
+                                        # Back/Esc: previous provider if connected, else Local.
                                         _action = 'keep' if _can_keep else 'local'
                                     _tried_connect = _action == 'connect'
                                     _connected_now = False
@@ -3064,11 +3099,7 @@ def run_service():
                                         except Exception:
                                             pass
                                     if not _connected_now:
-                                        # "Switch to <anterior>" sau connect esuat -> revenim la
-                                        # providerul anterior daca e conectat, altfel Kodi (Local).
-                                        # NU sarim niciodata pe ALT cont online: ordinea e
-                                        # explicita, nu derivata din PROVIDERS_ALL (care acum
-                                        # incepe cu local si ar da un rezultat accidental).
+                                        # Revert to previous if connected, else Local (never another account).
                                         _order = ([_prev] if _can_revert else []) + ['local']
                                         _target = None
                                         for _p in _order:
@@ -3096,8 +3127,7 @@ def run_service():
                                             else:
                                                 _tail = 'Kept [B][COLOR %s]%s[/COLOR][/B].' % (
                                                     _CLRS.get(_target, 'yellow'), _t_name)
-                                            # "Connecting failed" doar daca chiar s-a incercat
-                                            # conectarea; la "Keep" sau Back/Esc e o alegere.
+                                            # 'Connecting failed' only if a connect was attempted.
                                             _fmsg = ('Connecting to [B][COLOR %s]%s[/COLOR][/B] failed. %s'
                                                      % (_clr, _name, _tail)) if _tried_connect else _tail
                                             xbmcgui.Dialog().notification('[B][COLOR FF00CED1]TMDb [COLOR FFCCCCFF]Movies[/COLOR][/B]',
@@ -3111,10 +3141,7 @@ def run_service():
                                             _notified = True
                             except:
                                 pass
-                            # Confirmarea comutarii: acopera si calea fara dialog
-                            # (provider nou deja conectat, sau Local), unde pana acum
-                            # nu exista niciun feedback. Daca dialogul a anuntat deja
-                            # ceva specific, nu repetam.
+                            # Switch confirmation (also on the dialog-less path).
                             if not _notified:
                                 try:
                                     xbmcgui.Dialog().notification(
@@ -3124,25 +3151,24 @@ def run_service():
                                     _notified = True
                                 except Exception:
                                     pass
-                            # FARA refresh inainte de sync: culorile/etichetele
-                            # se actualizeaza prin cel de dupa sync. Inainte,
-                            # refresh-ul loveste exact cand userul incepe sa
-                            # navigheze -> containerul se reincarca sub el
-                            # (spinner perceput la intrarea in ani).
+                            # No refresh before sync (container reloads under the user).
                             _sfl(silent=True, force=True)
                             xbmc.log(f"[TMDb Movies] Provider switch sync ({_prov}) complete.", xbmc.LOGINFO)
+                            try:
+                                from resources.lib.core.config import bump_tv_settings as _bump
+                                _bump()
+                            except:
+                                pass
                             try:
                                 _deferred_plugin_refresh(0)
                             except:
                                 pass
                         except Exception as e:
                             xbmc.log(f"[TMDb Movies] Provider switch sync error: {e}", xbmc.LOGERROR)
-                    # Argumentul e evaluat aici, pe firul principal, cat timp
-                    # self._last_provider inca e providerul VECHI.
+                    # Arg evaluated here while _last_provider is still the old one.
                     threading.Thread(target=_provider_switch_sync, args=(self._last_provider,),
                                      daemon=True).start()
-                # Re-citim providerul real: daca in threadul de mai sus userul a ales
-                # "Keep <anterior>" (revert), aici nu mai pornim un sync pe cel nou.
+                # Re-read provider (Keep/revert in the thread suppresses sync).
                 try:
                     self._last_provider = _get_prov()
                 except Exception:
@@ -3155,9 +3181,7 @@ def run_service():
             except:
                 pass
         
-            # --- DETECTIE SCHIMBARE tmdb_upnext_show_unstarted ---
-            # Recompute TMDB Up Next in background (daemon thread) ca toggle-ul sa
-            # ia efect instant, fara asteptarea sync-ului de 30 min.
+            # tmdb_upnext_show_unstarted change: background recompute, instant effect.
             try:
                 _cur_unstarted = ADDON.getSetting('tmdb_upnext_show_unstarted')
                 if getattr(self, '_last_tmdb_unstarted', None) is not None and _cur_unstarted != self._last_tmdb_unstarted:
@@ -3189,8 +3213,7 @@ def run_service():
                 reset_scrapers_debug()
             except:
                 pass
-            # Orice schimbare de setare → la inchiderea setarilor se face Container.Refresh
-            # (see onWindowActivated) → directoarele/context menu-urile iau efect instant.
+            # Any settings change refreshes on close (see onWindowActivated).
             self._settings_pending = True
 
         def update_context_menu_property(self):
@@ -3231,9 +3254,7 @@ def run_service():
             except:
                 _delay = 5
 
-            # Dupa update de addon: 60s (nu 5s) — Kodi mai termina CAddonMgr reload
-            # (fereastra in care xbmcaddon arunca "Unknown addon id", vazuta in log-uri)
-            # si userul apuca sa ajunga pe Home cu widgetul randat din datele persistente.
+            # Post-update: 60s (Kodi still reloads; xbmcaddon throws meanwhile).
             if getattr(self, '_version_changed', False):
                 _delay = 60
 
@@ -3278,18 +3299,14 @@ def run_service():
                 xbmc.log(f"[TMDb Movies] RAM prefetch error: {e}", xbmc.LOGINFO)
             
             if self.first_run:
-                # Flag-ul se seteaza doar la finalizarea cu succes a sync-ului fortat.
-                # Daca daemonul inca ruleaza, sync_worker() loveste lock-ul si sare
-                # curat (status locked) - fara sync dublu. Daca daemonul a murit,
-                # flag-ul ramane False si first_run recupereaza cu sync normal.
-                if not getattr(self, '_post_update_forced_done', False):
+                # Flag only on successful forced sync (lock prevents double sync).
+                if (not getattr(self, '_post_update_forced_done', False)
+                        and not self._auto_sync_blocked_by_playback()):
                     self.sync_worker()
                 self.first_run = False
                 
             while not self.abortRequested():
-                # Fereastra GLISANTA 30 min: felii de 60s in loc de waitForAbort(1800)
-                # orb. Fiecare sync incheiat (ok/error/noop, nu aborted) scrie
-                # tmdbmovies_sync_attempt; last_sync se scrie doar pe ok.
+                # Sliding 30-min window in 60s slices; attempt stamp per finished sync.
                 if self.waitForAbort(60):
                     break
                 try:
@@ -3302,12 +3319,29 @@ def run_service():
                     _ok_ts = 0.0
                 _last_sync_stamp = max(_att, _ok_ts)
                 if _last_sync_stamp and (time.time() - _last_sync_stamp >= 1800):
-                    self.sync_worker()
+                    if not self._auto_sync_blocked_by_playback():
+                        self.sync_worker()
                 try:
                     from resources.lib.lists.library import check_auto_sync
                     check_auto_sync()
                 except:
                     pass
+
+        def _auto_sync_blocked_by_playback(self):
+            try:
+                from resources.lib.core.utils import is_low_memory_device
+                if not is_low_memory_device():
+                    return False
+                from resources.lib.core.cache import _playback_active
+                playing = _playback_active()
+            except Exception:
+                return False
+            if playing and not self._playback_sync_defer_logged:
+                self._playback_sync_defer_logged = True
+                xbmc.log('[TMDb Movies] Auto sync paused during playback (low-memory device)', xbmc.LOGINFO)
+            elif not playing:
+                self._playback_sync_defer_logged = False
+            return playing
 
         def clear_temp_subs(self):
             try:

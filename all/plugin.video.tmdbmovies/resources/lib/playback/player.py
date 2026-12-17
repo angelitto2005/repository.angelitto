@@ -208,19 +208,13 @@ LANG = get_language()
 ADDON_PATH = ADDON.getAddonInfo('path')
 TMDbmovies_ICON = os.path.join(ADDON_PATH, 'icon.png')
 
-# =============================================================================
-# CONFIGURARI PLAYER - MODIFICA AICI
-# =============================================================================
+# Player configuration.
 PLAYER_CHECK_TIMEOUT = 10  # Secunde pentru verificare sursa (mareste daca surse mari)
 PLAYER_AUDIO_CHECK_ONLY_SD = True  # True = verifica audio-only doar pe SD/720p, False = verifica toate
-# Post-stop work runs inside the play invocation and Kodi waits for its threads
-# ("CPythonInvoker ... waiting on thread"), so nothing after a stop may outlive
-# this budget, counted from the moment playback stopped. Every wait below takes
-# what is left of it, they do not add up.
+# Post-stop budget: waits share it, they do not add up (Kodi waits on threads).
 POST_STOP_BUDGET = 6.0
 POST_STOP_WAIT = 2.5      # plafon pentru o singura asteptare (prebuild, modal, varianta)
-# PLAYER_KEEP_DUPLICATES = True  # True = pastreaza surse duplicate, False = elimina duplicate
-# =============================================================================
+# PLAYER_KEEP_DUPLICATES toggle (kept/dropped duplicates).
 _active_player = None
 
 # A slow preparation must not start playback after the user picked another source.
@@ -312,9 +306,7 @@ def _provider_ready(pid):
         return False
 
 
-# =============================================================================
-# CLASIFICARE SURSE PE 4 CATEGORII (HTTP / AIO / STREMIO / P2P)
-# =============================================================================
+# Source classification (HTTP/AIO/Stremio/P2P).
 def classify_stream_source(stream):
     """Returneaza categoria sursei: 'p2p' (p2p_*), 'aio' (aiostreams + Usenet NZB),
     'stremio' (torrentio/mediafusion/comet/meteor/usenet/custom1-5) sau 'http'."""
@@ -378,11 +370,7 @@ def _split_instant(streams):
     return ok, later
 
 
-# IERARHIA DE PROVIDERI pentru auto-play (pool-ul de mai jos):
-# 0 usenet direct (NZB) -> 1 toate serviciile debrid (EasyNews inclus) -> 2 http
-# P2P nu intra deloc in autoplay (nu porneste instant).
-# EasyNews nu mai are un tier separat: este un serviciu Usenet direct si
-# concureaza cu debrid-urile pe calitate, nu pe ordinea serviciilor.
+# Autoplay tiers: usenet direct, then debrid services, then http (no P2P).
 _AUTOPLAY_TIERS = ('usenet', 'debrid', 'http')
 
 
@@ -400,14 +388,11 @@ def _autoplay_tier(s):
     src_prov = str(s.get('source_provider', '')).lower()
     pid = str(s.get('provider_id', '')).lower()
 
-    # EasyNews web (addon/debrid/nume sau URL) - o parte din regula deja
-    # existenta in calea de play si in find_best_stream_index.
+    # EasyNews web (same rule as the play path).
     if 'easynews' in addon or 'easynews' in debrid or 'easynews' in s.get('url', '').lower():
         return _AUTOPLAY_TIERS.index('debrid')
 
-    # Usenet direct: providerul dedicat sau un manifest de usenet pus intr-un
-    # slot custom1-5 (provider_id = customN, dar numele manifestului contine
-    # "usenet").
+    # Usenet direct: dedicated provider or usenet manifest in a custom slot.
     if (pid in ('usenet', 'usenet_nzb') or 'usenet' in addon or 'usenet' in src_prov
             or bool(s.get('usenet'))):
         return _AUTOPLAY_TIERS.index('usenet')
@@ -439,8 +424,7 @@ def _autoplay_pool(streams):
     return [(_AUTOPLAY_TIERS[i], g) for i, g in enumerate(groups) if g], len(deferred)
 
 
-# BINGE (Up Next): remember sursa aleasa manual. P2P intra mereu in pool (nu are
-# cache); aio/stremio doar instant (C1). Ordinea o da similaritatea, nu ierarhia.
+# Binge remembers the manual pick; similarity orders, not tiers.
 _PRIVATE_P2P = ('p2p_filelist', 'p2p_speedapp', 'p2p_seedpool')
 _HDR_OK = {'sdr': ('sdr',), 'hdr': ('hdr', 'hybrid'),
            'dv': ('hdr', 'hybrid', 'dv'), 'hybrid': ('hdr', 'hybrid', 'dv')}
@@ -550,10 +534,7 @@ def _binge_lanes(cands, prev):
             ('instant', cands)]
 
 
-# Tabela de tier-uri pt fiecare optiune de Source Priority (sort_opt):
-# prima pozitie = cel mai sus (score maxim), cached se consulta DOAR la aio/stremio.
-# 'aio_orig' = grupul AIO Original; in interiorul lui AIO si Usenet sunt
-# sortate quality > size (ordinea bruta a thread-urilor nu mai decide).
+# Tier table per Source Priority option (first = highest score).
 _SORT_TIERS = {
     1: ['aio_orig', 'stremio', 'http', 'p2p'],
     2: ['aio_orig', 'stremio', 'p2p', 'http'],
@@ -565,13 +546,9 @@ _SORT_TIERS = {
     8: ['http', 'aio_stremio_c', 'aio_stremio_u', 'p2p'],
     9: ['p2p', 'aio_stremio_c', 'http', 'aio_stremio_u'],
 }
-# 10 = Mixed + TRaSH: fara tier-uri de provider, quality primul criteriu,
-# apoi scorul TRaSH si marimea (vezi sort_streams_by_quality).
-# Bump la _SORT_CACHE_REV cind se schimba algoritmul: cache-urile vechi se
-# re-sorteaza o data, apoi afisarea ramane instant.
+# 10 = Mixed + TRaSH (no tiers); bump _SORT_CACHE_REV on algorithm changes.
 _SORT_CACHE_REV = 101
-# In modurile fara TRaSH, tipul sursei sta intre rezolutie si marime:
-# un Remux mic trece inaintea unui BluRay mare.
+# Non-TRaSH modes: source type between resolution and size.
 _SOURCE_SORT_RANK = {'remux': 6, 'bluray': 5, 'webdl': 4, 'webrip': 3, 'hdtv': 2, 'dvd': 1}
 
 
@@ -601,9 +578,7 @@ def _tier_matches(tier, cat, is_cached):
 
 ALL_KNOWN_PROVIDERS = ['sooti', 'webstreamr', 'streamvix', 'vidlink', 'vsembed', 'videasy', 'netmirror', 'vidmody', 'movieblast', 'moviebox', 'onlykdrama', 'primesrcme', 'vaplayer', 'flixer', 'cineby', 'cinefreak', 'fshdnet', 'hdhub4u', 'mkvcinemas', 'moviesdrive', 'hdhub', 'torrentio', 'mediafusion', 'comet', 'meteor', 'torz', 'usenet', 'easynewspp', 'easynews_direct', 'usenet_nzb', 'custom1', 'custom2', 'custom3', 'custom4', 'custom5', 'aiostreams', 'p2p_yts', 'p2p_torrentio', 'p2p_comet', 'p2p_mediafusion', 'p2p_filelist', 'p2p_speedapp', 'p2p_seedpool', 'p2p_knaben', 'p2p_thepiratebay', 'p2p_claw', 'p2p_till', 'p2p_vela', 'p2p_viptorrent', 'p2p_torz', 'p2p_custom1', 'p2p_custom2', 'p2p_custom3', 'p2p_custom4', 'p2p_custom5']
 
-# =============================================================================
-# AFISAREA NUMELUI PROVIDERULUI (RESPECTA NUMELE PERSONALIZATE)
-# =============================================================================
+# Provider display name (respects custom names).
 def get_provider_display_name(provider_id):
     """Numele vizibil al unui provider, respectand setarile custom_*_name."""
     if not provider_id:
@@ -637,9 +612,7 @@ def get_provider_display_name(provider_id):
     return display_map.get(pid, pid.replace('p2p_', '').replace('custom', 'Custom ').title() or pid.upper())
 
 
-# =============================================================================
-# HELPER GLOBAL PENTRU IDENTIFICAREA PROVIDERILOR (FALLBACK)
-# =============================================================================
+# Global provider identification helper (fallback).
 def get_fallback_provider_id(name_string):
     """Identifica provider-ul dintr-un string daca acesta lipseste din dictionar."""
     if not name_string:
@@ -670,9 +643,7 @@ def get_fallback_provider_id(name_string):
     return None
 
 
-# =============================================================================
-# DEDUPLICARE STREAMS (FILTRARE URL-URI IDENTICE)
-# =============================================================================
+# Stream deduplication (identical URLs).
 def deduplicate_streams(streams):
     """
     Elimina stream-urile duplicate bazat pe URL-ul de baza.
@@ -804,9 +775,7 @@ def check_url_validity(url, headers=None, max_timeout=None):
             
             clean_url_lower = clean_url.lower()
 
-            # =========================================================
-            # BYPASS PENTRU WORKERS SI M3U8 SI GOOGLE SI CDN-URI SEMNATE
-            # =========================================================
+            # Bypass for workers/M3U8/Google/signed CDNs.
             if 'workers.dev' in clean_url_lower or '.m3u8' in clean_url_lower or 'googleusercontent.com' in clean_url_lower or 'googlevideo.com' in clean_url_lower or 'bcdnxw.hakunaymatata.com' in clean_url_lower or 'baby-beamup.club' in clean_url_lower:
                 log(f"[PLAYER-CHECK] M3U8 / Worker / Google / Hakuna bypass - Assume VALID")
                 result['valid'] = True
@@ -814,9 +783,7 @@ def check_url_validity(url, headers=None, max_timeout=None):
                 return
             # =========================================================
 
-            # =========================================================
-            # VERIFICARE URL-URI INTERMEDIARE (SKIP DIRECT!)
-            # =========================================================
+            # Intermediate URL check (skip direct).
             intermediate_patterns = [
                 'adl.php',
                 'fdownload.php', 
@@ -915,9 +882,7 @@ def check_url_validity(url, headers=None, max_timeout=None):
     return result['valid']
 
 
-# Un releas oferit ca video nu e niciodata atit de mic: ce intoarce un serviciu
-# debrid pentru un torrent pe care inca il aduce este un clip "downloading" de
-# citeva sute de KB sau o pagina HTML, iar Kodi le deschide ca ecran negru.
+# Debrid "downloading" clips are KBs or HTML, never real releases.
 PLACEHOLDER_MAX_BYTES = 20 * 1024 * 1024
 PLACEHOLDER_BODY = 2048          # citim doar inceputul, cit sa recunoastem un text
 PLACEHOLDER_WORDS = (
@@ -951,8 +916,7 @@ def _placeholder_reason(status, headers, body, final_url):
     path = final_url.split('?', 1)[0].lower()
     if any(mark in path for mark in PLACEHOLDER_PATHS):
         return 'path'
-    # Dimensiunea inaintea tipului: un "downloading.mp4" e un mp4 adevarat,
-    # doar ca are citeva sute de KB in loc de citiva GB.
+    # Size before type: downloading.mp4 is real but only KBs.
     total = _probe_total(status, headers)
     if total is not None and total < PLACEHOLDER_MAX_BYTES:
         return 'size %d B' % total
@@ -1084,9 +1048,7 @@ def check_sooti_audio_only(url, headers=None, max_timeout=None):
     return result['is_audio']
 
 
-# =============================================================================
-# SISTEM CACHE RAM COMPLET
-# =============================================================================
+# Full RAM cache system.
 def get_window():
     return xbmcgui.Window(10000)
 
@@ -1166,9 +1128,7 @@ def clear_fast_return():
         pass
 
 
-# =============================================================================
-# HELPER FUNCTIONS
-# =============================================================================
+# Helper functions.
 def get_poster_url(tmdb_id, content_type, season=None):
     poster_url = "DefaultVideo.png"
     
@@ -1205,9 +1165,7 @@ def get_poster_url(tmdb_id, content_type, season=None):
     return poster_url
 
 
-# =============================================================================
-# EXTRACTOR INFORMATII STREAM - V4 (FIX SERVER EXTRACTION)
-# =============================================================================
+# Stream info extractor (server extraction fix).
 def extract_stream_info(stream):
     """
     Extrage informatii detaliate (Undercover Mode).
@@ -1430,8 +1388,7 @@ def extract_stream_info(stream):
                 server = 'Cloud'
                 break
             elif len(part) >= 2 and len(part) <= 25:
-                # Foloseste partea ca server name direct (capitalizat)
-                # Doar daca nu contine cifre la inceput
+                # Use the part as server name (capitalized, no leading digit).
                 if not re.match(r'^\d', part):
                     server = part
                     break
@@ -1640,9 +1597,7 @@ def build_display_items(streams, poster_url):
         size = info['size']
         tags = info['tags']
         
-        # =========================================================
-        # CULORI PENTRU CALITATE
-        # =========================================================
+        # Quality colors.
         c_qual = "FF00BFFF"
         if quality == "4K": 
             c_qual = "FF00FFFF"
@@ -1651,9 +1606,7 @@ def build_display_items(streams, poster_url):
         elif quality == "720p": 
             c_qual = "FFFFD700"
         
-        # =========================================================
-        # CONSTRUIRE TAGS STRING
-        # =========================================================
+        # Build tags string.
         tags_parts = []
         for tag in tags:
             if tag == "DV":
@@ -1677,17 +1630,13 @@ def build_display_items(streams, poster_url):
         
         tags_str = " ".join(tags_parts)
         
-        # =========================================================
-        # CONSTRUIRE LABEL PRINCIPAL
-        # Format: 01. 4K Sootio 24.35GB UHDMovies PixelDrain HDR DV
-        # =========================================================
+        # Main label (01. 4K Sootio 24.35GB ... HDR DV).
         parts = []
         
         # Index (alb)
         parts.append(f"[COLOR FFFFFFFF]{idx:02d}.[/COLOR]")
 
-        # Usenet (NZB): marked in the left column so it is never confused with
-        # the Usenet provider that comes from a Stremio add-on.
+        # NZB marked so it is not confused with Stremio Usenet.
         if is_usenet:
             parts.append("[B][COLOR FF00CED1]NZB+[/COLOR][/B]")
         
@@ -1702,8 +1651,7 @@ def build_display_items(streams, poster_url):
         if size:
             parts.append(f"[COLOR FFFFEA00]{size}[/COLOR]")
         
-        # Source Provider (portocaliu) - UHDMovies, MoviesDrive, MKVCinemas
-        # DOAR daca exista si e diferit de provider principal
+        # Source provider (orange) only if present and different.
         if source_provider and source_provider.lower() not in [provider.lower(), server.lower() if server else '']:
             parts.append(f"[COLOR FFFFA500]{source_provider}[/COLOR]")
         
@@ -1724,9 +1672,7 @@ def build_display_items(streams, poster_url):
         
         label = "[B]" + "  ".join(parts) + "[/B]"
         
-        # =========================================================
-        # LABEL2 (titlul fisierului)
-        # =========================================================
+        # Label2 (filename).
         raw_title = s.get('title', '')
         raw_name = s.get('name', '')
         
@@ -1754,9 +1700,7 @@ def build_display_items(streams, poster_url):
         if len(label2) > 110:
             label2 = label2[:107] + "..."
         
-        # =========================================================
-        # CREARE LISTITEM
-        # =========================================================
+        # Create ListItem.
         li = xbmcgui.ListItem(label=label)
         li.setLabel2(label2)
         li.setArt({'icon': poster_url, 'thumb': poster_url})
@@ -1765,8 +1709,7 @@ def build_display_items(streams, poster_url):
     return display_items
 
 
-# Scor de lansare dupa modelul TRaSH: sursa conteaza cel mai mult, apoi
-# rezolutia, HDR/audio si editiile; junk-ul (CAM/TS) coboara sub orice.
+# TRaSH-style score: source, resolution, HDR/audio, editions; junk last.
 _RELEASE_TIERS = (
     (re.compile(r'\b(?:remux|bdremux)\b'), 1000),
     (re.compile(r'\b(?:blu[-. ]?ray|bdrip)\b'), 900),
@@ -1978,9 +1921,7 @@ def sort_streams_by_quality(streams):
             for ti, tier in enumerate(tiers):
                 if _tier_matches(tier, cat, is_cached):
                     g_score = n - 1 - ti
-                    # AIO Original: in interiorul grupului, AIO + Usenet dupa
-                    # quality > size (ordinea de terminare a thread-urilor nu
-                    # mai strecoara un 4K printre 1080p).
+                    # AIO Original group: quality > size inside.
                     if tier == 'aio_orig':
                         return (g_score, q_score, source_rank, size_mb, seeders)
                     if trash:
@@ -1998,9 +1939,7 @@ def sort_streams_by_quality(streams):
     return streams
 
 
-# =============================================================================
-# GET ENGLISH METADATA
-# =============================================================================
+# English metadata.
 def get_english_metadata(tmdb_id, content_type, season=None, episode=None):
     eng_title = ""
     eng_tvshowtitle = ""
@@ -2048,9 +1987,7 @@ def get_filename_from_url(url, stream_title=''):
         return ""
 
 
-# =============================================================================
-# CLASA PLAYER + MONITOR THREAD
-# =============================================================================
+# Player class + monitor thread.
 _active_player = None
 _player_monitor = None
 
@@ -2081,10 +2018,7 @@ class TMDbPlayer(xbmc.Player):
         self.last_progress_sent = 0
         self.scrobble_threshold = 5.0
         
-        # ============================================================
-        # Variabile pentru a pastra ULTIMA pozitie cunoscuta
-        # (actualizate in fiecare iteratie a monitorului)
-        # ============================================================
+        # Last known position (updated each monitor iteration).
         self.last_known_position = 0
         self.last_known_total = 0
         
@@ -2096,6 +2030,7 @@ class TMDbPlayer(xbmc.Player):
         self.source_type = None
 
     def onAVStarted(self):
+        _av_started_event.set()
         log("[PLAYER-CLASS] onAVStarted: Stream is playing stable.")
         self.playback_started = True
         self.playback_start_time = time.time()
@@ -2492,10 +2427,7 @@ class AutoPlayWindow(xbmcgui.WindowXMLDialog):
             return
         self._close_requested = True
         self.is_closed = True
-        # Inchiderea nu se face pe loc daca un update de container e in curs, si
-        # nici pe threadul GUI (onClick/onAction ruleaza acolo: un sleep acolo ar
-        # tine GUI-ul blocat exact cit are nevoie sa termine update-ul). Amanam
-        # pe un thread, ca dialogul sa dispara dupa ce containerul s-a asezat.
+        # Deferred: GUI thread must not sleep during a container update.
         if _upnext_update_in_flight():
             threading.Thread(target=self._close_when_idle, daemon=True).start()
         else:
@@ -2561,9 +2493,7 @@ def _monitor_claim(player_instance):
         _payload = json.dumps(
             {'key': key, 'token': token, 'pid': os.getpid(), 'ts': time.time()})
         w.setProperty('tmdbmovies.playback_monitor', _payload)
-        # Doua procese pornite in aceeasi milisecunda (dublu click pe widget) pot
-        # citi amindoua claim-ul gol. Dupa o pauza scurta, ultimul scriitor e
-        # singurul proprietar; ceilalti se retrag.
+        # Last writer wins the claim after a short pause (double-click race).
         time.sleep(0.1)
         try:
             _cur = json.loads(w.getProperty('tmdbmovies.playback_monitor') or '{}')
@@ -2681,6 +2611,280 @@ def _nzb_damage_since(log_path, mark):
     return ''
 
 
+def _close_busy_dialogs():
+    closed = 0
+    for dialog in ('busydialognocancel', 'busydialog'):
+        try:
+            if xbmc.getCondVisibility('Window.IsActive(%s)' % dialog):
+                xbmc.executebuiltin('Dialog.Close(%s,true)' % dialog)
+                closed += 1
+        except Exception:
+            pass
+    return closed
+
+
+def _busy_watcher_loop(player_instance):
+    log('[PLAYER] busy watcher started')
+    deadline = time.time() + 35
+    polls = 0
+    closes = 0
+    while time.time() < deadline:
+        polls += 1
+        closes += _close_busy_dialogs()
+        try:
+            # isPlaying() is true during open; HasVideo means first frame.
+            if (player_instance.isPlaying()
+                    and xbmc.getCondVisibility('Player.HasVideo')):
+                log('[PLAYER] busy watcher exit: playing (polls=%d closes=%d)'
+                    % (polls, closes))
+                return
+        except Exception as e:
+            log('[PLAYER] busy watcher exit: error %s' % e)
+            return
+        xbmc.sleep(50)
+    log('[PLAYER] busy watcher exit: timeout (polls=%d closes=%d)'
+        % (polls, closes))
+
+
+def _busy_watcher(player_instance):
+    try:
+        _busy_watcher_loop(player_instance)
+    finally:
+        # Always clear TV play flags here (no-op for classic launches).
+        try:
+            win = xbmcgui.Window(10000)
+            win.clearProperty('tmdbmovies.play_resolving')
+            win.clearProperty('tmdbmovies.from_tv')
+        except Exception:
+            pass
+
+
+_loading_dialog = {'dlg': None, 'done': False, 'monitor': None, 'av_event': None, 'lines': [], 'percent': 0}
+
+# Never fires on the setResolvedUrl path; watchdog uses fullscreen+HasVideo.
+_av_started_event = threading.Event()
+
+
+def build_source_info_lines(stream, index):
+    if not isinstance(stream, dict):
+        return []
+    _raw_n = stream.get('name', 'Unknown') or 'Unknown'
+    _inf = stream.get('info', {}) or {}
+    if not isinstance(_inf, dict):
+        _inf = {}
+    _usn = stream.get('usenet') or {}
+    if not isinstance(_usn, dict):
+        _usn = {}
+    _pr = get_provider_display_name(stream.get('provider_id', ''))
+    _p1 = [f'[COLOR FFCCCCFF][B]{index + 1:02d}[/B][/COLOR]']
+    if _pr:
+        _p1.append(f'[COLOR FFDAA520][B]{_pr}[/B][/COLOR]')
+    if _inf.get('freeleech', 0) == 1:
+        _p1.append('[COLOR FF00FF00][B]FREE[/B][/COLOR]')
+    if _inf.get('doubleup', 0) == 1:
+        _p1.append('[COLOR FFFFFF00][B]2X[/B][/COLOR]')
+    _fmt_m = re.search(r'\.(mkv|mp4|avi|ts|m4v|mov|flv|webm)', _raw_n.lower())
+    if _fmt_m:
+        _p1.append(f'[COLOR FFCCCCFF][B]{_fmt_m.group(1).upper()}[/B][/COLOR]')
+    _idxr = _inf.get('indexer', '') or _usn.get('indexer', '') or ''
+    if _idxr:
+        _p1.append(f'[COLOR lightskyblue][B]{_idxr}[/B][/COLOR]')
+    _p2 = []
+    _st = stream.get('size', '') or _inf.get('size', '') or ''
+    if not _st and _usn.get('size'):
+        try:
+            _sz = int(_usn.get('size') or 0)
+        except Exception:
+            _sz = 0
+        if _sz > 0:
+            _st = ('%.2f GB' % (_sz / 1073741824.0)) if _sz >= 1073741824 else ('%.0f MB' % (_sz / 1048576.0))
+    if _st:
+        _p2.append(f'[COLOR lime][B]{_st}[/B][/COLOR]')
+    _rg = _inf.get('releaseGroup', '') or ''
+    if _rg:
+        _p2.append(f'[COLOR FFFF69B4][B]{_rg.upper()}[/B][/COLOR]')
+    _ei = extract_stream_info(stream)
+    for _t in _ei.get('tags', []):
+        _tc = _t.upper()
+        if _tc in ('DV', 'HDR', 'HDR10'):
+            _p2.append(f'[COLOR FFFFCC00]{_t}[/COLOR]')
+        elif _tc == 'ATMOS':
+            _p2.append('[COLOR FFFF4500]Atmos[/COLOR]')
+        elif _tc == 'REMUX':
+            _p2.append('[COLOR FFFF0000]REMUX[/COLOR]')
+        elif _tc == 'HEVC':
+            _p2.append('[COLOR FFFF0000]HEVC[/COLOR]')
+        elif _tc == 'TRUEHD':
+            _p2.append('[COLOR FFFF4500]TrueHD[/COLOR]')
+        elif _tc in ('DTS', 'DTS-HD'):
+            _p2.append(f'[COLOR FF1E90FF]{_t}[/COLOR]')
+        elif _tc == 'MULTI':
+            _p2.append('[COLOR FFFFCC00]Multi[/COLOR]')
+        elif _tc in ('5.1', '7.1'):
+            _p2.append(f'[COLOR FFFAFAD2]{_t}[/COLOR]')
+        elif _tc in ('WEB-DL', 'WEBRIP'):
+            _p2.append(f'[COLOR FF00FA9A]{_t}[/COLOR]')
+        elif _tc == 'BLURAY':
+            _p2.append('[COLOR FF00BFFF]BluRay[/COLOR]')
+        else:
+            _p2.append(f'[COLOR FFDDDDDD]{_t}[/COLOR]')
+    _p2_line = ' | '.join(_p2) if _p2 else ''
+    _dname = clean_text(_raw_n).replace('\n', ' ')
+    _dname = _dname.replace('Sooti', 'Sootio').replace('XDM', 'XDMovies')[:180]
+    _p3 = f'[B][COLOR FFCCCCFF]{_dname.upper()}[/COLOR][/B]'
+    lines = [' | '.join(_p1)]
+    if _p2_line:
+        lines.append(_p2_line)
+    lines.append(_p3)
+    return lines
+
+
+def _loading_text():
+    rows = ['[COLOR gray]Loading...[/COLOR]']
+    rows.extend(_loading_dialog.get('lines') or [])
+    return '[CR]'.join(rows)
+
+
+def _set_loading_lines(info_lines):
+    lines = list(info_lines or [])
+    if lines == (_loading_dialog.get('lines') or []):
+        return
+    _loading_dialog['lines'] = lines
+    dlg = _loading_dialog.get('dlg')
+    if dlg is not None:
+        try:
+            dlg.update(_loading_text(), _loading_dialog.get('percent', 0))
+        except Exception:
+            pass
+
+
+def _close_loading_dialog(reason=''):
+    dlg = _loading_dialog.get('dlg')
+    _loading_dialog['dlg'] = None
+    if dlg is not None:
+        log('[PLAYER] loading dialog closed (%s)' % (reason or 'close'))
+        try:
+            dlg.close()
+        except Exception:
+            pass
+
+
+def _open_loading_dialog(art, info_lines=None):
+    """Simple fanart + clearlogo + 'Loading...' screen while the picked
+    source prepares (TV-launched plays only). Closed by the watchdog
+    at the first frame, or shortly after the whole rollover finishes
+    without playback (the 120s cap is only a backstop). No watcher
+    thread polls the player here: one started before PlayFile blocked
+    Kodi from opening the resolved stream at all (measured on Mi Box)."""
+    _close_loading_dialog('superseded')
+    try:
+        win = xbmcgui.Window(10000)
+        if art.get('fanart'):
+            win.setProperty('tmdbmovies.fanart', art['fanart'])
+        if art.get('poster'):
+            win.setProperty('tmdbmovies.poster', art['poster'])
+        if art.get('clearlogo'):
+            win.setProperty('tmdbmovies.clearlogo', art['clearlogo'])
+        dlg = ScanProgressDialog('resolver_window.xml', ADDON.getAddonInfo('path'), 'Default', '1080i')
+        try:
+            dlg.is_loading_dialog = True
+        except Exception:
+            pass
+    except Exception:
+        return
+    _loading_dialog['dlg'] = dlg
+    _loading_dialog['done'] = False
+    _av_started_event.clear()
+    _loading_dialog['monitor'] = None
+    _loading_dialog['av_event'] = _av_started_event
+    _loading_dialog['lines'] = list(info_lines or [])
+    _loading_dialog['percent'] = 0
+    log('[PLAYER] loading dialog opened')
+
+    def _run():
+        try:
+            dlg.doModal()
+        except Exception:
+            pass
+
+    threading.Thread(target=_run, daemon=True, name='tmdbmovies-loading').start()
+    time.sleep(0.15)
+    try:
+        dlg.update(_loading_text(), 0)
+    except Exception:
+        pass
+
+    def _watch():
+        # Close at fullscreen+HasVideo (+hold); never while resolving/playing.
+        HOLD_AV = 0.0
+        HV_ONLY_GRACE = 3.0
+        deadline = time.time() + 120.0
+        next_tick = time.time() + 1.0
+        play_since = None
+        hv_since = None
+        idle_since = None
+        saw_gap = False
+        close_reason = 'cap120'
+        while time.time() < deadline:
+            if _loading_dialog.get('dlg') is not dlg:
+                return
+            try:
+                _fs = xbmc.getCondVisibility('Window.IsActive(fullscreenvideo)')
+                _hv = xbmc.getCondVisibility('Player.HasVideo')
+                try:
+                    _resolving = xbmcgui.Window(10000).getProperty(
+                        'tmdbmovies.play_resolving') == '1'
+                except Exception:
+                    _resolving = False
+                try:
+                    _playing = xbmc.Player().isPlaying()
+                except Exception:
+                    _playing = False
+            except Exception:
+                _fs = _hv = _resolving = _playing = False
+            _now = time.time()
+            if not _hv:
+                saw_gap = True
+                hv_since = None
+            elif hv_since is None:
+                hv_since = _now
+            if _fs and _hv and saw_gap:
+                if play_since is None:
+                    play_since = _now
+                elif _now - play_since >= HOLD_AV:
+                    close_reason = 'av+hold'
+                    break
+            else:
+                play_since = None
+                # Windowed fallback: close after the presentation grace.
+                if saw_gap and _hv and _playing and not _fs and \
+                        hv_since is not None and _now - hv_since > HV_ONLY_GRACE:
+                    close_reason = 'hv-only'
+                    break
+            # Failure grace: truly idle for 2s after rollover.
+            if _loading_dialog.get('done') and not _resolving and \
+                    not _playing and not _hv:
+                if idle_since is None:
+                    idle_since = _now
+                elif _now - idle_since > 2.0:
+                    close_reason = 'done-idle'
+                    break
+            else:
+                idle_since = None
+            if _now >= next_tick:
+                next_tick = _now + 1.0
+                pct = min(95, int(_loading_dialog.get('percent', 0)) + 5)
+                _loading_dialog['percent'] = pct
+                try:
+                    dlg.update(_loading_text(), pct)
+                except Exception:
+                    pass
+            time.sleep(0.15)
+        _close_loading_dialog(close_reason)
+
+    threading.Thread(target=_watch, daemon=True, name='tmdbmovies-loading-watch').start()
+
+
 def start_playback_monitor(player_instance, dialog=None):
     """Monitor thread care verifica periodic si salveaza la oprire."""
     global _player_monitor
@@ -2695,19 +2899,14 @@ def start_playback_monitor(player_instance, dialog=None):
     def monitor_loop():
         log("[PLAYER-MONITOR] Monitor thread started")
 
-        # Cata timp ruleaza episodul, lista Up Next nu se goleste (vezi
-        # cache._playback_active). Altfel ghost scraper-ul de la 80% si daemonii
-        # de refresh o stergeau intre 90% si stop, iar light path-ul rata la
-        # revenire -> ~2.8s de import tmdb_api peste lista goala.
+        # While playing, Up Next must not be emptied (see cache._playback_active).
         try:
             from resources.lib.core.cache import set_playback_active as _spa
             _spa(True)
         except Exception:
             pass
         
-        # Asteptam sa porneasca playerul (30 secunde, cu inchidere agresiva a dialogurilor de eroare Kodi)
-        # 30s: open-ul poate dura ~20s pe surse lente (Stat intern Kodi); abandonul la 15s
-        # declansa rollover in mijlocul deschiderii -> sursa se juca oricum, dar "figuri".
+        # Wait for start (30s; slow opens can take ~20s).
         for attempt in range(120):  # 120 x 250ms = 30 secunde
             if attempt % 8 == 0:
                 _monitor_beat(_claim_token)
@@ -2725,8 +2924,7 @@ def start_playback_monitor(player_instance, dialog=None):
             try: xbmcgui.Window(10000).clearProperty('tmdbmovies.release_name')
             except: pass
             
-            # Un player blocat in OpenFile (ex. ISO/UDF) nu raporteaza isPlaying(),
-            # dar Stop ii poate anula deschiderea inainte de urmatoarea sursa.
+            # Stuck in OpenFile: Stop can still cancel the open.
             try:
                 xbmc.Player().stop()
             except Exception:
@@ -2745,8 +2943,7 @@ def start_playback_monitor(player_instance, dialog=None):
             except: pass
         player_instance.playback_start_time = time.time()
 
-        # Offset in kodi.log la pornirea acestei surse; la oprire citim doar
-        # ce s-a scris de aici incolo (vezi _nzb_damage_since).
+        # kodi.log offset at source start (see _nzb_damage_since).
         _log_path = ''
         _log_mark = 0
         _lf = None
@@ -2762,9 +2959,7 @@ def start_playback_monitor(player_instance, dialog=None):
             except Exception:
                 pass
         
-        # ============================================================
-        # SKIP INTRO : fereastra mica in dreapta sus la generic
-        # ============================================================
+        # Skip Intro small window (top-right).
         is_episode_playback = (player_instance.content_type in ['tv', 'episode']) and (player_instance.season is not None) and (player_instance.episode is not None)
         if is_episode_playback and ADDON.getSetting('skip_intro.enable') != 'false':
             try:
@@ -2821,29 +3016,7 @@ def start_playback_monitor(player_instance, dialog=None):
                         player_instance.watched_marked = True
                         if not getattr(player_instance, 'next_episode_scraped', False):
                             threading.Thread(target=_warmup_next_season, args=(player_instance,), daemon=True).start()
-                        # PRE-RANDARE COMPLETA a listei Up Next, cu ~35s inainte de stop: construieste
-                        # si SCRIE lista in cache, nu doar incalzeste.
-                        #
-                        # Motivul, masurat pe debug log (00:16:52.690 -> 00:16:57.015):
-                        # la revenire, light path-ul (list_render, fara tmdb_api) rata
-                        # pentru ca cache-ul era gol, si routerul cadea pe calea grea.
-                        # Costul NU era build-ul, ci IMPORTUL lui tmdb_api:
-                        #   52.690 initializing python engine
-                        #   52.944 Python Interpreter Initialized      (+254ms)
-                        #   53.243 [ROUTER] invoke                     (+297ms)
-                        #   57.015 [UP NEXT] prima noastra linie      (+3.77s)
-                        # DialogBusy a stat deschis 4.88s, din care 3.77s import.
-                        #
-                        # Cache-ul era gol pentru ca ghost scraper-ul de la 80% il
-                        # goleste, iar pana acum nimic nu il repopula pana la stop.
-                        # Construindu-l aici (in fundal, cat timp redarea continua),
-                        # la stop light path-ul loveste si randarea e instant.
-                        #
-                        # SIGUR: pe aceasta cale nu se aplica niciun Container.Refresh
-                        # - invariantul din _prebuild_upnext_cache face return anticipat
-                        # cand nu s-a marcat nimic (nicio fereastra stale deschisa).
-                        # O versiune anterioara, fara invariant, facea refresh IN TIMPUL
-                        # REDARII si producea fereastra neagra.
+                        # Full Up Next pre-render ~35s before stop (import cost dominated).
                         if not getattr(player_instance, 'upnext_warmed', False):
                             player_instance.upnext_warmed = True
                             def _warm_upnext_list():
@@ -2864,9 +3037,7 @@ def start_playback_monitor(player_instance, dialog=None):
             # wakes up immediately when Kodi asks the script to stop
             _monitor.waitForAbort(0.25)
         
-        # ============================================================
-        # PLAYERUL S-A OPRIT
-        # ============================================================
+        # Player stopped.
         _stopped_at = time.time()
         watched_duration = 0
         if player_instance.playback_start_time > 0:
@@ -2899,11 +3070,7 @@ def start_playback_monitor(player_instance, dialog=None):
         except Exception as e:
             log(f"[PLAYER-MONITOR] Error wiping plugin bookmarks: {e}")
         
-        # NZB cu articole lipsa: VFS umple gaura si Kodi primeste EOF dupa citeva
-        # secunde, deci nu trece prin onPlayBackError/trigger_rollover normal.
-        # Rollover DOAR pe semnatura reala din kodi.log ("read failed at" +
-        # "missing articles are"), scrisa dupa pornirea sursei curente. Oprirea
-        # manuala nu scrie nimic, deci nu mai porneste urmatoarea sursa.
+        # NZB damage rollover only on the real kodi.log signature.
         _failed_stream = None
         try:
             _failed_stream = player_instance.streams[player_instance.start_index]
@@ -2934,9 +3101,7 @@ def start_playback_monitor(player_instance, dialog=None):
         secs = int(last_known_position) % 60
         log(f"[PLAYER-MONITOR] ✓ Final position: {mins}m {secs}s ({last_known_progress:.2f}%)")
         
-        # ============================================================
-        # FIX ANTI-DUMMY: STERGEM BIFA PUSA DE KODI DIN GRESEALA
-        # ============================================================
+        # Remove Kodi's wrongly-set watched tick.
         if last_known_total > 0 and last_known_total < 900:
             log(f"[PLAYER-MONITOR] Video scurt detectat ({last_known_total}s). Este un video DUMMY! Anulam marcarea automata Kodi.")
             try:
@@ -2981,13 +3146,7 @@ def start_playback_monitor(player_instance, dialog=None):
             xbmcgui.Window(10000).setProperty('tmdbmovies.binge_open', str(time.time()))
         except:
             pass
-        # Ce a schimbat stopul asta, pentru safety pass-ul de mai jos:
-        #   'none'    = nimic (lista arata identic -> refresh-ul ar fi gratuit)
-        #   'resume'  = punct de resume scris sau sters local
-        #   'watched' = marcaj (are oricum fereastra stale proprie)
-        # Pe 'resume' refreshul TREBUIE sa ramina: cercul de resume se citeste
-        # din baza la randare (_patch_resume_flags), deci fara re-randare ar
-        # lipsi pina la urmatoarea intrare in lista.
+        # What this stop changed (drives the safety-pass refresh).
         try:
             xbmcgui.Window(10000).setProperty('tmdbmovies.stop_change', 'none')
         except Exception:
@@ -3007,24 +3166,7 @@ def start_playback_monitor(player_instance, dialog=None):
                     notify=True, do_refresh=False, async_tmdb=True, skip_library_hack=True,
                     defer_cache_clear=True
                 )
-                # PRE-RANDARE in fundal: construim lista Up Next noua in fast cache
-                # cat timp userul inca priveste dialogul de binge. Cand inchide
-                # dialogul, refreshul din _post_playback_dialogs gaseste hit si
-                # randeaza in ~250ms in loc sa reconstruiasca tot (~1500ms).
-                # Daemon + coalescing intern: nu blocheaza monitorul si nu se
-                # declanseaza de mai multe ori la acelasi stop.
-                # -0.05s: daca daemonul a scris deja randul chiar inainte de
-                # acest time.time(), stampul lui e "mai vechi" cu microsecunde
-                # si am astepta 3s degeaba.
-                #
-                # SEMNALUL "vine o re-randare": marcajul stinge toate listele, dar
-                # pastreaza cache-ul Up Next peste invalidare. Randarea de la
-                # intoarcerea din player ar redesena ACEEASI lista, fara bifa
-                # (data noua vine abia dupa ce se termina pre-randarea) - deci
-                # era o rotita busy degeaba, in plus fata de cea care aduce bifa.
-                # Cu semnalul asta, refreshul intermediar se sare, iar lista
-                # ramane curata pana cand pre-randarea rescrie cache-ul si
-                # re-randeaza singura.
+                # Background pre-render while the binge dialog is up.
                 try:
                     import xbmcgui as _xg2
                     _xg2.Window(10000).setProperty('tmdbmovies.upnext_rerender_pending', 'true')
@@ -3034,18 +3176,12 @@ def start_playback_monitor(player_instance, dialog=None):
                 def _prebuild_upnext_after_stop(_min_ts):
                     try:
                         from resources.lib.providers.watched_provider import _prebuild_upnext_cache
-                        # allow_pending=False: marcajul a pornit deja ciclul care
-                        # construieste AMBELE variante (cu min_ts = momentul
-                        # marcajului). Daca ne bagam si noi peste el, nu facem
-                        # decit o tura in plus pe aceeasi varianta (log 23:34:
-                        # tmdb construit de doua ori la acelasi stop).
+                        # Mark already builds both variants; don't duplicate.
                         _prebuild_upnext_cache('', _min_ts, allow_pending=False)
                     except Exception:
                         pass
                     finally:
-                        # Semnalul se stinge ORIUNE s-a terminat pre-randarea
-                        # (cu re-randare sau fara - de ex. "varianta necunoscuta",
-                        # caz in care refreshul intermediar TREBUIE sa ramana).
+                        # Signal cleared wherever pre-render ended.
                         try:
                             import xbmcgui as _xg3
                             _xg3.Window(10000).clearProperty('tmdbmovies.upnext_rerender_pending')
@@ -3066,8 +3202,7 @@ def start_playback_monitor(player_instance, dialog=None):
                 player_instance.should_prompt_rating = True
                 
             elif watched_duration > 180 or last_known_position > 180:  # Salvam progresul daca vizionarea curenta > 3m SAU pozitia in film e deja avansata
-                # <<-- MODIFICARE CHEIE: Folosim numarul magic -->>
-                # Adaugam 1.000.000 la secunde pentru a le diferentia de procente
+                # Magic offset: +1000000 separates seconds from percents.
                 exact_seconds_value = last_known_position + 1000000
 
                 try:
@@ -3115,9 +3250,7 @@ def start_playback_monitor(player_instance, dialog=None):
                         _stop_net_thread = threading.Thread(target=player_instance._send_trakt_scrobble, args=('stop', 0), kwargs={'watched': False}, daemon=True)
                         _stop_net_thread.start()
                         if row:
-                            # Stergem un resume existent -> cercul dispare, deci
-                            # lista trebuie re-randata (chiar daca nu s-a marcat
-                            # nimic ca vazut).
+                            # Resume deleted: circle disappears, list must re-render.
                             try:
                                 xbmcgui.Window(10000).setProperty('tmdbmovies.stop_change', 'resume')
                             except Exception:
@@ -3137,9 +3270,7 @@ def start_playback_monitor(player_instance, dialog=None):
         
         # REFRESH CONTAINER
         
-        # ==============================================================
-        # POST-PLAYBACK: DIALOGURI + REFRESH (in thread separat)
-        # ==============================================================
+        # Post-playback dialogs + refresh (separate thread).
         def _post_playback_dialogs():
             log("[PLAYER-MONITOR] post-playback thread started")
             # Kodi is closing: do not sit in sleeps while it waits for this script
@@ -3167,22 +3298,14 @@ def start_playback_monitor(player_instance, dialog=None):
                     return False
                 xbmc.sleep(milliseconds)
                 return not kodi_abort_requested()
-            # De acum pina la safety pass, refresh-ul listei este al nostru:
-            # pre-randarea Up Next nu mai face ea Container.Refresh (ar randa
-            # cache-ul vechi chiar in timpul build-ului). Un singur refresh,
-            # dupa ce build-ul s-a terminat - vezi _safety_refresh.
+            # List refresh is ours until the safety pass (single refresh after build).
             try:
                 xbmcgui.Window(10000).setProperty('tmdbmovies.stop_refresh_pending', str(time.time()))
             except Exception:
                 pass
             is_ep = (player_instance.content_type in ['tv', 'episode']) and (player_instance.season is not None) and (player_instance.episode is not None)
 
-            # Prompturile de dupa stop (binge + rating) NU se mai arata aici.
-            # Invocarea asta e singura pe care Kodi o asteapta la final, deci un
-            # dialog lasat deschis o tinea cit statea omul in el ("waiting on
-            # thread"); la inchiderea Kodi cu dialogul pe ecran aparea si
-            # "script didn't stop in 5 seconds". Scriem cererea si plecam:
-            # dialogul il arata service-ul (playback/post_stop_prompt.py).
+            # Post-stop prompts are shown by the service, not this invocation.
             _binge_payload = None
             if (is_ep and getattr(player_instance, 'next_ep_info', None)
                     and ADDON.getSetting('auto_scrape_next_episode') != 'false'
@@ -3223,9 +3346,7 @@ def start_playback_monitor(player_instance, dialog=None):
                     _prompt_sent = _submit_prompt(binge=_binge_payload, rating=_rating_payload)
                 except Exception as _prompt_error:
                     log(f"[PLAYER-MONITOR] Prompt spre service eroare: {_prompt_error}")
-            # `binge_open` e garda de randare din watched_provider. Cind am
-            # trimis cererea, o stinge promptul din service dupa ce s-a
-            # terminat; altfel o stingem noi, ca sa nu ramina aprinsa 120s.
+            # binge_open guard: service prompt clears it; clear here if unsent.
             if not _prompt_sent:
                 try:
                     xbmcgui.Window(10000).clearProperty('tmdbmovies.binge_open')
@@ -3241,43 +3362,21 @@ def start_playback_monitor(player_instance, dialog=None):
                     _spawn_thread(target=_update_lib_watch, args=(player_instance.content_type, 'mark_as_watched', _lib_title, player_instance.tmdb_id, player_instance.season, player_instance.episode), daemon=True).start()
                 except:
                     pass
-            # Fara interogari de GUI aici: getCondVisibility trece prin threadul
-            # aplicatiei si, cit Kodi isi re-initializeaza fereastra dupa stop,
-            # un singur apel putea sta 5s (log 23:37:43: 8.3s pentru o bucla
-            # plafonata la 3s, cu invokerul tinut pe thread). Asezarea o face
-            # safety pass-ul, care isi verifica singur garzile inainte de refresh.
+            # No GUI queries here (they can stall 5s during window re-init).
             _fs_started = time.time()
             time.sleep(0.2)
             log("[PLAYER-MONITOR] post-playback settle %.1fs"
                 % (time.time() - _fs_started))
-            # NU reimprospatam containerul aici. La 0.7-1.2s dupa stop Kodi isi
-            # re-initializeaza fereastra media (MyVideoNav, 10025): logul real
-            # arata "Control 55 in window 10025 has been asked to focus" in
-            # aceeasi milisecunda cu Container.Refresh, iar dump-urile arata
-            # crash in CDirectoryCache::SetDirectory (copie de CFileItemList
-            # modificata concurent). Refreshul ramine doar in safety pass-ul de
-            # mai jos, dupa ce fereastra s-a asezat si scrierile s-au terminat.
+            # No refresh here (media window re-init crash risk); safety pass only.
             log("[PLAYER-MONITOR] Container refresh amanat (fereastra media se initializeaza) - preia safety pass")
-            # PLASA DE SIGURANTA (3s): singurul refresh al listei dupa stop.
-            # La 3s toate scrierile s-au terminat (daemoni Up Next, widget
-            # UpdateLibrary), deci re-citirea prinde datele finale. Garzi:
-            # sintem in ACEEASI lista a addonului (Container.FolderPath
-            # neschimbat - nu lovim ce navigheaza userul intre timp),
-            # containerul nu se incarca deja (Container.IsUpdating), nu e o
-            # re-randare in asteptare si niciun daemon n-a refresh-uit intre
-            # timp (stamp proaspat). Asteptarea e pe bucati de 250ms cu
-            # verificare de abort Kodi: altfel, la inchiderea Kodi, invokerul
-            # asteapta threadul si il ucide ("script didn't stop in 5 seconds").
+            # Safety net (3s): the only post-stop list refresh, fully guarded.
             _folder_at_stop = ''
             try:
                 _folder_at_stop = xbmc.getInfoLabel('Container.FolderPath') or ''
             except Exception:
                 _folder_at_stop = ''
 
-            # Buget unic de la stop, impartit intre toate asteptarile (dialog
-            # modal, prebuild, varianta, container, asezare): insumate ajungeau
-            # la ~75s, iar Kodi tinea invocarea de play atita vreme ("waiting on
-            # thread"). Il folosesc amindoua threadurile de mai jos.
+            # Single stop budget shared by all waits below.
             _budget_end = _stopped_at + POST_STOP_BUDGET
 
             def _left(cap):
@@ -3285,10 +3384,7 @@ def start_playback_monitor(player_instance, dialog=None):
 
             def _safety_refresh():
                 try:
-                    # 3s budget counted from the stop, not from here: on Android
-                    # the display-mode switch already keeps fullscreenvideo
-                    # active for a while, and adding a fresh wait on top made the
-                    # return to the list feel frozen. Keep at least 1s of settle.
+                    # Budget counted from the stop; keep at least 1s settle.
                     _elapsed = max(0.0, time.time() - _stopped_at)
                     _wait_budget = _left(max(1.0, 3.0 - _elapsed))
                     _settle_end = time.time() + _wait_budget
@@ -3296,12 +3392,7 @@ def start_playback_monitor(player_instance, dialog=None):
                         if kodi_abort_requested():
                             return
                         _nap(250)
-                    # Pre-randarea Up Next isi rescrie cache-ul in fundal (build
-                    # 1.5-2.5s). Un refresh in timpul build-ului randeaza
-                    # cache-ul VECHI si lista ramane pe randul vechi (log
-                    # 22:52:27: refresh la +8.2s, build terminat la +9.6s).
-                    # Cit ne permite bugetul: un build care termina dupa ce noi
-                    # iesim din asteptare isi re-randeaza el lista.
+                    # Wait out the pre-render build; refresh during it shows old cache.
                     _pb_end = time.time() + _left(POST_STOP_WAIT)
                     while time.time() < _pb_end:
                         try:
@@ -3328,9 +3419,7 @@ def start_playback_monitor(player_instance, dialog=None):
                         log("[PLAYER-MONITOR] Safety refresh sarit (container: %s)" % (_plugin_now or 'gol'))
                         return
                     try:
-                        # Userul a pornit deja alt episod: lista din spate nu se
-                        # reimprospateaza acum (nu are rost sa o randam peste
-                        # redare); o prinde urmatorul stop.
+                        # New playback already started: skip refresh now.
                         if xbmc.getCondVisibility('Window.IsActive(fullscreenvideo)'):
                             log("[PLAYER-MONITOR] Safety refresh sarit (player activ)")
                             return
@@ -3343,12 +3432,7 @@ def start_playback_monitor(player_instance, dialog=None):
                                 return
                         except Exception:
                             return
-                    # Stamp PROPRIU, nu `tmdbmovies.last_upnext_refresh`: acela e
-                    # scris si de refresh-urile declansate la marcaj, care pleaca
-                    # imediat dupa stop si sint aruncate de Kodi ("updating in
-                    # progress") - stampul mintea ca lista e proaspata si acest
-                    # pass sarea exact cind avea ceva de reparat (log 22:37:50:
-                    # marcaj la 50.15, pass la 58.17 -> 8.0s < 10s -> skip mut).
+                    # Own stamp (the shared one is written by dropped mark refreshes).
                     try:
                         _s = float(xbmcgui.Window(10000).getProperty('tmdbmovies.last_stop_refresh') or 0)
                     except Exception:
@@ -3356,15 +3440,7 @@ def start_playback_monitor(player_instance, dialog=None):
                     if time.time() - _s < 5.0:
                         log("[PLAYER-MONITOR] Safety refresh sarit (refresh recent)")
                         return
-                    # Acesta este SINGURUL refresh al listei dupa stop (cel
-                    # imediat a fost scos - cadea peste re-initializarea
-                    # ferestrei media si crapa in cache-ul de directoare).
-                    # Fara el, cercul de resume si bifa ar aparea abia la
-                    # urmatoarea intrare in lista.
-                    # Un dialog modal (rating/binge) nu mai anuleaza refreshul:
-                    # asteptam pina se inchide, altfel lista raminea neactualizata
-                    # pina la urmatoarea navigare. Plafon dur: cit a ramas din
-                    # bugetul de stop, nu 30s cit tine dialogul deschis.
+                    # Only post-stop refresh; waits out modal dialogs within budget.
                     _dlg_end = time.time() + _left(POST_STOP_WAIT)
                     while time.time() < _dlg_end:
                         try:
@@ -3381,22 +3457,7 @@ def start_playback_monitor(player_instance, dialog=None):
                             return
                     except Exception:
                         pass
-                    # Pre-randarea dupa marcaj poate re-randa ea lista: o
-                    # ASTEPTAM, nu o sarim. Skipul de dinainte lasa lista
-                    # veche pe ecran cind pre-randarea se termina fara
-                    # re-randare (log: "pre-randare gata ... fara re-randare").
-                    #
-                    # Plafon: cit a ramas din bugetul de stop (cel mult
-                    # POST_STOP_WAIT). Un build Up Next dureaza 10-15s pe un box
-                    # lent (log 21:34:44 marcaj -> 21:34:58 build gata), deci de
-                    # multe ori iesim inainte sa se termine; build-ul isi scrie
-                    # cache-ul si isi re-randeaza el lista dupa aceea (vezi
-                    # curatarea `stop_refresh_pending` din finally). Ce nu mai
-                    # facem e sa tinem invocarea de play 25s pentru asta.
-                    # Tinta = momentul marcajului. Un build terminat DUPA el e
-                    # proaspat; orice altceva e cache-ul vechi din fereastra
-                    # stale-while-revalidate (get_fast_cache il intoarce
-                    # intentionat pe cel vechi).
+                    # Wait for the post-mark pre-render within the stop budget.
                     try:
                         from resources.lib.core.cache import upnext_stale_since as _read_stale, \
                             upnext_built_for as _built_for
@@ -3408,23 +3469,7 @@ def start_playback_monitor(player_instance, dialog=None):
                     except Exception:
                         _stale_target = 0.0
 
-                    # Toleranta de comparatie (0.5s). Stampurile lantului de
-                    # marcaj se scriu la zeci de ms unul de altul, dar in ordine
-                    # inversa fata de cum ar arata "fresc":
-                    #   - `upnext_stale_since` (fereastra stale) se scrie in
-                    #     _invalidate_fast_cache INAINTE de rescrierea rindului;
-                    #   - build-ul isi scrie stampul (`_t_rows` = momentul CITIRII
-                    #     randurilor) la intrarea in get_next_episodes, DUPA ea.
-                    # Comparatia stricta `stamp >= tinta` cadea la diferente de
-                    # 2-100ms: in logul 23:54-23:55, la doua stopuri build-ul
-                    # variantelor era deja proaspat in cache, dar pass-ul a
-                    # asteptat plafonul intreg degeaba si a iesit cu "varianta vizibila inca
-                    # nescrisa" -> ZERO re-randare, adica exact bugul raportat,
-                    # pe alta usa. Toleranta acopera jitterul de thread, dar e
-                    # mult sub diferenta fata de un build VECHI: cel oportunist
-                    # din player porneste cu 2.7-4.2s inainte de marcaj, iar
-                    # build-ul de dinaintea stopului e cu secunde sau minute mai
-                    # vechi (masurat pe logurile 23:11, 23:33, 23:53).
+                    # 0.5s tolerance: mark-chain stamps land ms apart, inverted.
                     _stale_ok = max(0.0, _stale_target - 0.5) if _stale_target > 0 else 0.0
 
                     def _visible_variant():
@@ -3470,24 +3515,13 @@ def start_playback_monitor(player_instance, dialog=None):
                             pass
                         return '', 'nerezolvata'
 
-                    # Capturata O SINGURA DATA: nu se re-rezolva la fiecare poll de
-                    # 250ms. Amintirea poate fi rescrisa in timpul pass-ului (ex.
-                    # userul navigheaza intre cele doua liste Up Next), iar atunci
-                    # poarta ar valida build-ul unei liste si ar re-randa pe
-                    # cealalta - exact confuzia de varianta care a produs 19:34.
+                    # Captured once (re-resolving per poll caused variant mixups).
                     _vv, _vv_src = _visible_variant()
                     log(f"[PLAYER-MONITOR] Safety pass: varianta vizibila "
                         f"'{_vv or '?'}' ({_vv_src}), tinta={_stale_target:.2f}, "
                         f"asteptare={_wait_budget:.1f}s dupa {_elapsed:.1f}s de la stop")
 
-                    # Nimic schimbat la stop (nici marcaj, nici punct de resume):
-                    # lista arata identic, deci Container.Refresh ar fi gratuit.
-                    # Iar un refresh gratuit in fereastra in care Kodi isi
-                    # re-initializeaza containerul e exact ingredientul
-                    # crash-urilor din CDirectoryCache. Pe 'resume' NU sarim -
-                    # cercul de resume se deseneaza la randare, din baza locala.
-                    # `_stale_target` e citit dupa ce marcajul si-a deschis
-                    # fereastra (pass-ul porneste la +3s), deci nu ratam un marcaj.
+                    # Nothing changed at stop: skip the (crash-prone) free refresh.
                     if _stale_target <= 0:
                         try:
                             _chg = (xbmcgui.Window(10000).getProperty(
@@ -3505,20 +3539,11 @@ def start_playback_monitor(player_instance, dialog=None):
                         except Exception:
                             return 0.0
 
-                    # Poarta pe VARIANTA VIZIBILA. `upnext_rerender_pending` nu
-                    # mai decide iesirea din asteptare: e stins de PRIMUL thread
-                    # de pre-randare care termina, oricare varianta ar fi
-                    # construit-o. La 09:50 s-a stins la 42.476 (dupa build-ul
-                    # unei variante), lista de pe ecran nu avea build deloc,
-                    # iar bucla iesea fara sa consulte stampul -> refresh pe
-                    # cache vechi, lista raminea pe episodul vazut.
-                    # Tinta = momentul marcajului; un build terminat DUPA el e
-                    # proaspat (vezi mark_upnext_cache_built).
+                    # Gate on the visible variant's build stamp, not the pending flag.
                     _pend_end = time.time() + _left(POST_STOP_WAIT)
                     while time.time() < _pend_end:
                         if _stale_target <= 0:
-                            # Nimic marcat: nu e nimic de corectat, iar
-                            # refresh-ul de mai jos ramine cel de resume/bifa.
+                            # Nothing marked: resume/tick refresh below still runs.
                             break
                         if _upnext_built_now() >= _stale_ok:
                             break
@@ -3526,17 +3551,11 @@ def start_playback_monitor(player_instance, dialog=None):
                             return
                         _nap(250)
                     else:
-                        # Plafon atins. Daca build-ul variantei vizibile a
-                        # terminat chiar in ultima iteratie, refresh-ul e inca
-                        # valid (date proaspete) - nu-l pierdem.
+                        # Cap reached; a just-finished build still refreshes.
                         if _upnext_built_now() >= _stale_ok:
                             pass
                         else:
-                            # NU randam cache-ul vechi (ar fi exact bug-ul de
-                            # la 09:50 si ar stinge si markerul stale). Iesim
-                            # din pass; `stop_refresh_pending` se curata in
-                            # finally, deci build-ul care termina mai tirziu
-                            # re-randeaza el.
+                            # Never render old cache; the late build re-renders itself.
                             try:
                                 log(f"[PLAYER-MONITOR] Safety refresh amanat (varianta vizibila "
                                     f"inca nescrisa: '{_vv or '?'}' stamp="
@@ -3594,35 +3613,20 @@ def start_playback_monitor(player_instance, dialog=None):
                         except Exception:
                             pass
 
-                    # Asentare: build-ul tocmai s-a terminat, containerul se
-                    # rearanjeaza. 0.8s, cu abort Kodi - si cu verificare de
-                    # lista la fiecare pas, ca un Back sa nu fie prins la
-                    # mijloc (refresh-ul ar sari peste navigarea userului).
+                    # Settle 0.8s after build, rechecking the list each step.
                     _settle_end = time.time() + _left(0.8)
                     while time.time() < _settle_end:
                         if kodi_abort_requested():
                             return
                         _nap(200)
-                    # O singura verificare de lista dupa asezare: fiecare
-                    # getInfoLabel trece prin threadul aplicatiei si poate sta
-                    # secunde cit fereastra media se re-initializeaza.
+                    # One list check after settling (each call can stall seconds).
                     if not _still_in_same_list():
                         _drop_stale_marker_if_fresh()
                         log("[PLAYER-MONITOR] Safety refresh sarit (alta lista)")
                         return
-                    # Cache-ul e final DOAR daca un build a scris lista DUPA marcaj.
-                    # Altfel il lasam aprins: safety pass-ul poate iesi din
-                    # asteptare pe plafon, cu build-ul inca in curs, iar stingerea
-                    # l-ar face sa creada ca "nu s-a marcat nimic" si nu ar mai
-                    # re-randa (exact log-ul 21:34:58) - lista raminea pe episodul
-                    # vechi pina la navigare. Lasat aprins, build-ul re-randeaza el
-                    # dupa ce scrie cache-ul; carpe-ul de 30s din tmdb_api il
-                    # stinge oricum daca build-ul moare.
+                    # Keep pending unless a post-mark build wrote the cache.
                     _drop_stale_marker_if_fresh()
-                    # Ultima verificare, in acelasi frame cu builtin-ul: daca
-                    # userul a iesit din lista intre timp, refresh-ul ar
-                    # naviga peste el. Lista se re-randeaza oricum singura
-                    # cand intra inapoi (cache-ul e deja proaspat).
+                    # Last check same-frame as the builtin (user may have left).
                     if not _still_in_same_list():
                         log("[PLAYER-MONITOR] Safety refresh sarit (alta lista)")
                         return
@@ -3640,15 +3644,10 @@ def start_playback_monitor(player_instance, dialog=None):
                     except Exception:
                         pass
             _spawn_thread(target=_safety_refresh, daemon=True).start()
-            # Widget-urile din skin se re-improspateaza cu UpdateLibrary, dar nu in
-            # aceeasi secunda cu Container.Refresh (Kodi 21 crapa in cache-ul de
-            # directoare). Un singur apel, dupa ce update-ul listei s-a terminat.
+            # Skin widgets refresh via UpdateLibrary, after the container update.
             def _widget_refresh_later():
                 try:
-                    # Doar pe skinurile moderne (Settings > Skin Compatibility =
-                    # Arctic Fuse 3): acolo widgeturile se reincarca doar pe
-                    # evenimentul de library update. Pe Estuary nu au nevoie de
-                    # UpdateLibrary, deci nu pornim nici threadul degeaba.
+                    # Modern skins only (widget reload needs library update).
                     try:
                         from resources.lib.providers.watched_provider import widget_refresh_enabled as _wr_on
                         if not _wr_on():
@@ -3703,9 +3702,7 @@ def start_playback_monitor(player_instance, dialog=None):
         except Exception:
             pass
         threading.Thread(target=_post_playback_dialogs, daemon=True).start()
-        # Redarea s-a terminat: de acum lista Up Next poate fi golita normal.
-        # Flagul ramane oricum auto-reparabil (plagiu de 6h in cache.py), dar
-        # il stingem aici ca nu seinga peste o sesiune lunga.
+        # Playback ended: Up Next may empty normally again.
         try:
             from resources.lib.core.cache import set_playback_active as _spa0
             _spa0(False)
@@ -3733,6 +3730,8 @@ def start_playback_monitor(player_instance, dialog=None):
 
     _player_monitor = threading.Thread(target=_monitor_entry, daemon=True,
                                       name='PLAYER-MONITOR')
+    threading.Thread(target=_busy_watcher, args=(player_instance,),
+                     daemon=True).start()
     _player_monitor.start()
 
 
@@ -3765,9 +3764,7 @@ def is_sd_or_720p(stream):
     return False
 
 
-# =============================================================================
-# Formatter for the results window
-# =============================================================================
+# Results window formatter.
 def format_for_results_window(streams, poster_url, meta=None):
     window_results =[]
     
@@ -3801,8 +3798,7 @@ def format_for_results_window(streams, poster_url, meta=None):
         original_info = s.get('info')
         stream_info = {}
         
-        # Daca este deja dictionar (ex: din AIO Streams), copiem datele.
-        # Daca este text (ex: din cache-ul vechi), il salvam izolat ca sa nu mai dea eroare la .get()
+        # Dict copied; text (old cache) isolated so .get() cannot fail.
         if isinstance(original_info, dict):
             stream_info = original_info.copy()
         elif isinstance(original_info, str):
@@ -3839,18 +3835,23 @@ def format_for_results_window(streams, poster_url, meta=None):
     return window_results
 
 
-# =============================================================================
-# PLAY WITH ROLLOVER - VERSIUNE FINALA (FARA BUFFERING DUPLICAT)
-# =============================================================================
-def play_with_rollover(streams, start_index, tmdb_id, c_type, season, episode, info_tag, unique_ids, art, properties, resume_time=0, from_resolve=False, resolve_only=False, native_resume_mode=False, seek_override=None):
+# Play with rollover (final version).
+def play_with_rollover(*args, **kwargs):
+    try:
+        return _play_with_rollover_inner(*args, **kwargs)
+    finally:
+        # Loading dialog spans all attempts; watchdog closes it.
+        _loading_dialog['done'] = True
+
+
+def _play_with_rollover_inner(streams, start_index, tmdb_id, c_type, season, episode, info_tag, unique_ids, art, properties, resume_time=0, from_resolve=False, resolve_only=False, native_resume_mode=False, seek_override=None):
 
     log("[PLAYER] === PLAY_WITH_ROLLOVER START ===")
+    _mark_searching(6.0)
     _attempt = begin_play_attempt()
     seek_override = seek_override if seek_override in ('seek', 'noseek') else None
     
-    # ===========================================================================
-    # CURATAM WINDOW PROPERTIES LA INCEPUT (FARA URME DE ALTE ADDONURI)
-    # ===========================================================================
+    # Clear window properties at start (no traces from other addons).
     win = xbmcgui.Window(10000)
 
     try:
@@ -3898,7 +3899,18 @@ def play_with_rollover(streams, start_index, tmdb_id, c_type, season, episode, i
         win.clearProperty(prop)
     
     log('[PLAYER] Window Properties curatate la inceput')
-    
+
+    # TV launches: flag the prepare phase for the TV pill/busy guard.
+    try:
+        if win.getProperty('tmdbmovies.from_tv') == '1':
+            win.setProperty('tmdbmovies.play_resolving', '1')
+            _start_stream = streams[start_index] if streams and 0 <= start_index < len(streams) else {}
+            if not str((_start_stream or {}).get('provider_id', '')).startswith('p2p_'):
+                _open_loading_dialog(art, build_source_info_lines(_start_stream, start_index))
+            # No watcher thread here (one before PlayFile blocked all opens).
+    except Exception:
+        pass
+
     # SETAM ID-URILE CORECTE IMEDIAT (inclusiv variantele fara _ID pentru SubStudio)
     if tmdb_id:
         win.setProperty('tmdb_id', str(tmdb_id))
@@ -3973,6 +3985,17 @@ def play_with_rollover(streams, start_index, tmdb_id, c_type, season, episode, i
         if not _play_attempt_is_current(_attempt):
             log("[PLAYER] Stale rollover attempt cancelled")
             return
+        _ldlg = _loading_dialog.get('dlg')
+        if _ldlg is not None and getattr(_ldlg, 'is_canceled', False):
+            log("[PLAYER] Loading dialog cancelled by viewer - aborting rollover")
+            try:
+                _cwin = xbmcgui.Window(10000)
+                _cwin.clearProperty('tmdbmovies.play_resolving')
+                _cwin.clearProperty('tmdbmovies.from_tv')
+            except Exception:
+                pass
+            _close_loading_dialog('cancelled-rollover')
+            return
         try:
             stream = streams[i]
             pack_file = ''
@@ -3993,8 +4016,13 @@ def play_with_rollover(streams, start_index, tmdb_id, c_type, season, episode, i
                 log(f"[PLAYER] Skip source {i+1}: type {current_type} != {initial_type}")
                 continue
 
+            if not is_p2p and _loading_dialog.get('dlg') is not None:
+                _set_loading_lines(build_source_info_lines(stream, i))
+
             if is_p2p:
                 try:
+                    if _loading_dialog.get('dlg') is not None:
+                        _close_loading_dialog('p2p')
                     from resources.lib.torrserver.torrserver_engine import get_torrserver_url
                     item_info = {
                         'Title': info_tag.get('title', 'Torrent Stream'),
@@ -4014,63 +4042,7 @@ def play_with_rollover(streams, start_index, tmdb_id, c_type, season, episode, i
                     elif '720' in _clean_i: bridge_quality = '720p'
                     elif '4k' in _clean_i: bridge_quality = '4K'
                     else: bridge_quality = 'SD'
-                    _pr = get_provider_display_name(stream.get('provider_id', ''))
-                    _inf = stream.get('info', {}) or {}
-                    _p1 = [f'[COLOR FFCCCCFF][B]{i+1:02d}[/B][/COLOR]']
-                    if _pr:
-                        _p1.append(f'[COLOR FFDAA520][B]{_pr}[/B][/COLOR]')
-                    _fl = _inf.get('freeleech', 0)
-                    if _fl == 1:
-                        _p1.append('[COLOR FF00FF00][B]FREE[/B][/COLOR]')
-                    _du = _inf.get('doubleup', 0)
-                    if _du == 1:
-                        _p1.append('[COLOR FFFFFF00][B]2X[/B][/COLOR]')
-                    _fmt_m = re.search(r'\.(mkv|mp4|avi|ts|m4v|mov|flv|webm)', _raw_n.lower())
-                    if _fmt_m:
-                        _p1.append(f'[COLOR FFCCCCFF][B]{_fmt_m.group(1).upper()}[/B][/COLOR]')
-                    _idxr = _inf.get('indexer', '')
-                    if _idxr:
-                        _p1.append(f'[COLOR lightskyblue][B]{_idxr}[/B][/COLOR]')
-                    _p2 = []
-                    _st = stream.get('size', '')
-                    if _st:
-                        _p2.append(f'[COLOR lime][B]{_st}[/B][/COLOR]')
-                    _rg = _inf.get('releaseGroup', '')
-                    if _rg:
-                        _p2.append(f'[COLOR FFFF69B4][B]{_rg.upper()}[/B][/COLOR]')
-                    _ei = extract_stream_info(stream)
-                    for _t in _ei.get('tags', []):
-                        _tc = _t.upper()
-                        if _tc in ('DV', 'HDR', 'HDR10'):
-                            _p2.append(f'[COLOR FFFFCC00]{_t}[/COLOR]')
-                        elif _tc == 'ATMOS':
-                            _p2.append('[COLOR FFFF4500]Atmos[/COLOR]')
-                        elif _tc == 'REMUX':
-                            _p2.append('[COLOR FFFF0000]REMUX[/COLOR]')
-                        elif _tc == 'HEVC':
-                            _p2.append('[COLOR FFFF0000]HEVC[/COLOR]')
-                        elif _tc == 'TRUEHD':
-                            _p2.append('[COLOR FFFF4500]TrueHD[/COLOR]')
-                        elif _tc in ('DTS', 'DTS-HD'):
-                            _p2.append(f'[COLOR FF1E90FF]{_t}[/COLOR]')
-                        elif _tc == 'MULTI':
-                            _p2.append('[COLOR FFFFCC00]Multi[/COLOR]')
-                        elif _tc in ('5.1', '7.1'):
-                            _p2.append(f'[COLOR FFFAFAD2]{_t}[/COLOR]')
-                        elif _tc in ('WEB-DL', 'WEBRIP'):
-                            _p2.append(f'[COLOR FF00FA9A]{_t}[/COLOR]')
-                        elif _tc == 'BLURAY':
-                            _p2.append('[COLOR FF00BFFF]BluRay[/COLOR]')
-                        else:
-                            _p2.append(f'[COLOR FFDDDDDD]{_t}[/COLOR]')
-                    _p2_line = ' | '.join(_p2) if _p2 else ''
-                    _dname = clean_text(_raw_n).replace('\n', ' ')
-                    _dname = _dname.replace('Sooti', 'Sootio').replace('XDM', 'XDMovies')[:180]
-                    _p3 = f'[B][COLOR FFCCCCFF]{_dname.upper()}[/COLOR][/B]'
-                    bridge_lines = [' | '.join(_p1)]
-                    if _p2_line:
-                        bridge_lines.append(_p2_line)
-                    bridge_lines.append(_p3)
+                    bridge_lines = build_source_info_lines(stream, i)
                     bridge_info = {
                         'lines': bridge_lines,
                         'quality': bridge_quality,
@@ -4290,9 +4262,7 @@ def play_with_rollover(streams, start_index, tmdb_id, c_type, season, episode, i
                     is_valid = True
                     log(f"[PLAYER] Sursa AIO/Debrid detectata -> Bypass verificare.")
                 
-                # =========================================================
-                # RESOLVE VOE (via ResolveURL / voesx.py, intretinut in upstream)
-                # =========================================================
+                # VOE resolve via ResolveURL (upstream voesx.py).
                 if _is_voe_url(base_url) and not is_valid and resolveurl:
                     try:
                         log(f"[PLAYER] Detectat link VOE: {base_url[:60]}. Incercam ResolveURL...")
@@ -4383,6 +4353,17 @@ def play_with_rollover(streams, start_index, tmdb_id, c_type, season, episode, i
         if not _play_attempt_is_current(_attempt):
             log("[PLAYER] stale source ignored before playback")
             return
+        _ldlg = _loading_dialog.get('dlg')
+        if _ldlg is not None and getattr(_ldlg, 'is_canceled', False):
+            log("[PLAYER] Loading dialog cancelled by viewer - aborting before PlayFile")
+            try:
+                _cwin = xbmcgui.Window(10000)
+                _cwin.clearProperty('tmdbmovies.play_resolving')
+                _cwin.clearProperty('tmdbmovies.from_tv')
+            except Exception:
+                pass
+            _close_loading_dialog('cancelled-before-playfile')
+            return
         log(f"[PLAYER] === START PLAYBACK SOURCE {valid_index + 1} ===")
         
         # Android: skip Playlist.Clear (inutil, ca Redlight)
@@ -4427,10 +4408,7 @@ def play_with_rollover(streams, start_index, tmdb_id, c_type, season, episode, i
 
         if str(current_stream.get('provider_id', '')) == 'easynews_direct':
             try:
-                # Ca la Lucent Video: Kodi citeste direct adresa EasyNews, cu
-                # loginul in URL. Un proxy local relua fiecare Range prin Python
-                # si facea HEAD + coada inainte de start; un seek sau o pauza
-                # scurta depaseau timeout-urile si Kodi oprea sursa (black screen).
+                # EasyNews direct in URL (no local proxy replays).
                 from resources.lib.api.easynews_direct import playback_url as _en_playback_url
                 direct = _en_playback_url(valid_url)
                 if direct:
@@ -4441,9 +4419,7 @@ def play_with_rollover(streams, start_index, tmdb_id, c_type, season, episode, i
             except Exception as e:
                 log("[PLAYER] EasyNews direct playback setup error: %s" % e)
 
-        # ==============================================================
-        # FIX EASYNEWS: NO SEEK (Prevenire erori conexiune)
-        # ==============================================================
+        # EasyNews no-seek fix (connection errors).
         try:
             _pid = str(current_stream.get('provider_id') or '')
             _en_row = (easynews_source or _pid in ('easynews_direct', 'easynewspp', 'usenet'))
@@ -4502,8 +4478,7 @@ def play_with_rollover(streams, start_index, tmdb_id, c_type, season, episode, i
         player.prev_source = 'BluRay' if 'bluray' in raw_stream_name.lower() or 'bdrip' in raw_stream_name.lower() else ('WEB' if 'web' in raw_stream_name.lower() else '')
         # --------------------------------------------
 
-        # Context pt episodul urmator (BINGE): provider/gama/pack/HDR/freeleech.
-        # Fara secrete: pack_keys foloseste doar btih sau linkul privat hasurat.
+        # Next-episode context (no secrets: btih or hashed private link).
         try:
             _c = _stream_ctx(current_stream)
             player.prev_ctx = {'pid': _c['pid'], 'cat': _c['cat'], 'hdr': _c['hdr'],
@@ -4550,8 +4525,7 @@ def play_with_rollover(streams, start_index, tmdb_id, c_type, season, episode, i
                 _quality = info_extr.get('quality', '') or current_stream.get('quality', '')
                 _size = info_extr.get('size', '') or current_stream.get('size', '')
                 if current_stream.get('_continue_pack') and current_stream.get('pack_size'):
-                    # The episode file inside the pack, next to the pack total, so
-                    # a smaller number here is not mistaken for another source.
+                    # Episode file inside the pack, beside the pack total.
                     _size = '%s of %s' % (current_stream.get('size') or _size,
                                           current_stream['pack_size'])
                 _provider = info_extr.get('provider', '') or ''
@@ -4596,8 +4570,7 @@ def play_with_rollover(streams, start_index, tmdb_id, c_type, season, episode, i
                         enriched += (f"\n[COLOR FF20B2AA]Continuing pack:"
                                      f"[/COLOR] [B][COLOR FFCCCCFF]{_stream_label}[/COLOR][/B]")
                     else:
-                        # The number is the row in THIS episode's list: every episode
-                        # has its own cached list, so the pack sits at a different row.
+                        # Row number is per-episode-list (packs sit elsewhere).
                         enriched += (f"\n[COLOR FF20B2AA]Source {valid_index + 1}/{len(streams)}:"
                                      f"[/COLOR] [B][COLOR FFCCCCFF]{_stream_label}[/COLOR][/B]")
                     if _size or _quality:
@@ -4618,8 +4591,7 @@ def play_with_rollover(streams, start_index, tmdb_id, c_type, season, episode, i
         if '.m3u8' in valid_url.split('|')[0].lower():
             li.setMimeType("application/vnd.apple.mpegurl")
             li.setProperty('inputstream', 'inputstream.adaptive')
-            # manifest_type este depreciat (Kodi il detecteaza acum din URL, care
-            # contine deja .m3u8); mime type de mai sus ramane sursa declaratiei HLS.
+            # manifest_type deprecated; mime type above declares HLS.
             if '|' in valid_url:
                 headers_str = valid_url.split('|', 1)[1]
                 li.setProperty('inputstream.adaptive.stream_headers', headers_str)
@@ -4657,10 +4629,7 @@ def play_with_rollover(streams, start_index, tmdb_id, c_type, season, episode, i
                 except: pass
                 p_dialog = None
         elif native_resume_mode:
-            # Dialogul nativ a ales "Resume": PlayFile-ul Kodi asteapta setResolvedUrl.
-            # Bookmark-urile plugin sunt sterse la stop, deci seek-ul nativ ar
-            # porni de la 0 - facem noi seek-ul din baza locala (autoritara).
-            # NU apelam player.play(): ar reseta sentinel-ul StartOffset.
+            # Native Resume: seek from local DB; never player.play() here.
             if p_dialog:
                 try: p_dialog.close()
                 except: pass
@@ -4729,9 +4698,7 @@ def play_with_rollover(streams, start_index, tmdb_id, c_type, season, episode, i
     
     log("[PLAYER] === PLAYBACK COMMAND SENT ===")
 
-# =============================================================================
-# LOGICA AUTO PLAY (Windows/Android)
-# =============================================================================
+# Autoplay logic (Windows/Android).
 def sort_streams_for_autoplay(streams, profile_idx):
     """
     profile_idx: 0 = Windows 1080p, 1 = Android 4K, 2 = Android 1080p
@@ -4913,11 +4880,7 @@ def find_best_stream_index(streams, prev_quality, prev_group, prev_is_sdr, prev_
         if s.get('provider_id') not in ['aiostreams', 'torrentio', 'mediafusion', 'comet', 'meteor', 'torz', 'usenet', 'custom1', 'custom2', 'custom3', 'custom4', 'custom5']:
             s_is_cached = True
             
-        # ===============================================================
-        # EXCEPTIE USENET / EASYNEWS: Acestea sunt servere cu redare
-        # directa, deci le consideram mereu CACHED ca sa nu piarda
-        # intentionat in fata torrentelor debrid!
-        # ===============================================================
+        # Usenet/EasyNews direct servers always count as cached.
         if 'usenet' in s_provider or 'easynews' in s_provider or 'usenet' in s_debrid:
             s_is_cached = True
             
@@ -4960,9 +4923,7 @@ def find_best_stream_index(streams, prev_quality, prev_group, prev_is_sdr, prev_
     return best_idx
 
 
-# =============================================================================
-# LIST SOURCES - VERSIUNE CORECTATA PENTRU RESULTS WINDOW (Fara fallback)
-# =============================================================================
+# List sources (results window version).
 _SCRAPE_LOCK_TIMEOUT = 10  # seconds before stale lock auto-clears
 
 def _scrape_lock_acquire():
@@ -5050,18 +5011,39 @@ def _show_modal_abortable(dialog):
     dialog.doModal()
     _done['flag'] = True
 
+# Heartbeat for the TV trailer guard; lapses when refreshing stops.
+def _mark_searching(seconds=15.0):
+    try:
+        xbmcgui.Window(10000).setProperty(
+            'tmdbmovies.searching_until', str(time.time() + seconds))
+    except Exception:
+        pass
+
+
 class ScanProgressDialog(xbmcgui.WindowXMLDialog):
     def __init__(self, *args, **kwargs):
         self.is_canceled = False
+        self.is_loading_dialog = False
     def onInit(self):
         pass
+    def onIdle(self):
+        _mark_searching(6.0)
     def update(self, content, percent):
+        _mark_searching(6.0)
         try: self.getControl(2000).setText(content)
         except: pass
         try: self.getControl(5000).setPercent(percent)
         except: pass
     def onAction(self, action):
         if action in (xbmcgui.ACTION_PARENT_DIR, xbmcgui.ACTION_PREVIOUS_MENU, xbmcgui.ACTION_STOP, xbmcgui.ACTION_NAV_BACK):
+            # Over a presenting film, STOP/BACK stops the player.
+            if getattr(self, 'is_loading_dialog', False):
+                try:
+                    if xbmc.getCondVisibility('Player.HasVideo') and \
+                            xbmc.getCondVisibility('Window.IsActive(fullscreenvideo)'):
+                        xbmc.Player().stop()
+                except Exception:
+                    pass
             self.is_canceled = True
             self.close()
 
@@ -5189,6 +5171,7 @@ def _continue_pack_index(streams, tmdb_id, season, episode):
 
 @_scrape_locked
 def list_sources(params):
+    _mark_searching(15.0)
     tmdb_id = params.get('tmdb_id')
     c_type = params.get('type')
     title = params.get('title')
@@ -5274,14 +5257,7 @@ def list_sources(params):
     
     ids = {}
     
-    # CALCULARE POZITIE RESUME
-    # Sursa autoritara e baza locala (playback_progress). Bookmark-urile Kodi
-    # sunt sterse la stop, deci seek-ul nativ nu poate fi folosit.
-    #   - argv[3]='resume:true' -> dialogul NATIV a ales "Resume": Kodi ar
-    #     face seek-ul din bookmark, dar bookmark-ul e sters -> facem noi
-    #     seek-ul din baza locala.
-    #   - orice altceva -> dialogul nostru (baza locala e sursa autoritara);
-    #     valoarea din URL e doar fallback pentru baze golite.
+    # Resume position: local DB is authoritative (Kodi bookmarks are wiped).
     resume_time = 0
     native_resume_mode = False
     try: resume_from_url = int(params.get('resume_time', 0))
@@ -5293,16 +5269,13 @@ def list_sources(params):
         # TMDb Helper JSON player: skip resume calculation, just resolve
         pass
     elif resume_argv == 'resume:true':
-        # Dialogul nativ a aparut si userul a ales "Resume from X". Nu mai
-        # intrebam, dar nici nu ne bazam pe bookmark (sters la stop): luam
-        # pozitia din baza locala si facem seek-ul dupa ce porneste redarea.
+        # Native Resume chosen: seek from local DB after start.
         native_resume_mode = True
         progress_value = trakt_sync.get_local_playback_progress(tmdb_id, c_type, season, episode)
         resume_time = _resume_seconds(progress_value, tmdb_id, c_type)
         log("[RESUME] resume:true -> dialog nativ a ales Resume; pozitie locala = %ds" % resume_time)
     else:
-        # Dialogul nostru in toate cazurile: baza locala e sursa autoritara;
-        # valoarea din URL e doar fallback pentru baze golite.
+        # Our dialog in all cases; URL value only as empty-DB fallback.
         progress_value = trakt_sync.get_local_playback_progress(tmdb_id, c_type, season, episode)
         log(f"[RESUME] progress_value: {progress_value}, tmdb_id: {tmdb_id}, c_type: {c_type}")
         
@@ -5322,18 +5295,13 @@ def list_sources(params):
         except Exception:
             pass
 
-        # Widgeturile nu mai poarta resume point pe tag (vezi utils.set_resume_point),
-        # deci Kodi nu mai arata dialogul lui (care oricum pierdea alegerea la
-        # pluginuri) si meniul nostru ramane singurul.
-        # Meniu resume la click pe titlu (toate skin-urile, inclusiv AF3)
+        # Our resume menu on title click (all skins, incl. AF3).
         if resume_time > 180:
             m, s = divmod(resume_time, 60)
             h, m = divmod(m, 60)
             time_str = f"{h}h {m}m" if h > 0 else f"{m}m {s}s"
             _rkey = '%s|%s|%s|%s' % (tmdb_id, c_type, season, episode)
-            # Daca acelasi item a fost deschis de doua ori (dublu click / widget),
-            # al doilea proces asteapta raspunsul primului in loc sa puna un al
-            # doilea meniu peste el.
+            # Double-open: second process waits for the first answer.
             _choice, _ask = _resume_prompt_choice(_rkey, wait_seconds=6.0)
             if _ask:
                 choice = xbmcgui.Dialog().contextmenu([f"Resume from {time_str}", "Play from beginning"])
@@ -5389,10 +5357,7 @@ def list_sources(params):
     cache_db = MainCache()
     cached_streams, error_providers_history, empty_providers_history, scanned_providers_history, cached_sort_opt = None, [], [], [], None
 
-    # Autoplay next inside a pack: the NZB still on disk already holds this
-    # episode, so the list, the source cache and the indexers are skipped. The
-    # stream is only used when the display filters would keep it too - otherwise
-    # the normal listing runs.
+    # Pack autoplay: NZB on disk already holds it (skips listing/indexers).
     _pack_stream = None
     if params.get('auto_play_next') == 'true':
         _pack_candidate = _continue_pack_source(tmdb_id, season, episode, [])
@@ -5445,6 +5410,99 @@ def list_sources(params):
             log("[BINGE-WATCH] Surse gasite in cache. Ignoram providerii esuati pentru a porni episodul instantaneu.")
 
 
+    # Scan dialog also on the cache path (no DialogBusy while preparing).
+    dialog = None
+    _dialog_thread = None
+
+    def _open_scan_dialog():
+        nonlocal dialog, _dialog_thread
+        if dialog is not None:
+            return dialog
+        try:
+            # Same header variant as the scan branch on every path.
+            win.setProperty('tmdbmovies.scanning_mode', 'true')
+        except Exception:
+            pass
+        dialog = ScanProgressDialog('resolver_window.xml', ADDON.getAddonInfo('path'), 'Default', '1080i')
+        _dialog_thread = threading.Thread(target=dialog.doModal, daemon=True)
+        _dialog_thread.start()
+        time.sleep(0.2)
+        try: dialog.update('Loading sources...', 50)
+        except: pass
+        return dialog
+
+    def _close_scan_dialog():
+        nonlocal dialog, _dialog_thread
+        if dialog is not None:
+            try: dialog.close()
+            except: pass
+        if _dialog_thread is not None:
+            _dialog_thread.join(timeout=2.0)
+        dialog = None
+        _dialog_thread = None
+
+    def _set_dialog_artwork():
+        # Cached path must set dialog artwork too (else it opens on black).
+        try:
+            from resources.lib.api.tmdb_api import get_tmdb_item_details as _get_det
+            det = _get_det(str(tmdb_id), c_type)
+            if det:
+                if det.get('backdrop_path'):
+                    win.setProperty('tmdbmovies.fanart',
+                                    'https://image.tmdb.org/t/p/w1280' + det['backdrop_path'])
+                if det.get('poster_path'):
+                    win.setProperty('tmdbmovies.poster',
+                                    'https://image.tmdb.org/t/p/w500' + det['poster_path'])
+                if det.get('clearlogo'):
+                    win.setProperty('tmdbmovies.clearlogo',
+                                    'https://image.tmdb.org/t/p/w500' + det['clearlogo'])
+        except Exception:
+            pass
+
+    def _final_scan_lines(streams):
+        # Finished-list category lines for the cached path (same format).
+        cats = {'aio': {'total': 0, '4K': 0, '1080p': 0, '720p': 0, 'SD': 0},
+                'usenet': {'total': 0, '4K': 0, '1080p': 0, '720p': 0, 'SD': 0},
+                'http': {'total': 0, '4K': 0, '1080p': 0, '720p': 0, 'SD': 0},
+                'p2p': {'total': 0, '4K': 0, '1080p': 0, '720p': 0, 'SD': 0}}
+        for s in streams:
+            pid = s.get('provider_id', '') or ''
+            if pid == 'usenet_nzb':
+                cat = cats['usenet']
+            elif pid.startswith('p2p_'):
+                cat = cats['p2p']
+            elif pid in debrid_ids:
+                cat = cats['aio']
+            else:
+                cat = cats['http']
+            q = s.get('quality', 'SD')
+            cat['total'] += 1
+            cat[q if q in ('4K', '1080p', '720p') else 'SD'] += 1
+
+        def fmt_row(name, color, d):
+            lb = "[COLOR FFB7B4BB]"
+            le = "[/COLOR]"
+            return (f"[COLOR {color}][B]{name}:[/B][/COLOR] "
+                    f"{lb}4K:{le} [B][COLOR {color}]{d.get('4K',0)}[/COLOR][/B] | "
+                    f"{lb}1080p:{le} [B][COLOR {color}]{d.get('1080p',0)}[/COLOR][/B] | "
+                    f"{lb}720p:{le} [B][COLOR {color}]{d.get('720p',0)}[/COLOR][/B] | "
+                    f"{lb}SD:{le} [B][COLOR {color}]{d.get('SD',0)}[/COLOR][/B] | "
+                    f"{lb}Total:{le} [B][COLOR {color}]{d.get('total',0)}[/COLOR][/B]")
+
+        rows = []
+        for label, color, key in [("AIO", "FFFF00FF", "aio"), ("Usenet", "FF00CED1", "usenet"),
+                                  ("HTTP", "FF7CFC00", "http"), ("P2P", "FFF4A460", "p2p")]:
+            if not visible_cats.get(key):
+                continue
+            d = cats.get(key)
+            if d and d['total']:
+                rows.append(fmt_row(label, color, d))
+        return "[CR]".join(rows)
+
+    if dialog is None and cached_streams is not None and not providers_to_scan and not _pack_stream:
+        _open_scan_dialog()
+        _set_dialog_artwork()
+
     if cached_streams is None or providers_to_scan:
         ids = get_external_ids(c_type, tmdb_id)
         imdb_id = ids.get('imdb_id')
@@ -5458,6 +5516,8 @@ def list_sources(params):
 
         target_list = providers_to_scan if cached_streams is not None else None
         final_target = [p for p in target_list if p in active_providers] if target_list else active_providers
+
+        _open_scan_dialog()
 
         # Fetch artwork for the dialog (devreme, ca Kodi sa aiba timp sa pre-cache-uiasca imaginile)
         fanart_url = None
@@ -5485,7 +5545,6 @@ def list_sources(params):
                     li.setArt({'fanart': img, 'thumb': img})
         except: pass
         win.setProperty('tmdbmovies.scanning_mode', 'true')
-        dialog = ScanProgressDialog('resolver_window.xml', ADDON.getAddonInfo('path'), 'Default', '1080i')
         scan_canceled = threading.Event()
         scan_done = threading.Event()
         scan_result = {}
@@ -5525,9 +5584,17 @@ def list_sources(params):
                         rows.append(f"[B][COLOR FFCCCCFF]Scanning:[/COLOR][/B] " + ", ".join(formatted))
                     else:
                         rows.append("[B][COLOR lime]Finalizing...[/COLOR][/B]")
-                    dialog.update("[CR]".join(rows), status_data.get('percent', percent))
+                    _scan_text = "[CR]".join(rows)
+                    dialog.update(_scan_text, status_data.get('percent', percent))
                 else:
-                    dialog.update(status_data.get('estuary', str(status_data)), percent)
+                    _scan_text = str(status_data.get('estuary', str(status_data)))
+                    dialog.update(_scan_text, percent)
+                try:
+                    # Mirror for the TV instant search overlay.
+                    win.setProperty('tmdbmovies.scan_text', _scan_text)
+                    win.setProperty('tmdbmovies.scan_percent', str(percent))
+                except Exception:
+                    pass
             except Exception as e:
                 log(f"[SCAN] Progress error: {e}")
             return True
@@ -5556,12 +5623,7 @@ def list_sources(params):
         scan_thread = threading.Thread(target=_run_scan, daemon=True)
         scan_thread.start()
 
-        # Ruleaza doModal in thread separat — dialogul ramane deschis
-        # pana cand ResultsWindow e gata, eliminand gap-ul vizual
-        _dialog_thread = threading.Thread(target=dialog.doModal, daemon=True)
-        _dialog_thread.start()
-
-        time.sleep(0.2)
+        # Scan dialog stays up until ResultsWindow is ready (no gap).
 
         # Asteapta scanare terminata SAU user apasa BACK
         while not scan_done.is_set() and not _mon.abortRequested():
@@ -5599,9 +5661,7 @@ def list_sources(params):
         providers_attempted_now = target_list if target_list else active_providers
         for p in providers_attempted_now:
             if p not in new_failed and p not in final_scanned:
-                # Only mark as scanned if it actually produced streams.
-                # Providers silently skipped (master switch off) are NOT added,
-                # so they will be re-scanned when the master switch is enabled.
+                # Mark scanned only if it produced streams.
                 p_has_streams = any(
                     s.get('provider_id') == p or s.get('raw_stream_data', {}).get('provider_id') == p
                     for s in new_streams
@@ -5609,8 +5669,7 @@ def list_sources(params):
                 if p_has_streams:
                     final_scanned.append(p)
         
-        # Erori consecutive: daca un provider era deja in istoric si a dat iar eroare,
-        # il trecem la "empty" (nu se mai retry, e mort)
+        # Consecutive errors: provider already in history goes to "empty".
         for p in list(new_error):
             if p in error_providers_history:
                 new_error.remove(p)
@@ -5660,17 +5719,17 @@ def list_sources(params):
                 % (_known_packs, int(season), int(episode)))
 
     if not streams:
-        try: dialog.close()
-        except: pass
+        _close_scan_dialog()
         xbmcgui.Dialog().notification("[B][COLOR FF00CED1]TMDb [COLOR FFCCCCFF]Movies[/COLOR][/B]", "No sources found", TMDbmovies_ICON)
         try: xbmcplugin.setResolvedUrl(_current_handle(), False, xbmcgui.ListItem())
         except: pass
         return
 
-    # FILTRARE PENTRU AFISARE
-    # Sortare doar daca optiunea s-a schimbat fata de cea salvata in cache
-    # (cache-ul stocheaza lista deja sortata cu optiunea respectiva):
-    # cu setarea neschimbata -> afisare instant, fara re-sort; cu setare noua -> re-sort instant
+    if dialog is None:
+        _open_scan_dialog()
+        _set_dialog_artwork()
+
+    # Display filter; re-sort only when the option changed.
     all_streams_count = len(streams)
     try: cur_sort_opt = int(ADDON.getSetting('source_sorting') or '0')
     except: cur_sort_opt = 0
@@ -5679,15 +5738,23 @@ def list_sources(params):
     filtered_streams, quality_stats = filter_streams_for_display(streams)
     
     if not filtered_streams:
-        try: dialog.close()
-        except: pass
+        _close_scan_dialog()
         xbmcgui.Dialog().notification("[B][COLOR FF00CED1]TMDb [COLOR FFCCCCFF]Movies[/COLOR][/B]", f"All {all_streams_count} sources filtered!", TMDbmovies_ICON, 3000)
         try: xbmcplugin.setResolvedUrl(_current_handle(), False, xbmcgui.ListItem())
         except: pass
         return
     
-    # Prepare metadata for results window
-    # SINGLE call (RAM cache, instant) — replaces get_poster_url (1-2 calls) + get_english_metadata (2-3 calls) + get_external_ids (1 call)
+    if dialog is not None:
+        try:
+            _final_text = _final_scan_lines(filtered_streams)
+            if _final_text:
+                dialog.update(_final_text, 100)
+                win.setProperty('tmdbmovies.scan_text', _final_text)
+                win.setProperty('tmdbmovies.scan_percent', '100')
+        except Exception:
+            pass
+
+    # Results metadata in one RAM-cached call.
     from resources.lib.api.tmdb_api import get_tmdb_item_details
     details = get_tmdb_item_details(str(tmdb_id), c_type)
     
@@ -5818,14 +5885,11 @@ def list_sources(params):
         except:
             pass
 
-    # no_auto=1 = chemat din context menu ("Play with source select"): deschidem
-    # fereastra de surse chiar daca auto-play este pornit.
+    # no_auto=1 (context-menu pick): open sources even with autoplay on.
     auto_play = ADDON.getSetting('auto_play') == 'true' and params.get('no_auto') != '1'
     ret = -1
 
-    # =========================================================
-    # --- START BINGE WATCHING (SMART AUTO-PLAY) ---
-    # =========================================================
+    # Binge watching (smart autoplay) start.
     auto_play_next = params.get('auto_play_next') == 'true'
     log(f"[BINGE-WATCH] list_sources a primit auto_play_next={auto_play_next}")
     
@@ -5843,10 +5907,7 @@ def list_sources(params):
         except Exception:
             _bctx = {}
 
-        # Regula C1 ramane absoluta: un torrent necached debrid nu intra in pool
-        # (altfel episodul urmator ar incepe cu o descarcare in debrid).
-        # Cu prev_ctx pornesc treptele de similaritate (pack -> provider -> categorie
-        # -> orice instant); fara el, calea legacy de autoplay.
+        # C1 absolute: uncached debrid torrents never enter the pool.
         _pack_index = _continue_pack_index(filtered_streams, tmdb_id, season, episode)
         if _pack_index >= 0:
             ret, _deferred_n = _pack_index, 0
@@ -5863,12 +5924,7 @@ def list_sources(params):
             log(f"[BINGE-WATCH] Nicio sursa instant ({_deferred_n} necached amanate) -> fereastra de surse, fara autoplay")
     # =========================================================
 
-    # Autoplay-ul standard (Daca NU suntem in Binge Watching Next)
-    # Auto-play-ul nu alege torrente necached debrid: ar trebui mai intai transferate
-    # in debrid ("downloading into debrid" = ecran verde). Daca nu exista NICIO sursa
-    # eligibila, nu autoplay-am deloc - lasam fereastra de surse sa aleaga userul.
-    # Ordinea ramane cea din source_sorting: sortam doar o COPIA eligibila si
-    # mapam rezultatul inapoi pe indicele din filtered_streams (nemutam lista).
+    # Standard autoplay: never uncached debrid torrents; none eligible = no autoplay.
     if ret < 0 and auto_play and not auto_play_next:
         try:
             profile_idx = int(ADDON.getSetting('autoplay_profile'))
@@ -5879,11 +5935,15 @@ def list_sources(params):
 
     seek_override = None
     if ret < 0:
+        if dialog is not None and getattr(dialog, 'is_canceled', False):
+            _close_scan_dialog()
+            try: xbmcplugin.setResolvedUrl(_current_handle(), False, xbmcgui.ListItem())
+            except: pass
+            return
         from resources.lib.playback.results_window import ResultsWindow
         window_items = format_for_results_window(filtered_streams, poster_url, meta_dict)
-        # Inchide dialogul de scanare FIX cand ResultsWindow e gata — zero gap
-        try: dialog.close()
-        except: pass
+        # Close scan dialog exactly when ResultsWindow is ready (zero gap).
+        _close_scan_dialog()
         win = ResultsWindow('results.xml', ADDON.getAddonInfo('path'), 'Default', '1080i', results=window_items, meta=meta_dict)
         _show_modal_abortable(win)
         selected_data = win.selected
@@ -5896,8 +5956,7 @@ def list_sources(params):
 
     if ret >= 0:
         # Inchide dialogul de scanare (autoplay/binge — fara ResultsWindow)
-        try: dialog.close()
-        except: pass
+        _close_scan_dialog()
         selected_streams = filtered_streams  
         properties = {'tmdb_id': str(tmdb_id)}
         if final_imdb_id:
@@ -5961,9 +6020,7 @@ def list_sources(params):
         except: pass
 
    
-# =============================================================================
-# DOWNLOAD INITIATOR (UPDATED)
-# =============================================================================
+# Download initiator.
 def initiate_download(params):
     from resources.lib.playback.downloader import start_download_thread, get_dl_id
     from resources.lib.core.cache import MainCache
@@ -5975,10 +6032,7 @@ def initiate_download(params):
     episode = params.get('episode')
     year = params.get('year', '')
     
-    # =================================================================
-    # FIX SMART TOGGLE: Daca se descarca deja, oferim optiunea de STOP!
-    # Chiar daca meniul din Kodi a ramas vizual pe "Download", dand click va opri.
-    # =================================================================
+    # Smart toggle: already downloading means click stops it.
     unique_id = get_dl_id(tmdb_id, c_type, season, episode)
     window = xbmcgui.Window(10000)
     
@@ -6077,8 +6131,7 @@ def initiate_download(params):
             p_dialog.update(percent, message=msg)
             return True
 
-        # Observatie: get_stream_data returneaza canceled=False daca folosim DialogProgressBG
-        # deoarece acesta nu are buton de cancel explicit in interfata simpla
+        # DialogProgressBG has no cancel button (canceled stays False).
         streams, error_providers, empty_providers, canceled = get_stream_data(imdb_id, c_type, season, episode, update_progress, active_providers, tmdb_id=tmdb_id)
         p_dialog.close()
         
@@ -6099,9 +6152,7 @@ def initiate_download(params):
     streams = deduplicate_streams(streams)
     streams = sort_streams_by_quality(streams)
     
-    # =========================================================
-    # FILTRARE CALITATE PENTRU AFISARE
-    # =========================================================
+    # Quality filtering for display.
     all_streams_count = len(streams)
     filtered_streams, quality_stats = filter_streams_for_display(streams)
     
@@ -6143,8 +6194,7 @@ def initiate_download(params):
         start_download_thread(url, clean_title_backup, year, tmdb_id, c_type, season, episode, release_name=raw_release_name,
                               provider_id=selected_stream.get('provider_id', ''))
         
-        # --- MODIFICARE: REFRESH AUTOMAT ---
-        # Fortam reincarcarea listei pentru ca meniul contextual sa vada noul status (Stop)
+        # Force list reload so the context menu sees the new Stop status.
         xbmc.sleep(200) # Pauza mica sa apuce sa seteze proprietatea
         xbmc.executebuiltin("Container.Refresh")
         # -----------------------------------
@@ -6164,9 +6214,7 @@ def stop_download_action(params):
     # 1. Trimitem semnalul de STOP catre thread-ul de download
     window.setProperty(f"{unique_id}_stop", "true")
     
-    # 2. Stergem IMEDIAT flag-ul de 'active', astfel incat meniul contextual
-    # sa revina la "Download" imediat ce dam refresh, chiar daca thread-ul
-    # mai dureaza 1-2 secunde sa stearga fisierul.
+    # 2. Clear 'active' at once (menu returns to Download immediately).
     window.clearProperty(unique_id) 
     
     xbmcgui.Dialog().notification("Download", "Stopping...", TMDbmovies_ICON, 1000, False)

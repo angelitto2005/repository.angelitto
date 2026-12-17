@@ -15,7 +15,7 @@ import xbmcvfs
 from datetime import datetime, timedelta, timezone
 
 from resources.lib.core.config import ADDON as PROXIED_ADDON, provider_color, provider_icon, provider_title, calendar_window_days, calendar_sort_flags
-from resources.lib.core.utils import select_ext_info_params, calendar_row_click_params, sort_calendar_items, calendar_context_menu, process_media_item, style_page_nav_item, next_page_label, PLUGIN_URL
+from resources.lib.core.utils import select_ext_info_params, calendar_row_click_params, sort_calendar_items, calendar_context_menu, process_media_item, style_page_nav_item, next_page_label, set_calendar_props, PLUGIN_URL
 
 SIMKL_ACTIONS = {
     'simkl_menu',
@@ -71,9 +71,7 @@ def is_authenticated():
     from resources.lib.providers.simkl_api import SIMKLAPI
     return SIMKLAPI().is_authenticated()
 
-# ------------------------------------------------------------------
-# FETCH HELPERS (direct din simkl_sync local mirror + API)
-# ------------------------------------------------------------------
+# Fetch helpers (local mirror + API).
 def fetch_history(mediatype='movie', offset=0, limit=20):
     """Din mirror-ul local simkl_watched_* (fara paginare server — datele sunt locale)."""
     from resources.lib.providers import simkl_sync
@@ -117,9 +115,7 @@ def fetch_history(mediatype='movie', offset=0, limit=20):
     paginated = items[offset:offset + limit]
     return paginated, total
 
-# ------------------------------------------------------------------
-# RENDERING HELPERS
-# ------------------------------------------------------------------
+# Rendering helpers.
 def _end(succeeded=True, cache=True, view_type=None, content=None):
     _ensure_globals()
     xbmcplugin.endOfDirectory(_HANDLE, succeeded=succeeded, cacheToDisc=cache)
@@ -138,9 +134,7 @@ def _add_dir(url, li, is_folder=True):
 def _empty(label):
     _add_dir(_build_url({}), xbmcgui.ListItem(label=label), False)
 
-# ------------------------------------------------------------------
-# VIEWS
-# ------------------------------------------------------------------
+# Views.
 def _view_menu():
     _ensure_globals()
     m_icon = _simkl_icon()
@@ -153,9 +147,7 @@ def _view_menu():
             c = conn.cursor()
             for st in _STATUS_KEYS:
                 if st == 'watching':
-                    # Mirror-ul local nu stocheaza watched/total — count-ul
-                    # corect vine din API filtrat (site-ul arata doar serialele
-                    # cu episoade difuzate nevizionate). Paritate cu submeniul.
+                    # Count from filtered API (mirror lacks watched/total).
                     data = _fetch_status_items('watching')
                     c_count = sum(len(data.get(k, []) or []) for k in ('shows', 'anime', 'movies'))
                     if c_count == 0:
@@ -255,9 +247,7 @@ def _view_account():
     if is_authenticated():
         wl_n = wl_m = wl_s = wl_a = rat_n = rat_m = rat_s = rat_e = drp_n = hist_m = hist_s = 0
         try:
-            # Watchlist counts din sursa live filtrata (paritate cu submeniurile
-            # de status: _fetch_status_items aplica _filter_fully_watched la
-            # 'watching', deci serialele la zi cu difuzarea nu se numara).
+            # Counts from the live filtered source (fully-watched excluded).
             ptw = _fetch_status_items('plantowatch') or {}
             wat = _fetch_status_items('watching') or {}
             wl_m = sum(len((d.get('movies') or [])) for d in (ptw, wat))
@@ -369,8 +359,7 @@ def _view_status_menu(status):
     status = status or 'plantowatch'
     data = _fetch_status_items(status)
     if status == 'dropped':
-        # Counter din mirror-ul local (paritate cu _view_status_items) — cache-ul
-        # API poate fi stale (TTL 15min) dupa import.
+        # Counter from local mirror (API cache can be stale after import).
         from resources.lib.providers.simkl_sync import get_dropped_local
         data = {'shows': [None] * len(get_dropped_local())}
 
@@ -435,8 +424,7 @@ def _view_status_items(status, kind, page=1):
 
     items = []
     if status == 'dropped' and kind == 'tv':
-        # Dropped din mirror-ul local (paritate MDBList _view_dropped) — cache-ul API
-        # poate fi stale (TTL 15min) dupa import; _sync_dropped e autoritatea.
+        # Dropped from local mirror (API cache can be stale; _sync_dropped rules).
         from resources.lib.providers.simkl_sync import get_dropped_local
         for d in get_dropped_local():
             tmdb_id = str(d.get('tmdb_id') or '')
@@ -464,8 +452,7 @@ def _view_status_items(status, kind, page=1):
     from resources.lib.core.utils import sort_personal_list
     items = sort_personal_list(items)
 
-    # Watching = echivalentul Trakt In Progress TV Shows — afisam TOATE pe o
-    # singura pagina (fara paginare), paritate cu in_progress_tvshows.
+    # Watching = Trakt In Progress equivalent (single page, no pagination).
     if status == 'watching':
         page_items = items
     else:
@@ -605,9 +592,7 @@ def _start_movie_date_filler(movie_ids):
             done = 0
             for tid in todo:
                 try:
-                    # Testam EXISTENTA release_dates, nu doar a datelor: un rand
-                    # "full" (credits/videos) arata populat dar nu are release_dates,
-                    # deci calendarul ramane gol dupa restart (pool-ul RAM se pierde).
+                    # Test release_dates existence (full rows lack it; RAM pool lost).
                     _d = _get_cached_details(tid, 'movie') or {}
                     if not ((_d.get('release_dates') or {}).get('results')):
                         get_tmdb_item_details(tid, 'movie', lightweight=True)
@@ -619,8 +604,7 @@ def _start_movie_date_filler(movie_ids):
                     _t.sleep(0.5)
             if done:
                 xbmc.log(f'[SIMKL] calendar: {done} release dates completed in background', xbmc.LOGINFO)
-                # Randam din nou DOAR daca utilizatorul e inca pe calendarul Simkl,
-                # altfel nu lovim lista in care a navigat intre timp.
+                # Re-render only if still on the Simkl calendar.
                 try:
                     _cp = (xbmc.getInfoLabel('Container.FolderPath') or '').lower()
                     if 'simkl_calendar' in _cp and 'plugin.video.tmdbmovies' in _cp:
@@ -674,19 +658,14 @@ def _view_calendar(page=1):
     if watch_tv:
         entries = _parse_calendar_episodes(cal_list, meta, wnd, tmdb_filter=watch_tv)
 
-    # Filme din watchlist cu data premierei (din TMDb) in fereastra.
-    # Prefetch paralel NON-BLOCKING (deadline 1.1s) — paritate cu calendarul
-    # Trakt/MDBList; filmele ratate de prefetch se completeaza la a 2-a vizita
-    # (SQLite populat de persist-ul din _render_calendar_entries).
+    # Watchlist films with premiere date in window (non-blocking prefetch).
     if watch_movies:
         import datetime as _dt
         from resources.lib.core.config import IMG_BASE, BACKDROP_BASE
         from resources.lib.api.tmdb_api import _get_cached_details
         _start_movie_date_filler([r.get('tmdb_id') for r in watch_movies])
         fake_movies = [{'id': str(r.get('tmdb_id', '')), 'media_type': 'movie'} for r in watch_movies]
-        # Fill paralel marginit (semafor 8, join 8s) — NU secvential: 259 filme
-        # secvential = minute de blocare. Itemii ratati sunt sariti la prima
-        # vizita si apar la a 2-a (SQLite populat de persist).
+        # Bounded parallel fill (semaphore 8), never sequential.
         _prefetch_or_fill(fake_movies, 'movie', fill_timeout=8)
         _mv_nocache = _mv_nodate = _mv_outwin = 0
         for row in watch_movies:
@@ -750,7 +729,7 @@ def _view_calendar(page=1):
 def _render_calendar_entries(entries, wnd):
     import datetime as _dt
     from resources.lib.core.config import IMG_BASE, BACKDROP_BASE, calendar_localized_label, utc_to_local_time
-    from resources.lib.api.tmdb_api import set_metadata, _get_full_context_menu, _get_cached_details
+    from resources.lib.api.tmdb_api import set_metadata, _get_full_context_menu, _get_cached_details, tmdb_calendar_episode_images, calendar_motto_plot
     try:
         from resources.lib.providers.watched_provider import is_episode_watched as _wp_is_epw, is_movie_watched as _wp_is_mw, browse_command as _browse_cmd
     except ImportError:
@@ -758,9 +737,7 @@ def _render_calendar_entries(entries, wnd):
         _browse_cmd = lambda url: 'Container.Update(%s)' % url
 
     fake_items = [{'id': e['tmdb_id'], 'media_type': 'tv' if e['media_type'] == 'tv' else 'movie'} for e in entries]
-    # Prefetch doar itemii lipsa din cache (pool/SQLite) — evita rate-limit TMDb la 500 itemi.
-    # NON-BLOCKING (deadline 1.1s intern) + persist in background — paritate cu
-    # calendarul Trakt/MDBList: prima vizita instant, a 2-a cu tot (SQLite).
+    # Prefetch only cache misses (non-blocking; SQLite on second visit).
     try:
         need = []
         for it in fake_items:
@@ -773,8 +750,7 @@ def _render_calendar_entries(entries, wnd):
         from resources.lib.api.tmdb_api import prefetch_metadata_parallel as _pmp
         _pmp(fake_items, 'tv' if entries[0]['media_type'] == 'tv' else 'movie')
 
-    # Persist pool-ul prefetch in SQLite (background) — vizitele urmatoare au
-    # poster/plot/fanart din cache zero-HTTP (paritate Redlight tvshow_meta).
+    # Persist prefetch pool to SQLite in background (zero-HTTP revisits).
     try:
         import threading
         from resources.lib.core.cache import ram_pool_get
@@ -872,6 +848,7 @@ def _render_calendar_entries(entries, wnd):
                 plot = ep_overview_map.get((str(tmdb_id), int(e.get('season') or 0), int(e.get('episode') or 0)), '') or plot
             except Exception:
                 pass
+        plot = calendar_motto_plot(plot, cached)
 
         diff = e['diff']
         try:
@@ -879,8 +856,7 @@ def _render_calendar_entries(entries, wnd):
             date_label = calendar_localized_label(diff, d)
         except:
             date_label = str(e['air_date'])
-        # Ora de difuzare: Simkl o da in payload, o pierdeam la [:10]. Se afiseaza
-        # doar pe fereastra de azi (azi / maine), ca la celelalte liste.
+        # Air time from payload (today/tomorrow only, like other lists).
         if -1 <= diff <= 1 and not is_movie:
             try:
                 _raw = e.get('air_stamp') or ''
@@ -897,8 +873,7 @@ def _render_calendar_entries(entries, wnd):
         else:
             date_color = 'yellow'
 
-        # Difuzat AZI: numele serialului/filmului + eticheta, galben bold.
-        # Numele episodului ramane lavanda FFCCCCFF (standardul din toate listele).
+        # Aired today: name+label bold yellow; episode name lavender.
         _today = (diff == 0)
         if is_movie:
             movie_year = str(e['air_date'])[:4] if e['air_date'] else ''
@@ -913,15 +888,24 @@ def _render_calendar_entries(entries, wnd):
                 ep_name = ep_name_map.get((str(tmdb_id), int(e.get('season') or 0), int(e.get('episode') or 0)), '') or e.get('ep_title')
             except Exception:
                 ep_name = e.get('ep_title')
+            if not ep_name and e.get('episode'):
+                ep_name = 'Episode %d' % int(e['episode'])
             if ep_name:
                 display += f' - [B][I][COLOR FFCCCCFF]{ep_name}[/I][/COLOR][/B]'
-        if date_label:
-            _dclr = 'yellow' if _today else date_color
-            display += f' [COLOR {_dclr}] • [B]{date_label}[/B][/COLOR]'
-
             li = xbmcgui.ListItem(display)
             li.setProperty('cal_diff', str(diff))
-            li.setArt({'icon': poster, 'thumb': poster, 'poster': poster, 'fanart': fanart})
+            set_calendar_props(
+                li, diff, note=date_label if diff > 0 else '',
+                season=e.get('season') or 0, episode=e.get('episode') or 0,
+                episode_title=ep_name)
+            _art = {'icon': poster, 'thumb': poster, 'poster': poster, 'fanart': fanart}
+            if not is_movie:
+                _thumb, _landscape = tmdb_calendar_episode_images(
+                    tmdb_id, e['season'], e['episode'], poster, fanart)
+                _art['thumb'] = _thumb or poster
+                if _landscape:
+                    _art['landscape'] = _landscape
+            li.setArt(_art)
             if is_movie:
                 watched = _wp_is_mw(tmdb_id)
                 info = {'mediatype': 'movie', 'title': show_title}
@@ -1037,9 +1021,7 @@ def _view_upnext():
     from resources.lib.api.tmdb_api import get_next_episodes as _dynamic_next
     return _dynamic_next(None)
 
-# ------------------------------------------------------------------
-# WATCHLIST MUTATIONS (din context menu tmdb_api)
-# ------------------------------------------------------------------
+# Watchlist mutations (context menu).
 def watchlist_add(tmdb_id=None, mediatype='movie', status='watching', title='', notify=True):
     if not tmdb_id:
         return False
@@ -1087,9 +1069,7 @@ def watchlist_remove(tmdb_id=None, mediatype='movie', status='watching', title='
         xbmc.log(f'[SIMKL] watchlist_remove error: {e}', xbmc.LOGERROR)
     return False
 
-# ------------------------------------------------------------------
-# ACTION DISPATCH
-# ------------------------------------------------------------------
+# Action dispatch.
 def handle_simkl_action(params, handle, base_url, addon):
     action = params.get('mode', params.get('action', ''))
     if action not in SIMKL_ACTIONS and action not in ('simkl_dropped_restore', 'simkl_connect', 'simkl_disconnect'):

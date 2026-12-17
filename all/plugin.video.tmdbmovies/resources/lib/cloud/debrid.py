@@ -217,8 +217,7 @@ def _expiry_days_left(value):
 def _end(succeeded=True, cache=False):
     _ensure_globals()
     xbmcplugin.endOfDirectory(_HANDLE, succeeded=succeeded, cacheToDisc=cache)
-    # Set Views: listarile cloud nu seteaza content -> mod "unknown" (fara poll), ca sa
-    # nu pierdem timeout-ul pe fiecare deschidere (vezi views.apply_view).
+    # Cloud listings have no content: unknown view, no polling timeout.
     if succeeded:
         try:
             from resources.lib.core import views
@@ -888,8 +887,7 @@ def _view_pm_storage(params):
         _empty_item('Cloud folder is empty', _pm_icon())
         _end()
         return
-    # Folderele se deschid in aceeasi vedere (folder/list), fisierele se reda
-    # direct din cloud prin item/details.
+    # Folders open here; files play directly via item/details.
     ordered = sorted(items, key=lambda it: (not it['is_folder'], str(it.get('name') or '').lower()))
     for idx, it in enumerate(ordered, 1):
         nm = it['name']

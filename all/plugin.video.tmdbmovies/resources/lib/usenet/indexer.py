@@ -436,8 +436,7 @@ def _season_packs(indexer, digits, season, title, use_cache, logger, search_mode
             else:
                 found = ask(offset, by_title=by_title)
                 if offset == 0 and not by_title and title and not tvdb:
-                    # Some indexers ignore the IMDb id for a season ask and answer
-                    # with a general list: ask by name when nothing matches.
+                    # Indexer may ignore the IMDb id for a season: ask by name.
                     if not found or not _any_title(found, title):
                         by_title = True
                         found = ask(0, by_title=True)
@@ -482,8 +481,7 @@ def _query(indexer, kind, imdb, season, episode, title, packs=True, use_cache=Tr
         return _nzbking_rows(indexer, title, year, season, episode)
     digits = _imdb_number(imdb)
     if all_categories and season is None:
-        # A user's own words are not a film title: search every category
-        # (sports live under TV > Sport, not under Movies).
+        # User words are not a title: search every category.
         params = {'extended': 1, 'limit': 100, 't': 'search',
                   'q': _query_title(title)}
         return results(_get(indexer, params), indexer['name'])
@@ -503,8 +501,7 @@ def _query(indexer, kind, imdb, season, episode, title, packs=True, use_cache=Tr
             return by_name + rows if by_name else rows
         if _any_title(rows, title, True):
             return rows
-        # Some indexers have nothing under the IMDb id (or answer with other
-        # titles): ask by name instead and keep both sets for the filter.
+        # Nothing under the IMDb id: ask by name, keep both sets.
         by_name = results(_get(indexer, by_name_params), indexer['name'])
         return by_name + rows if by_name else rows
     if packs:
@@ -599,8 +596,7 @@ def _title_matches(candidate, query, year, is_movie, alt_query=''):
     folded = re.sub(r'[^0-9a-z]+', ' ', folded)
     if not any(token in folded for token in tokens):
         return False
-    # A one-word film title ("The Beast") otherwise matches every other title
-    # that happens to contain that word ("Heart of the Beast", "Shaun the Sheep").
+    # One-word titles need exact containment, not substring matches.
     if is_movie and len(set(_title_tokens(query))) == 1:
         words = _name_words(candidate)
         if words and not set(words) <= set(tokens):
@@ -611,18 +607,13 @@ def _title_matches(candidate, query, year, is_movie, alt_query=''):
             wanted = int(year)
         except (TypeError, ValueError):
             wanted = 0
-    # For a series the name part must be the show itself: "Millennium Love"
-    # and "Der Millennium Raub" share a word with "Millennium" but are other
-    # series, and a show title that only shows up after SxxExx is the episode
-    # name ("Secrets and Lies" is also the title of 30 Rock S02E08).
+    # Show name part must be the show itself (other series share words).
     if not is_movie:
         name_part = _series_name_part(candidate)
         words = _name_words(name_part or candidate)
         if words and not set(words) <= set(tokens):
             return False
-        # A row with no season or episode marker in a series search is often a
-        # film that shares the word ("Millennium Actress 2002"): the year has
-        # to be the show's year.
+        # No S/E marker in a series search: year must be the show's.
         if not name_part and wanted:
             found = re.findall(r'(?<!\d)((?:19|20)\d{2})(?!\d)', str(candidate or ''))
             if found and wanted not in [int(item) for item in found]:

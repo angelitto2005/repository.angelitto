@@ -77,8 +77,7 @@ class QRProgressDialog(xbmcgui.WindowXMLDialog):
             pass
 
     def update(self, percent=0, content=''):
-        # Fereastra (si controalele) exista doar dupa onInit — pana atunci
-        # getControl ar arunca "Non-Existent Control" in log.
+        # Controls exist only after onInit.
         if not self._ready:
             return
         try:

@@ -29,8 +29,7 @@ HEADERS = {
 }
 QUERY = ('query($id: ID!) { title(id: $id) { primaryVideos(first: 8) { edges { node { id '
          'contentType { id } playbackURLs { url videoMimeType videoDefinition } } } } } }')
-# Highest first: a 1080p trailer is worth the few extra MB, 480p is the
-# safety net that practically every title has.
+# Highest first: 1080p preferred, 480p as universal fallback.
 QUALITY_ORDER = ('DEF_1080p', 'DEF_720p', 'DEF_480p', 'DEF_SD')
 URL_TTL_MAX = 6 * 3600
 URL_TTL_MARGIN = 300

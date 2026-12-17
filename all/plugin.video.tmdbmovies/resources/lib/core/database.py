@@ -53,5 +53,4 @@ def check_database():
     except Exception:
         pass
 
-# MODIFICATION: No longer run check_database() here!
-# It will run only when needed from cache.py
+# check_database runs on demand from cache.py, not here.

@@ -22,8 +22,7 @@ UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like 
 VIDEO_EXTS = ('.mkv', '.mp4', '.avi', '.wmv', '.mov', '.m4v', '.ts', '.webm',
               '.flv', '.3gp', '.mpg', '.mpeg', '.m2ts', '.divx', '.ogv')
 
-# Linkuri hardcodate, grupate pe ani. Userul furnizeaza un link nou pt fiecare
-# an (radacina e de obicei chiar folderul numit cu anul, ex. '2026').
+# Hardcoded links grouped by year (user supplies one per year).
 HARDCODED_LINKS = {
     '2026':          ['PKz7/7ATNUQoQk'],
     '2025':          ['HksY/SUQQHTvgn'],
@@ -54,22 +53,13 @@ _JSON_TTL = 86400  # 24h - re-verifica in fundal
 _search_cache = {}
 _deadline_ts = [0.0]
 
-# Lock pt scrieri concurente in JSON (enrich thread-uri + background refresh)
-# RLock: reentrant - _enrich_movies tine lock-ul si cheama _save_cache care il
-# re-acopera in acelasi thread.
+# Reentrant lock for concurrent JSON writes (same thread re-acquires).
 _cache_lock = threading.RLock()
 
-# Versiunea meta-cache-ului. v3 = titlul identic primul la scor; v4 = filtru
-# de an server-side la cautare (fix Captain); v5 = prag de incredere la
-# cautare (fix 'Don 1' -> Don hindi); v6 = titlul identic selectat intii +
-# ponderi indian/an crescute (fix 'A R M' -> ARM en 2021 in loc de A.R.M
-# malayalam 2024, si 'S I T' -> Sit en 2016).
-# La schimbare, meta-urile vechi (cu potriviri gresite) sunt aruncate o data.
+# Meta-cache version; bump to discard metas matched by older rules.
 _META_VER = 6
 
-# =============================================================================
-# HTTP helpers
-# =============================================================================
+# HTTP helpers.
 
 _SECRET_URL_RE = re.compile(r'//[^/@\s]+@')
 _SECRET_QUERY_RE = re.compile(
@@ -105,9 +95,7 @@ def _get_json(url, timeout=8):
     return None
 
 
-# =============================================================================
-# Links din setari
-# =============================================================================
+# Links from settings.
 
 def _to_weblink(part):
     part = (part or '').strip()
@@ -131,9 +119,7 @@ def get_links():
     return out
 
 
-# =============================================================================
-# JSON cache - persistent in addon_data, incarcare instant
-# =============================================================================
+# JSON cache (persistent, instant load).
 
 def _load_cache():
     if not _CACHE_FILE:
@@ -214,8 +200,7 @@ def _ensure_cache(links):
         cache['last_update'] = time.time()
         _save_cache(cache)
 
-    # Daca cache-ul era vechi (>24h) si nu erau linkuri lipsa, re-verifica
-    # toate link-urile inline cu buget de timp (fara thread/RunPlugin).
+    # Stale cache (>24h): re-check all links inline with a time budget.
     if cache_age > _JSON_TTL and not missing:
         _run_background_refresh_slice(links)
 
@@ -351,9 +336,7 @@ def run_background_refresh(links):
     _log("Cache refresh: +{} -{} files".format(len(added), len(removed)))
 
 
-# =============================================================================
-# Folder API
-# =============================================================================
+# Folder API.
 
 def _fetch_folder(weblink):
     now = time.time()
@@ -392,9 +375,7 @@ def _get_dispatcher_url():
     return ''
 
 
-# =============================================================================
-# Curatare nume filme
-# =============================================================================
+# Movie name cleanup.
 
 _YEAR_RE = re.compile(r'(?:\(?)(19|20)\d{2}(?:\)?)')
 _QUALITY_RE = re.compile(r'(2160p|1080p|720p|480p|360p)', re.I)
@@ -453,9 +434,7 @@ def _is_video(name):
     return os.path.splitext(str(name))[1].lower() in VIDEO_EXTS
 
 
-# =============================================================================
-# TMDb lookup (cautare + detalii) - paralel, cu deadline global
-# =============================================================================
+# TMDb lookup (parallel, global deadline).
 
 def _search_variants(title):
     variants = [title]
@@ -670,9 +649,7 @@ def _enrich_movies(files, deadline=None):
     return out
 
 
-# =============================================================================
-# Rendering
-# =============================================================================
+# Rendering.
 
 def _base_url():
     return PLUGIN_URL
@@ -839,9 +816,7 @@ def _add_movie(handle, entry, meta=None):
     xbmcplugin.addDirectoryItem(handle, url, li, isFolder=False)
 
 
-# =============================================================================
-# Liste
-# =============================================================================
+# Lists.
 
 def _safe_end(func):
     import functools
@@ -1100,9 +1075,7 @@ def list_folder(weblink):
         pass
 
 
-# =============================================================================
-# Search (din context menu) - potrivire locala, fara retea in afara de TMDb
-# =============================================================================
+# Search (context menu; local match, TMDb only network).
 
 _MATCH_LIMIT = 15
 
@@ -1239,9 +1212,7 @@ def search_and_list(query, tmdb_id='', title='', year=''):
         pass
 
 
-# =============================================================================
-# Playback
-# =============================================================================
+# Playback.
 
 def play_movie(weblink, tmdb_id=''):
     handle = _config.HANDLE

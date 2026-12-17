@@ -117,9 +117,7 @@ def set_sync_meta(key, value):
         pass
 
 
-# ------------------------------------------------------------------
-# READERS
-# ------------------------------------------------------------------
+# Readers.
 def is_movie_watched(tmdb_id):
     if not os.path.exists(DB_PATH):
         return False
@@ -261,9 +259,7 @@ def get_in_progress_episodes_from_db():
         return []
 
 
-# ------------------------------------------------------------------
-# MARK WATCHED / UNWATCHED
-# ------------------------------------------------------------------
+# Mark watched/unwatched.
 def mark_as_watched_internal(tmdb_id, content_type, season=None, episode=None, notify=True, sync_local=True, refresh_ui=True, skip_library_hack=False):
     """Scrie watched in local_sync.db + write-through playCount in MyVideos.db.
 
@@ -371,6 +367,11 @@ def mark_as_watched_internal(tmdb_id, content_type, season=None, episode=None, n
 
     if refresh_ui:
         xbmc.executebuiltin('Container.Refresh')
+        try:
+            from resources.lib.core.cache import notify_tvui_rows_changed
+            notify_tvui_rows_changed()
+        except Exception:
+            pass
 
 
 def mark_as_unwatched_internal(tmdb_id, content_type, season=None, episode=None, notify=True, sync_local=True, refresh_ui=True):
@@ -439,8 +440,7 @@ def mark_as_unwatched_internal(tmdb_id, content_type, season=None, episode=None,
     except:
         pass
 
-    # WRITE-THROUGH invers: bifa dispare instant si din biblioteca Kodi nativa.
-    # lastPlayed ramane neatinss (paritate cu nativul Kodi, care pastreaza lastPlayed la unmark).
+    # Reverse write-through: tick vanishes in native library too (lastPlayed kept).
     try:
         from resources.lib.providers import local_library
         local_library.set_playcount(tid, content_type, season, episode, 0)
@@ -465,11 +465,14 @@ def mark_as_unwatched_internal(tmdb_id, content_type, season=None, episode=None,
 
     if refresh_ui:
         xbmc.executebuiltin('Container.Refresh')
+        try:
+            from resources.lib.core.cache import notify_tvui_rows_changed
+            notify_tvui_rows_changed()
+        except Exception:
+            pass
 
 
-# ------------------------------------------------------------------
-# UP NEXT RECOMPUTE (paritate cu refresh_next_episode_mdblist)
-# ------------------------------------------------------------------
+# Up Next recompute.
 def refresh_next_episode_local(tmdb_id, ignore_hidden=False, refresh_ui=True):
     """Recalculeaza episodul Up Next local dupa mark watched/unwatched.
 
@@ -588,9 +591,7 @@ def refresh_next_episode_local(tmdb_id, ignore_hidden=False, refresh_ui=True):
         xbmc.log(f'[LOCAL] refresh_next_episode_local error: {e}', xbmc.LOGERROR)
 
 
-# ------------------------------------------------------------------
-# SYNC FULL LIBRARY (faza locala: reverse-import + rebuild Up Next)
-# ------------------------------------------------------------------
+# Full library sync (local phase).
 def sync_full_library(silent=False, force=False, rebuild_upnext=True, progress_cb=None):
     """Faza locala a sync-ului: reverse-import din biblioteca Kodi (playcount ->
     local_watched_*) + import progres partajat + rebuild local_next_episodes.

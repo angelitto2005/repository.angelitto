@@ -37,6 +37,19 @@ def reset_debug_cache():
     _debug_cache = None
 
 
+def is_low_memory_device():
+    """Android 32-bit cu cel mult 4 core (ex. Xiaomi TV): munca grea in fundal
+    (sync complet, pre-randare Up Next) se amina cat timp ruleaza un film."""
+    try:
+        if sys.maxsize >= 2 ** 32:
+            return False
+        if not xbmc.getCondVisibility('System.Platform.Android'):
+            return False
+        return (os.cpu_count() or 4) <= 4
+    except Exception:
+        return False
+
+
 _WARM_IMPORT_MODULES = (
     'resources.lib.lists.menus',
     'resources.lib.core.cache',
@@ -65,10 +78,7 @@ _WARM_IMPORT_MODULES = (
     'resources.lib.providers.history_import',
 )
 
-# Lista verificata de tripwire: warm list + tintele accesate prin string
-# (sys.modules din entry.py, __import__ din watched_provider/cloud.debrid).
-# NOTA: tripwire-ul prinde REGRESII (modul listat dar inexistent), nu OMISIUNI
-# (un provider nou cu stringuri noi trebuie adaugat manual aici).
+# Tripwire list: catches regressions, not omissions (add new strings manually).
 _IMPORT_TRIPWIRES = _WARM_IMPORT_MODULES + (
     'resources.lib.core.config',
     'resources.lib.providers.punchplay',
@@ -214,12 +224,10 @@ def clean_text(text):
         try: text = text.decode('utf-8', errors='ignore')
         except: pass
 
-    # 2. Remove ALL non-ASCII (0-127)
-    # This instantly destroys flags and any emoji
+    # Strip all non-ASCII (flags/emoji go too).
     text = re.sub(r'[^\x00-\x7F]+', '', text)
     
-    # 3. Remove remaining weird ASCII chars (e.g. |, ~, `)
-    # Keep only alphanumeric and safe signs
+    # Keep only alphanumerics and safe signs.
     text = re.sub(r'[^a-zA-Z0-9\s\.\-\_\[\]\(\)\+]', '', text)
 
     # 4. Clean multiple spaces
@@ -314,11 +322,7 @@ _AIR_TIME_NEG_TTL = 6 * 3600           # "nu exista (inca) ora": reincercam dupa
 _AIR_TIME_FALLBACK_MAX = 10            # cereri per-episod (Trakt, secvential) per deschidere
 _AIR_TIME_BUDGET = 2.0                 # buget maxim (secunde) pentru reteaua din prefetch
 
-# Tokenul care tine locul orei de difuzare in label-urile salvate in fast cache.
-# Lista se salveaza MEREU in fast cache (deschiderile urmatoare ramin instant), iar
-# ora reala e pusa la randare (live si din cache) din cache-ul sqlite. Asa o lista
-# nu mai ramane "degradata" fara ore dupa ce cache-ul de ore se umple (Sweetpea),
-# fara sa fie nevoie de re-prefetch la fiecare deschidere.
+# Air-time token in cached labels, replaced with the real time at render.
 AIR_TIME_TOKEN = '[[AT]]'
 
 
@@ -503,8 +507,7 @@ def air_effective_date(db_date, stamp, today):
         if stamp and stamp[0]:
             sd = stamp[0]
             if isinstance(sd, str):
-                # stamp[0] vine ca data locala 'YYYY-MM-DD'; poate ajunge si
-                # obiect date sau datetime, deci normalizam inainte de comparatie
+                # Normalize the local date stamp before comparing.
                 sd = datetime.date(int(sd[0:4]), int(sd[5:7]), int(sd[8:10]))
             elif isinstance(sd, datetime.datetime):
                 sd = sd.date()
@@ -603,12 +606,7 @@ def prefetch_air_times(items, days=120):
             _trakt_ok = False
         today = _dt.date.today()
         want = []
-        # air_date din tabelele de provider vine din TMDb si poate fi cu o zi
-        # gresita (ex. Lanterns S01E07: DB 27, sursele spun 28). De aceea nu
-        # conditionam cautarea orei pe el: intrebam sursele pentru orice rand,
-        # iar fereastra [azi, azi+7] se aplica pe data SURSEI, in helper.
-        # need_time pastreaza doar prioritatea: randurile cu data >= azi sau
-        # apropiate de azi sunt cerute per episod inaintea celor vechi.
+        # Provider air_date can be off by a day: query sources for every row.
         need_time = {}
         air_dates = {}
         names = {}
@@ -642,9 +640,7 @@ def prefetch_air_times(items, days=120):
         want = list(dict.fromkeys(want))
         if not want:
             return None
-        # Randurile cu data cea mai apropiata de azi sunt cerute primele (plafon
-        # de cereri per episod), ca un DB cu o zi gresita sa nu fie irosit pe
-        # episoade vechi.
+        # Nearest dates first (per-episode request cap).
         def _near(w):
             d = air_dates.get(w)
             return abs((d - today).days) if d else 10 ** 6
@@ -661,9 +657,7 @@ def prefetch_air_times(items, days=120):
                     missing = [w for w in want if w not in known_times]
                 except:
                     known_times = {}
-            # Ce mai lipseste si ce se poate afisa. Randurile "negative"
-            # (first_aired gol, valabile 6h) inseamna doar "verificat recent", nu
-            # "avem ora" — deci verdictul le trateaza separat, mai jos.
+            # Negative rows mean checked recently, not have the time.
             _needed = [w for w in want if need_time.get(w)]
             _pn = [w for w in missing if need_time.get(w)]
             have = set(k for k, v in known_times.items() if v)
@@ -673,11 +667,9 @@ def prefetch_air_times(items, days=120):
             attempted = 0
             _t_start = _tm.time()
 
-            # Daca nu mai lipseste nicio cheie, NU cerem nimic: o lista cu cache
-            # cald trebuie sa coste 0 cereri de retea, nu 1 la fiecare deschidere.
+            # Warm cache costs 0 network requests.
             if _needed and _pn:
-                # 1. BULK: calendarul Trakt "my shows". Un esec aici nu mai e mut:
-                #    fara log nu se putea sti de ce lista iese fara ore.
+                # 1. BULK Trakt calendar; failures are logged now.
                 try:
                     cal = (_ta.get_trakt_calendar_shows(start_date=today.strftime('%Y-%m-%d'), days=days)
                            if (_trakt_ok and _has_ep) else None) or []
@@ -700,10 +692,7 @@ def prefetch_air_times(items, days=120):
                 except Exception as _bulk_err:
                     log(f"[AIRTIME] bulk calendar failed: {_bulk_err}", xbmc.LOGWARNING)
 
-                # 2. FALLBACK per episod (secvential, plafonat): doar pentru ce
-                #    lipseste si se poate afisa (episod viitor / fara data).
-                #    Rezultatul gol se memoreaza si el (negative cache 6h), altfel
-                #    aceleasi episoade erau reincercate la fiecare deschidere.
+                # 2. Per-episode fallback for missing displayable rows; negatives cached 6h.
                 try:
                     for (t, s, e) in (_pn if _trakt_ok else ()):
                         if attempted >= _AIR_TIME_FALLBACK_MAX:
@@ -728,12 +717,7 @@ def prefetch_air_times(items, days=120):
                 except:
                     pass
 
-                # 2c. FILME lansate azi / maine: calendarul Trakt de filme
-                #     (o singura cerere pentru TOATE filmele din fereastra).
-                #     Cheia in cache este (tmdb_id, 0, 0). Salvam tot ce vine,
-                #     nu doar filmele cerute, altfel urmatorul film din lista
-                #     ar necesita o cerere noua (calendars raspunde o singura
-                #     data pentru toate).
+                # 2c. Trakt movie calendar: one request for all films in the window.
                 movies_filled = 0
                 try:
                     _mk = [w for w in _pn if w[1] == 0 and w[2] == 0
@@ -770,11 +754,7 @@ def prefetch_air_times(items, days=120):
                 except Exception as _me_err:
                     log(f"[AIRTIME] movies calendar failed: {_me_err}", xbmc.LOGWARNING)
 
-                # 2b. SIMKL CDN (public, fara auth), sursa secundara: ruleaza
-                #     DOAR dupa Trakt si DOAR pentru cheile care mai lipsesc.
-                #     Se uita la TOATE cheile lipsa, nu doar la cele cu data
-                #     apropiata: fereastra [azi, azi+7] o aplica helperul pe
-                #     data SURSEI, deci un air_date gresit din DB nu ne ascunde.
+                # 2b. Simkl CDN fallback for still-missing keys (after Trakt).
                 try:
                     _left = [w for w in missing if not found.get(w)]
                     if _left:
@@ -792,23 +772,17 @@ def prefetch_air_times(items, days=120):
                 except:
                     pass
 
-                # 3. Scriem o singura data tot ce am aflat (bulk + fallback + Simkl,
-                #    inclusiv negativele) intr-o singura conexiune.
+                # 3. Write everything in one connection.
                 try:
                     if conn is not None:
                         _wset = set(want)
                         for (t, s, e) in found:
-                            # Episodele se salveaza doar daca au fost cerute;
-                            # filmele vin in bloc din calendar (vezi pas 2c).
+                            # Episodes saved only if requested; films come in bulk.
                             if (t, s, e) not in _wset and not (s == 0 and e == 0):
                                 continue
                             conn.execute("INSERT OR REPLACE INTO trakt_airtime_cache (tmdb_id, season, episode, first_aired, saved_at) VALUES (?,?,?,?,?)",
                                          (t, s, e, found[(t, s, e)], _tm.time()))
-                        # Ce n-a putut fi cerut (plafon sau buget) primeste totusi
-                        # linie negativa, ca sa NU fie recerut la fiecare
-                        # deschidere. Fara asta, o lista mare ramane lenta la
-                        # fiecare acces, pentru ca ultimele randuri nu intrau
-                        # niciodata in cache.
+                        # Unrequested rows still get a negative line (no re-ask per open).
                         for w in _pn:
                             if w in found:
                                 continue
@@ -823,9 +797,7 @@ def prefetch_air_times(items, days=120):
             except:
                 pass
 
-            # 4. Verdict: complete = toate orele care SE POT afisa sint in cache.
-            #    Se calculeaza MEREU, chiar si cind nu a fost nimic de cerut
-            #    (negative cache activa nu inseamna ca avem orele).
+            # 4. Verdict computed always (negative cache is not completeness).
             try:
                 have |= set(k for k, v in found.items() if v)
                 unresolved = [w for w in _needed if w not in have]
@@ -924,16 +896,7 @@ def apply_air_times_to_cache_items(items):
     except:
         return items
 
-# =============================================================================
-# SELECT ACTION (setarea select_ext_info)
-# Randul selectat poate deschide Extended InfoMod in loc de play/navigare.
-# Valorile setarii (index -> tipuri de rand acoperite):
-#   0 None | 1 Movies | 2 TV Shows | 3 Episodes
-#   4 Movies + TV Shows | 5 Movies + Episodes | 6 Movies + TV Shows + Episodes
-# Pe randul de EPISOD, "Episodes" are prioritate (pagina episodului); daca e
-# bifat doar "TV Shows", randul de episod deschide pagina SERIALULUI,
-# ambele comportamente din aceeasi setare.
-# =============================================================================
+# Select action setting (which row types open Extended Info).
 _SELECT_EXT_INFO_MAP = {
     '0': (),
     '1': ('movie',),
@@ -1004,17 +967,7 @@ def select_ext_info_params(content_type, tmdb_id, season=None, episode=None, tv_
     except:
         return None
 
-# =============================================================================
-# CALENDAR ROW CLICK (helper comun TMDb / Trakt / MDBList / Simkl / PunchPlay)
-# Regula de click pe un rand din orice calendar, intr-un singur loc:
-#   Filme:    azi/lansate (diff <= 0) -> Extended Info daca selectorul acopera
-#             Movies, altfel cautarea/surse. Nelansate -> Extended Info pe film.
-#   Episoade: azi/lansate -> Extended Info (episod sau serial, dupa selector),
-#             altfel surse. Nelansate -> MEREU Extended Info direct (pagina
-#             episodului; pagina serialului doar daca selectorul cere doar TV
-#             Shows), identic cu filmele nelansate - niciodata lista de sezon.
-# Returneaza (params_dict, is_folder).
-# =============================================================================
+# Calendar row click rules (shared by all providers); returns (params, is_folder).
 def calendar_row_click_params(content_type, tmdb_id, diff, season=None, episode=None,
                               show_title='', sources_title=''):
     try:
@@ -1080,6 +1033,53 @@ def sort_calendar_items(items_to_add, today_top=True, sort_asc=True):
     except Exception:
         return list(items_to_add or [])
 
+CAL_NOTE_COLOR = 'FFE238EC'
+CAL_TILE_PAST_COLOR = 'FFCCCCFF'
+CAL_TILE_FUTURE_COLOR = 'FFE238EC'
+
+
+def set_calendar_props(li, diff, cal_date='', note='', note_color=CAL_NOTE_COLOR,
+                       tag='', tag_color='', season=0, episode=0,
+                       episode_title='', tile=True):
+    """Scrie pe un ListItem proprietatile comune ale unui rind de calendar.
+
+    Aceleasi reguli in toate calendarele (Trakt / MDBList / Simkl / PunchPlay):
+    - cal_row mereu '1', cal_diff = diferenta in zile fata de azi;
+    - cal_note (+ culoare) doar pentru zilele viitoare;
+    - cal_tag (+ culoare) doar cind providerul are o categorie;
+    - cal_date = data bruta a zilei din calendar, cind exista;
+    - tile_label = 'SxxEyy Nume' (fallback 'Episode N'), argintiu la trecut/azi
+      si magenta la viitor.
+    """
+    try:
+        diff = int(diff or 0)
+    except Exception:
+        diff = 0
+    try:
+        li.setProperty('cal_row', '1')
+        li.setProperty('cal_diff', str(diff))
+        if note and diff > 0:
+            li.setProperty('cal_note', str(note))
+            li.setProperty('cal_note_color', note_color)
+        if tag:
+            li.setProperty('cal_tag', str(tag))
+            li.setProperty('cal_tag_color', tag_color)
+        if cal_date:
+            li.setProperty('cal_date', str(cal_date))
+        if tile:
+            name = str(episode_title or '').strip()
+            if not name and episode:
+                name = 'Episode %d' % int(episode)
+            label = '{0}x{1:02d}'.format(int(season or 0), int(episode or 0))
+            if name:
+                label += ' ' + name
+            li.setProperty('tile_label', label)
+            li.setProperty('tile_label_color',
+                           CAL_TILE_FUTURE_COLOR if diff > 0 else CAL_TILE_PAST_COLOR)
+    except Exception:
+        pass
+
+
 def format_calendar_date(raw_date, today=None):
     """Helper comun de data pentru calendare (Trakt / MDBList / etc.):
     returneaza (label_localizat, culoare, diff_zile).
@@ -1127,8 +1127,7 @@ def process_media_item(item, kind, return_data=True, skip_details=True):
     except Exception:
         return None
 
-# URL-ul pluginului. Constanta canonica este in core/config.py (importata mai jos
-# si re-exportata aici, pentru compatibilitate cu importurile existente).
+# Plugin URL constant lives in core/config.py (re-exported here).
 PLUGIN_URL = _PLUGIN_URL
 
 
@@ -1145,6 +1144,79 @@ def plugin_url(params=None):
     if isinstance(params, str):
         return PLUGIN_URL + '?' + params
     return PLUGIN_URL + '?' + urlencode(params)
+
+
+_TIME_SLOT_RE = re.compile(
+    r'^\s*\d{1,2}\s*[:.]\s*\d{2}\s*(?:[ap]m)?\s*'
+    r'(?:(?:[-\u2013\u2014]|to)\s*|\s+)'
+    r'\d{1,2}\s*[:.]\s*\d{2}\s*(?:[ap]m)?\s*$'
+    r'|^\s*\d{1,2}\s*[:.]\s*\d{2}\s*(?:[ap]m)?\s*$', re.I)
+_ONE_TIME_RE = re.compile(r'(\d{1,2})\s*[:.]\s*(\d{2})\s*(am|pm)?', re.I)
+
+
+def clean_episode_name(name):
+    """Unele surse (PunchPlay) trimit slotul de difuzare pe post de titlu de
+    episod ('5:00am - 6:00am'). Nu e un nume: il golim, ca sa nu ajunga in
+    eticheta si sa para ora de lansare."""
+    text = str(name or '').strip()
+    if not text:
+        return ''
+    if _TIME_SLOT_RE.match(text):
+        return ''
+    return text
+
+
+def air_time_ahead(text):
+    """True doar daca ora de start dintr-un text de tip '7:00am - 8:30am' nu a
+    trecut inca. Folosita ca ora de difuzare sa apara doar la ce nu s-a difuzat."""
+    match = _ONE_TIME_RE.search(str(text or ''))
+    if not match:
+        return False
+    try:
+        hour = int(match.group(1))
+        minute = int(match.group(2))
+        ampm = (match.group(3) or '').lower()
+    except Exception:
+        return False
+    if ampm == 'pm' and hour < 12:
+        hour += 12
+    elif ampm == 'am' and hour == 12:
+        hour = 0
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return False
+    now = time.localtime()
+    return (hour, minute) > (now.tm_hour, now.tm_min)
+
+
+def episode_nav_items(tmdb_id, show_title, season, episode, base_url=None, clear_sources=True):
+    """(label, url, kind) for the entries every episode row carries: Browse Show,
+    Browse Season and Clear sources cache. kind = 'browse' (a directory) or
+    'run' (RunPlugin). Same labels/URLs as the classic lists, so the TV
+    interface can reuse them without inventing its own wording."""
+    items = []
+    try:
+        base_url = base_url or PLUGIN_URL
+        tid = str(tmdb_id)
+        title = show_title or ''
+        season = int(season or 0)
+        episode = int(episode or 0)
+        show_url = '%s?%s' % (base_url, urlencode(
+            {'mode': 'details', 'tmdb_id': tid, 'type': 'tv', 'title': title}))
+        season_url = '%s?%s' % (base_url, urlencode(
+            {'mode': 'episodes', 'tmdb_id': tid, 'season': str(season),
+             'tv_show_title': title}))
+        items.append(('[B][COLOR cyan]Browse Show[/COLOR][/B]', show_url, 'browse'))
+        items.append(('[B][COLOR cyan]Browse Season[/COLOR][/B]', season_url, 'browse'))
+        if clear_sources:
+            clear_url = '%s?%s' % (base_url, urlencode(
+                {'mode': 'clear_sources_context', 'tmdb_id': tid, 'type': 'tv',
+                 'season': str(season), 'episode': str(episode),
+                 'title': '%s S%02dE%02d' % (title, season, episode)}))
+            items.append(('[B][COLOR orange]Clear sources cache[/COLOR][/B]',
+                          clear_url, 'run'))
+    except Exception:
+        pass
+    return items
 
 
 def calendar_context_menu(base_cm, content_type, tmdb_id, show_title, season=None, episode=None,
@@ -1379,6 +1451,12 @@ def clear_cache():
     return deleted # Changed from 'True' to 'deleted' to reflect if something was deleted
 
 def clear_all_caches_with_notification():
+    # Tell the TV window to drop its rows too.
+    try:
+        from resources.lib.core.config import bump_tv_settings
+        bump_tv_settings()
+    except Exception:
+        pass
     success = clear_cache()
     if success:
         xbmcgui.Dialog().notification(
@@ -1439,9 +1517,7 @@ def set_resume_point(li, resume_seconds, total_seconds):
         pass
 
 
-# =============================================================================
-# DOWNLOADS BROWSER & MANAGER
-# =============================================================================
+# Downloads browser & manager.
 
 def build_downloads_list(params):
     try:
@@ -1526,8 +1602,7 @@ def build_downloads_list(params):
             li.setProperty('IsPlayable', 'true')
             li.setPath(full_path)
             
-            # NO longer add li.addContextMenuItems(cm_file) here.
-            # Kodi will automatically show its standard menu (Play, Resume, Delete, Rename).
+            # No custom context menu: Kodi shows its standard one.
             
             listing.append((full_path, li, False))
 
@@ -1597,9 +1672,7 @@ def rename_download_folder(params):
         log(f"[DOWNLOADS] Rename Error: {e}", xbmc.LOGERROR)
 
 
-# =============================================================================
-# AUTO-MAINTENANCE (CLEAN SETTINGS ON UPDATE)
-# =============================================================================
+# Auto-maintenance (clean settings on update).
 
 def clean_settings():
     import xml.etree.ElementTree as ET
@@ -1701,9 +1774,7 @@ def check_addon_update():
     return False
 
 
-# =============================================================================
-# SUPPORT & TROUBLESHOOTING (LOG & DONATIONS)
-# =============================================================================
+# Support & troubleshooting.
 
 LOG_PASTE_URL = 'https://paste.kodi.tv/'
 LOG_QR_BASE = 'kodi_log_qr'

@@ -32,11 +32,11 @@ except ImportError:
             return ''
     def utc_to_local_time(iso_ts):
         return ''
-from resources.lib.core.utils import read_json, write_json, log, get_json, get_language, paginate_list, select_ext_info_params, calendar_row_click_params, sort_calendar_items, calendar_context_menu, format_calendar_date, process_media_item, is_season_fully_watched, style_page_nav_item, next_page_plot, next_page_label, PLUGIN_URL, plugin_url
+from resources.lib.core.utils import read_json, write_json, log, get_json, get_language, paginate_list, select_ext_info_params, calendar_row_click_params, sort_calendar_items, calendar_context_menu, format_calendar_date, process_media_item, is_season_fully_watched, style_page_nav_item, next_page_plot, next_page_label, set_calendar_props, PLUGIN_URL, plugin_url, clean_episode_name, air_time_ahead
 from resources.lib.core.cache import cache_object, MainCache
 
 from resources.lib.providers import trakt_sync
-from resources.lib.core.config import calendar_window_days, calendar_sort_flags
+from resources.lib.core.config import calendar_window_days, calendar_sort_flags, calendar_relative_label
 from resources.lib.core.config import PAGE_LIMIT # Importam limita de 21
 from resources.lib.api.tmdb_api import prefetch_metadata_parallel, add_directory
 
@@ -88,9 +88,7 @@ _retries = Retry(total=3, backoff_factor=1, status_forcelist=[500, 502, 503, 504
 TRAKT_SESSION.mount('https://api.trakt.tv', HTTPAdapter(pool_maxsize=50, max_retries=_retries))
 # --- SFARSIT MODIFICARE ---
 
-# ══════════════════════════════════════════════════════════
-# NOU: Token stocat in Kodi settings (atomic per-cheie)
-# ══════════════════════════════════════════════════════════
+# Token stored in Kodi settings (atomic per-key).
 
 def _save_trakt_tokens(data):
     """Salveaza tokenii Trakt in Kodi settings (atomic per-cheie)."""
@@ -169,9 +167,7 @@ def _notify_reauth_needed():
             pass
 
 
-# ══════════════════════════════════════════════════════════
-# ADAUGAT: Functie noua — refresh automat al tokenului
-# ══════════════════════════════════════════════════════════
+# Auto token refresh.
 
 def refresh_trakt_token():
     """Reinnoieste access_token folosind refresh_token (settings)."""
@@ -267,9 +263,7 @@ def refresh_trakt_token():
             return None
 
 
-# ══════════════════════════════════════════════════════════
-# MODIFICAT: get_trakt_token — verifica expirarea + refresh
-# ══════════════════════════════════════════════════════════
+# get_trakt_token: expiry check + refresh.
 
 def get_trakt_token():
     """Returneaza un token valid din settings, cu refresh automat daca expira in < 1h."""
@@ -322,9 +316,7 @@ def get_trakt_username(token=None):
         pass
     return "User"
 
-# ══════════════════════════════════════════════════════════
-# MODIFICAT: trakt_auth — adaugat client_secret la device/token
-# ══════════════════════════════════════════════════════════
+# trakt_auth: client_secret at device/token.
 
 def trakt_auth():
     try:
@@ -337,8 +329,7 @@ def trakt_auth():
         data = r.json()
         user_code = data['user_code']
         device_code = data['device_code']
-        # Trakt returneaza acum https://auth.trakt.tv/activate (fara cod in path) -
-        # folosim ce ne da API-ul, cu fallback pe hostul de auth.
+        # Use Trakt's returned activate URL (auth host fallback).
         verification_url = (data.get('verification_url') or '').strip() or (TRAKT_AUTH_URL + '/activate')
         interval = data['interval']
         expires_in = data['expires_in']
@@ -350,14 +341,10 @@ def trakt_auth():
         )
         return
 
-    # ══════════════════════════════════════════════════════════
-    # QR CODE AUTH — dialog custom cu QR + cod
-    # doModal() pe MAIN THREAD (input garantat); polling in background
-    # ══════════════════════════════════════════════════════════
+    # QR auth dialog (doModal on main thread, polling in background).
     from resources.lib.core.utils import make_qr
     from resources.lib.core.auth_dialog import QRProgressDialog, run_modal_main_thread
-    # QR-ul duce la pagina de activate cu codul deja completat (acelasi pattern pe care
-    # il foloseste Trakt in redirectul propriu: /activate?user_code=...).
+    # QR points to activate page with user_code prefilled.
     _sep = '&' if '?' in verification_url else '?'
     qr_path = make_qr(f"{verification_url}{_sep}user_code={user_code}", 'trakt_qr.png')
     msg = (f"1. Open this link in browser or scan the QR:\n"
@@ -430,9 +417,7 @@ def trakt_auth():
             TRAKT_ICON, 3000, False
         )
         
-        # ══════════════════════════════════════════════════════════
-        # ADAUGAT: Pornire automata sincronizare totala in background
-        # ══════════════════════════════════════════════════════════
+        # Auto-start full background sync.
         from resources.lib.providers import trakt_sync
         # Rulam cu silent=False pentru ca utilizatorul sa vada progresul primei importari
         t = threading.Thread(target=trakt_sync.sync_full_library, kwargs={'silent': False, 'force': True})
@@ -492,10 +477,7 @@ def trakt_revoke():
     xbmc.executebuiltin("Container.Refresh")
 
 
-# ===================== TRAKT API REQUEST =====================
-# Peste acest prag o cerere e logata ca lenta. Fara asta, o cerere care atarna
-# (Trakt/CDN lent) nu lasa NICIO urma in log, iar sync-ul pare blocat la ultimul
-# procent afisat (masurat: 296s de liniste, apoi sync-ul si-a vazut de treaba).
+# Trakt request log threshold (slow requests logged).
 _SLOW_REQUEST_SECS = 5.0
 
 def _do_request(method, url, headers, data=None, params=None):
@@ -671,10 +653,7 @@ def _get_trakt_paginated_list(endpoint, params=None, max_workers=5):
     return all_data
 
 
-# ===================== TRAKT DATA HELPERS =====================
-# ══════════════════════════════════════════════════════════
-# MODIFICAT: get_trakt_request_worker — retry pe 401
-# ══════════════════════════════════════════════════════════
+# Trakt data helpers: request worker retries on 401.
 def get_trakt_request_worker(endpoint, params=None):
     if _abort_requested():
         return None
@@ -794,8 +773,7 @@ def add_to_trakt_watchlist(tmdb_id, media_type, notify=True):
             added_at = datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S.%fZ")
             
             conn = trakt_sync.get_connection()
-            # Inseram fix 9 valori, matching exact structura tabelului
-            # (list_type, media_type, tmdb_id, title, year, added_at, poster, backdrop, overview)
+            # 9 values matching the table structure exactly.
             conn.execute("INSERT OR REPLACE INTO trakt_lists VALUES (?,?,?,?,?,?,?,?,?)",
                       ('watchlist', db_type, str(tmdb_id), title, year, added_at, poster, '', overview))
             conn.commit()
@@ -1180,9 +1158,7 @@ def get_trakt_calendar(endpoint, days=30, start_date=None):
 
 # ===================== TRAKT CALENDAR =====================
 
-# ══════════════════════════════════════════════════════════
-# ADAUGAT: Preluare seriale ascunse din calendar
-# ══════════════════════════════════════════════════════════
+# Hidden shows from calendar.
 
 # ===================== TRAKT CALENDAR =====================
 
@@ -1454,8 +1430,7 @@ def check_auto_sync():
     if not token:
         return
 
-    # Pornim direct sync_full_library intr-un thread.
-    # Aceasta va verifica intern (needs_sync) daca chiar e nevoie de update.
+    # Full sync in a thread (needs_sync decides internally).
     t = threading.Thread(target=trakt_sync.sync_full_library, kwargs={'silent': True})
     t.daemon = True
     t.start()
@@ -1568,6 +1543,10 @@ def remove_from_progress(tmdb_id, content_type, season=None, episode=None):
             if season and episode:
                 c.execute("DELETE FROM playback_progress WHERE tmdb_id=? AND season=? AND episode=? AND media_type='episode'", 
                           (str(tmdb_id), int(season), int(episode)))
+            elif not season and not episode:
+                # Serial intreg: stergem resume-ul tuturor episoadelor lui.
+                c.execute("DELETE FROM playback_progress WHERE tmdb_id=? AND media_type='episode'",
+                          (str(tmdb_id),))
         conn.commit()
         conn.close()
         log(f"[REMOVE] Local delete for {tmdb_id} done.")
@@ -1580,6 +1559,7 @@ def remove_from_progress(tmdb_id, content_type, season=None, episode=None):
         log(f"[REMOVE] Looking for playback session on Trakt to delete...")
         playback_data = _get_trakt_paginated_list("/sync/playback", params={'extended': 'full'})
         playback_id = None
+        show_cleared = False
         
         if playback_data and isinstance(playback_data, list):
             for item in playback_data:
@@ -1591,9 +1571,19 @@ def remove_from_progress(tmdb_id, content_type, season=None, episode=None):
                 elif content_type in ['tv', 'episode'] and item_type == 'episode':
                     show_tmdb = str(item.get('show', {}).get('ids', {}).get('tmdb'))
                     ep = item.get('episode', {})
-                    if show_tmdb == str(tmdb_id) and str(ep.get('season')) == str(season) and str(ep.get('number')) == str(episode):
-                        playback_id = item.get('id')
-                        break
+                    if show_tmdb != str(tmdb_id):
+                        continue
+                    if season and episode:
+                        if str(ep.get('season')) == str(season) and str(ep.get('number')) == str(episode):
+                            playback_id = item.get('id')
+                            break
+                    else:
+                        # Serial: stergem toate sesiunile de redare ale lui.
+                        trakt_api_request("/sync/playback/%s" % item.get('id'), method='DELETE')
+                        show_cleared = True
+        
+        if playback_id is None and show_cleared:
+            res_std = True
         
         if playback_id:
             log(f"[REMOVE] Session found (ID: {playback_id}). Executing DELETE...")
@@ -1613,31 +1603,31 @@ def remove_from_progress(tmdb_id, content_type, season=None, episode=None):
         log("[REMOVE] Method A failed. Starting Fallback (Scrobble 100%)...", xbmc.LOGWARNING)
         ids = {'tmdb': int(tmdb_id)}
         payload_scrobble = {'progress': 100, 'app_version': '1.0'}
-        
-        if content_type == 'movie':
-            payload_scrobble['movie'] = {'ids': ids}
+        if content_type != 'movie' and (not season or not episode):
+            # Show without episode: sessions already cleared above.
+            log("[REMOVE] Show-level removal: fallback skipped.", xbmc.LOGINFO)
         else:
-            payload_scrobble['episode'] = {'season': int(season), 'number': int(episode), 'ids': ids}
-            payload_scrobble['show'] = {'ids': ids}
-            
-        res_scrobble = trakt_api_request("/scrobble/stop", method='POST', data=payload_scrobble)
-        if res_scrobble and not was_watched_before:
-            time.sleep(1.0)
-            payload_remove = {}
             if content_type == 'movie':
-                payload_remove = {'movies': [{'ids': ids}]}
+                payload_scrobble['movie'] = {'ids': ids}
             else:
-                payload_remove = {'shows': [{'ids': ids, 'seasons': [{'number': int(season), 'episodes': [{'number': int(episode)}]}]}]}
-            trakt_api_request("/sync/history/remove", method='POST', data=payload_remove)
+                payload_scrobble['episode'] = {'season': int(season), 'number': int(episode), 'ids': ids}
+                payload_scrobble['show'] = {'ids': ids}
+
+            res_scrobble = trakt_api_request("/scrobble/stop", method='POST', data=payload_scrobble)
+            if res_scrobble and not was_watched_before:
+                time.sleep(1.0)
+                payload_remove = {}
+                if content_type == 'movie':
+                    payload_remove = {'movies': [{'ids': ids}]}
+                else:
+                    payload_remove = {'shows': [{'ids': ids, 'seasons': [{'number': int(season), 'episodes': [{'number': int(episode)}]}]}]}
+                trakt_api_request("/sync/history/remove", method='POST', data=payload_remove)
 
     xbmcgui.Dialog().notification("[B][COLOR FF00CED1]TMDb [COLOR FFCCCCFF]Movies[/COLOR][/B]", f"[B][COLOR lime]{_item_title(tmdb_id, 'movie' if content_type == 'movie' else 'tv')}[/COLOR][/B] removed from [B][COLOR FF33CCFF]Progress[/COLOR][/B]", TRAKT_ICON, 2000, False)
     
     from resources.lib.core.cache import clear_all_fast_cache
     clear_all_fast_cache()
-    # NICIODATA Container.Refresh AICI: ruleaza in timp ce meniul contextual se
-    # inchide inca -> Kodi e "updating in progress" si inghite Container.Update-ul
-    # ulterior din handle-ul remove_progress (markerul de resume ramane pana
-    # re-intri in sezon). Refresh-ul il face handle-ul from entry.py.
+    # Never Container.Refresh here (menu still closing); entry.py refreshes.
 
 # ===================== CONTEXT MENUS =====================
 
@@ -1694,20 +1684,27 @@ def hide_show_from_progress(tmdb_id):
     # --------------------------------------------------------------------------------
     
     if r1 or r2 or r3:
-        xbmcgui.Dialog().notification(provider_title('trakt'), f"[B][COLOR lime]{_item_title(tmdb_id, 'tv')}[/COLOR][/B] — [B][COLOR FFE41B17]Drop Show[/COLOR][/B]", TRAKT_ICON, 3000, False)
+        show_title = _item_title(tmdb_id, 'tv') or ''
+        xbmcgui.Dialog().notification(provider_title('trakt'), f"[B][COLOR lime]{show_title}[/COLOR][/B] — [B][COLOR FFE41B17]Drop Show[/COLOR][/B]", TRAKT_ICON, 3000, False)
         from resources.lib.providers import trakt_sync
+        conn = None
         try:
             conn = trakt_sync.get_connection()
             # Stergem din Next Episodes (Up Next) local
             conn.execute("DELETE FROM trakt_next_episodes WHERE tmdb_id=?", (str(tmdb_id),))
             # Adaugam INSTANT in lista de ascunse (Dropped) locala, fara sa mai asteptam sync-ul
-            conn.execute("INSERT OR REPLACE INTO trakt_hidden_shows VALUES (?)", (str(tmdb_id),))
+            conn.execute("INSERT OR REPLACE INTO trakt_hidden_shows (tmdb_id, title) VALUES (?, ?)", (str(tmdb_id), show_title))
             conn.commit()
-            conn.close()
-        except: pass
+        except Exception as e:
+            xbmc.log(f"[TRAKT] local hidden show update failed tmdb={tmdb_id}: {e}", xbmc.LOGWARNING)
+        finally:
+            if conn:
+                conn.close()
         
-        from resources.lib.core.cache import clear_all_fast_cache
-        clear_all_fast_cache()
+        from resources.lib.core.cache import clear_list_fast_cache, notify_tvui_rows_changed
+        clear_list_fast_cache(force=True)
+        notify_tvui_rows_changed()
+        xbmc.log(f"[TRAKT] Drop Show applied locally tmdb={tmdb_id}", xbmc.LOGINFO)
         xbmc.executebuiltin("Container.Refresh")
         return True
     return False
@@ -1740,20 +1737,27 @@ def unhide_show_from_progress(tmdb_id):
     if r1 or r2 or r3:
         xbmcgui.Dialog().notification(provider_title('trakt'), f"[B][COLOR lime]{_item_title(tmdb_id, 'tv')}[/COLOR][/B] — Restore [B][COLOR FF6AFB92]Dropped Show[/COLOR][/B]", TRAKT_ICON, 3000, False)
         from resources.lib.providers import trakt_sync
+        conn = None
         try:
             conn = trakt_sync.get_connection()
             # Stergem din lista locala de Dropped/Ascunse
             conn.execute("DELETE FROM trakt_hidden_shows WHERE tmdb_id=?", (str(tmdb_id),))
             conn.commit()
-            conn.close()
-        except: pass
+        except Exception as e:
+            xbmc.log(f"[TRAKT] local hidden show restore failed tmdb={tmdb_id}: {e}", xbmc.LOGWARNING)
+        finally:
+            if conn:
+                conn.close()
         
-        from resources.lib.core.cache import clear_all_fast_cache
-        clear_all_fast_cache()
+        from resources.lib.core.cache import clear_list_fast_cache, notify_tvui_rows_changed
+        clear_list_fast_cache(force=True)
+        notify_tvui_rows_changed()
+        xbmc.log(f"[TRAKT] Restore Show applied locally tmdb={tmdb_id}", xbmc.LOGINFO)
         
         # Declansam refresh la episod in background ca sa apara la loc in Up Next instant
         import threading
         threading.Thread(target=trakt_sync.refresh_next_episode, args=(tmdb_id, True), daemon=True).start()
+        xbmc.executebuiltin("Container.Refresh")
         return True
     return False
 
@@ -1808,7 +1812,8 @@ def show_trakt_context_menu(tmdb_id, content_type, title='', season=None, episod
         options.append(('[B][COLOR FF6AFB92]Mark Watched [COLOR pink](Trakt)[/COLOR][/B]', 'mark_watched_trakt'))
 
     dialog = xbmcgui.Dialog()
-    ret = dialog.contextmenu([opt[0] for opt in options])
+    from resources.lib.core.menu_ui import show as show_menu
+    ret = show_menu([opt[0] for opt in options], provider_title('trakt'))
     if ret < 0: return
 
     action = options[ret][1]
@@ -2643,14 +2648,12 @@ def trakt_list_items(params):
             
             tmdb_id = str(item.get('tmdb_id') or item.get('id', ''))
             
-            # --- FIX HISTORY: Date lipsa in SQL ---
-            # Daca nu avem an sau poster (cazul history tv), le luam din cache-ul proaspat descarcat de prefetch
+            # Missing year/poster: take from the fresh prefetch cache.
             year_val = str(item.get('year', ''))
             poster_path = item.get('poster_path') or item.get('poster', '')
 
             if (not year_val or not poster_path) and tmdb_id:
-                # 1. Cache-only (RAM pool + SQLite, populat de prefetch_metadata_parallel) - ZERO HTTP.
-                #    Rows de watchlist au acum poster salvat direct in SQL la sync (full,images).
+                # 1. Cache-only (RAM pool + SQLite), zero HTTP.
                 meta = _get_cached_details(tmdb_id, current_media_type)
                 if meta:
                     if not year_val: 
@@ -2658,8 +2661,7 @@ def trakt_list_items(params):
                         year_val = str(d)[:4] if d else ''
                     if not poster_path: 
                         poster_path = meta.get('poster_path', '')
-                # 2. Fallback ONLY daca tot lipseste (randuri vechi fara poster in SQL):
-                #    fetch lightweight (O singura data, salvat in SQLite de mai departe).
+                # 2. Lightweight fetch only if still missing (saved once).
                 if (not year_val or not poster_path) and tmdb_id:
                     meta = get_tmdb_item_details(tmdb_id, current_media_type, lightweight=True)
                     if meta:
@@ -2805,8 +2807,7 @@ def _process_trakt_item_with_tmdb(tmdb_id, media_type, trakt_data):
     def tmdb_worker(u):
         return requests.get(u, timeout=10)
 
-    # Cerem datele in EN (LANG este 'en-US' din config)
-    # --- MODIFICARE: Adaugat external_ids si schimbat cheia cache ---
+    # Data in EN; external_ids added, cache key changed.
     url = f"{BASE_URL}/{tmdb_endpoint}/{tmdb_id}?api_key={API_KEY}&language={LANG}&append_to_response=external_ids"
     tmdb_data = cache_object(tmdb_worker, f"meta_ext_{media_type}_{tmdb_id}_{LANG}", url, expiration=168)
     # ---------------------------------------------------------------
@@ -2836,8 +2837,7 @@ def _process_trakt_item_with_tmdb(tmdb_id, media_type, trakt_data):
         imdb_id = tmdb_data.get('external_ids', {}).get('imdb_id', '')
         # ------------------------------------
         
-        # MODIFICARE: Logica de Fallback RO -> EN a fost stearsa complet.
-        # Luam direct titlul din TMDb. Acesta e garantat in engleza datorita parametrului URL.
+        # Title straight from TMDb (EN guaranteed by URL param).
         tmdb_title = tmdb_data.get('title') if media_type == 'movie' else tmdb_data.get('name')
         if tmdb_title:
             title = tmdb_title
@@ -2919,8 +2919,7 @@ def _process_trakt_item_with_tmdb(tmdb_id, media_type, trakt_data):
         'genre': genres_str if 'genres_str' in locals() else ''
     }
 
-    # Context menu
-    # --- MODIFICARE: Comentat TMDB Info si Adaugat My Plays ---
+    # Context menu (My Plays added).
     plays_params = {
         'mode': 'show_my_plays_menu',
         'tmdb_id': tmdb_id,
@@ -2968,9 +2967,7 @@ def send_trakt_scrobble(action, tmdb_id, content_type, season, episode, progress
     if not get_trakt_token():
         return
 
-    # Trakt are doar /scrobble/start, /scrobble/pause si /scrobble/stop.
-    # 'scrobble' (progres periodic) si 'resume' (dupa pauza) merg pe 'start',
-    # ca in script.trakt; /scrobble/resume nu exista si intoarce 404.
+    # Trakt scrobble: progress/resume go to /start; /resume does not exist.
     endpoint = 'start' if action in ('scrobble', 'resume') else action
     
     url = f"/scrobble/{endpoint}"
@@ -3202,7 +3199,7 @@ def trakt_period_dialog(params):
 
 
 def _view_trakt_my_calendar():
-    from resources.lib.api.tmdb_api import set_metadata, add_directory, get_smart_season_details, prefetch_metadata_parallel, get_tmdb_item_details, _get_full_context_menu
+    from resources.lib.api.tmdb_api import set_metadata, add_directory, get_smart_season_details, prefetch_metadata_parallel, get_tmdb_item_details, _get_full_context_menu, _logo_from_details, _get_cached_details, calendar_motto_plot
     from resources.lib.core.cache import ram_pool_get
     from resources.lib.providers.mdblist_sync import get_cached, set_cached
     try:
@@ -3340,6 +3337,7 @@ def _view_trakt_my_calendar():
 
     ep_overview_map = {}
     ep_title_map = {}
+    ep_still_map = {}
     ep_keys_seen = set()
     for it in raw_items:
         if it['media_type'] != 'tv' or not it['season']: continue
@@ -3357,6 +3355,8 @@ def _view_trakt_my_calendar():
                     ep_name = (ep.get('name') or '').strip()
                     if ep_name and not re.match(r'^[A-Za-z\u00c0-\u024f]+\s+\d+$', ep_name):
                         ep_title_map[(it['tmdb_id'], it['season'], ep_num)] = ep_name
+                    if ep.get('still_path'):
+                        ep_still_map[(it['tmdb_id'], it['season'], ep_num)] = ep['still_path']
         except Exception:
             pass
 
@@ -3387,6 +3387,18 @@ def _view_trakt_my_calendar():
             if not fanart_url and details.get('backdrop_path'):
                 fanart_url = f"{BACKDROP_BASE}{details['backdrop_path']}"
 
+        # Hero clearlogo from metadata cache (no extra requests).
+        logo_url = ''
+        try:
+            logo_url = (_logo_from_details(cached)
+                        or _logo_from_details(details))
+            if not logo_url:
+                _logo_type = 'movie' if it['media_type'] == 'movie' else 'tv'
+                logo_url = _logo_from_details(
+                    _get_cached_details(it['tmdb_id'], _logo_type))
+        except Exception:
+            logo_url = ''
+
         if it['media_type'] == 'movie':
             movie_year = str(it['air_date'])[:4] if it['air_date'] else ''
             display_title = f'{it["title"]} ({movie_year})' if movie_year else it['title']
@@ -3394,7 +3406,10 @@ def _view_trakt_my_calendar():
             if cal_date:
                 label += f' [COLOR {date_color}] • [B]{cal_date}[/B][/COLOR]'
             li = xbmcgui.ListItem(label=label)
-            li.setProperty('cal_diff', str(diff))
+            set_calendar_props(
+                li, diff,
+                cal_date=str(it['air_date'])[:10] if it['air_date'] else '',
+                tile=False)
             movie_plot = ''
             if cached:
                 movie_plot = cached.get('overview', '') or ''
@@ -3402,11 +3417,16 @@ def _view_trakt_my_calendar():
                 movie_plot = it['plot']
             if not movie_plot and details:
                 movie_plot = details.get('overview', '') or ''
+            movie_plot = calendar_motto_plot(movie_plot, cached or details or {})
             set_metadata(li, {'mediatype': 'movie', 'title': it['title'], 'plot': movie_plot},
                          unique_ids={'tmdb': it['tmdb_id']}, watched_info=_wp_is_mw(it['tmdb_id']))
             art = {'icon': TRAKT_ICON, 'thumb': poster_url or TRAKT_ICON}
             if poster_url: art['poster'] = poster_url
             if fanart_url: art['fanart'] = fanart_url
+            if logo_url:
+                art['clearlogo'] = logo_url
+                art['tvshow.clearlogo'] = logo_url
+                art['logo'] = logo_url
             li.setArt(art)
             cm = _get_full_context_menu(it['tmdb_id'], 'movie', it['title'], year=movie_year)
             if cm: li.addContextMenuItems(cm)
@@ -3418,8 +3438,7 @@ def _view_trakt_my_calendar():
             ep_title = it['ep_title']
             if not ep_title or ep_title.strip().upper() in ('TBA', 'TBD', 'TO BE ANNOUNCED'):
                 ep_title = ep_title_map.get((it['tmdb_id'], it['season'], it['episode']), '') or ep_title
-            # Difuzat AZI: numele serialului + eticheta, galben bold.
-            # Numele episodului rmane lavanda FFCCCCFF (standardul din toate listele).
+            # Aired today: show name + label bold yellow; episode name lavender.
             _today = (diff == 0)
             _tclr = 'yellow' if _today else provider_color('trakt')
             _dclr = 'yellow' if _today else date_color
@@ -3434,18 +3453,33 @@ def _view_trakt_my_calendar():
                 else:
                     label += f' [COLOR {_dclr}] • [B]{cal_date}[/B][/COLOR]'
             li = xbmcgui.ListItem(label=label)
-            li.setProperty('cal_diff', str(diff))
+            set_calendar_props(
+                li, diff,
+                cal_date=str(it['air_date'])[:10] if it['air_date'] else '',
+                season=it['season'], episode=it['episode'],
+                episode_title=ep_title)
             ep_plot = ep_overview_map.get((it['tmdb_id'], it['season'], it['episode']), '') or it['plot']
             if not ep_plot and cached:
                 ep_plot = cached.get('overview', '') or ''
             if not ep_plot and details:
                 ep_plot = details.get('overview', '') or ''
+            ep_plot = calendar_motto_plot(ep_plot, cached or details or {})
             set_metadata(li, {'mediatype': 'episode', 'title': ep_title, 'tvshowtitle': it['title'],
                               'season': it['season'], 'episode': it['episode'], 'plot': ep_plot},
                          unique_ids={'tmdb': it['tmdb_id']}, watched_info=_wp_is_epw(it['tmdb_id'], it['season'], it['episode']))
-            art = {'icon': TRAKT_ICON, 'thumb': poster_url or TRAKT_ICON}
+            still = ep_still_map.get((it['tmdb_id'], it['season'], it['episode']), '')
+            still_url = f"{IMG_BASE}{still}" if still else ''
+            art = {'icon': TRAKT_ICON,
+                   'thumb': still_url or fanart_url or poster_url or TRAKT_ICON}
+            if still_url or fanart_url:
+                art['landscape'] = still_url or fanart_url
             if poster_url: art['poster'] = poster_url
             if fanart_url: art['fanart'] = fanart_url
+            if logo_url:
+                # Show clearlogo (hero shows it on the episode card).
+                art['clearlogo'] = logo_url
+                art['tvshow.clearlogo'] = logo_url
+                art['logo'] = logo_url
             li.setArt(art)
             cm = calendar_context_menu(_get_full_context_menu(it['tmdb_id'], 'episode', it['title'], season=it['season'], episode=it['episode']),
                                        'episode', it['tmdb_id'], it['title'], it['season'], it['episode'],
@@ -3495,7 +3529,7 @@ def trakt_calendar_menu(params):
 
 
 def trakt_calendar(params):
-    from resources.lib.api.tmdb_api import render_from_fast_cache, get_fast_cache, set_fast_cache, add_directory, get_tmdb_item_details, TMDbmovies_ICON, prefetch_metadata_parallel, get_smart_season_details
+    from resources.lib.api.tmdb_api import render_from_fast_cache, get_fast_cache, set_fast_cache, add_directory, get_tmdb_item_details, TMDbmovies_ICON, prefetch_metadata_parallel, get_smart_season_details, tmdb_calendar_episode_images, calendar_motto_plot
     from resources.lib.core.config import PAGE_LIMIT, calendar_localized_label
     import datetime
 
@@ -3507,7 +3541,8 @@ def trakt_calendar(params):
     days = int(params.get('days', '30'))
     is_movie = '/movies' in calendar_type or calendar_type.startswith('my/movies')
 
-    cache_key = f"trakt_calendar_{calendar_type}_{page}"
+    # v2: rows now also carry the calendar properties through the fast cache.
+    cache_key = f"trakt_calendar_{calendar_type}_{page}_v2"
     try:
         if ADDON.getSetting('show_air_time') == 'true':
             cache_key += "_airtime"
@@ -3608,7 +3643,7 @@ def trakt_calendar(params):
             show_title = item.get('show_title', item.get('name', ''))
             ep_num = int(item.get('ep_num', 0))
             season_num = int(item.get('season_num', 0))
-            ep_title = item.get('ep_title', '')
+            ep_title = clean_episode_name(item.get('ep_title', ''))
             if not ep_title or ep_title.strip().upper() in ('TBA', 'TBD', 'TO BE ANNOUNCED'):
                 try:
                     if tv_id and season_num:
@@ -3642,11 +3677,10 @@ def trakt_calendar(params):
                         _at = _to_local_time(item.get('first_aired_raw', '') or '') if _air_on else ''
                     except:
                         _at = ''
+                    if _at and not (diff_d > 0 or air_time_ahead(_at)):
+                        _at = ''
                     _at_suffix = f' • {_at}' if _at else ''
-                    if 0 <= diff_d <= 1:
-                        label = calendar_localized_label(diff_d, ad)
-                    else:
-                        label = _fmt_dmy(ad)
+                    label = calendar_relative_label(diff_d)
                     # Difuzat AZI: numele + eticheta, galben bold.
                     _dclr = 'yellow' if diff_d == 0 else 'white'
                     date_label = f"[B][COLOR {_dclr}]({label}{_at_suffix})[/COLOR][/B]"
@@ -3667,6 +3701,7 @@ def trakt_calendar(params):
                 pp = details.get('poster_path', '')
                 if pp:
                     poster = f"https://image.tmdb.org/t/p/w500{pp}"
+            overview = calendar_motto_plot(overview, details or {})
 
             info = {
                 'mediatype': 'tvshow',
@@ -3684,10 +3719,35 @@ def trakt_calendar(params):
             url_params = _sel_info or {'mode': 'details', 'tmdb_id': tv_id, 'type': 'tv', 'title': show_title}
             url = plugin_url(url_params)
             li = xbmcgui.ListItem(display_label)
-            li.setArt({'icon': poster, 'thumb': poster, 'poster': poster})
+            _cal_diff = 0
+            try:
+                _cal_diff = int(diff_d)
+            except Exception:
+                _cal_diff = 0
+            set_calendar_props(
+                li, _cal_diff,
+                cal_date=str(air_date) if air_date else '',
+                note=calendar_relative_label(_cal_diff),
+                season=season_num, episode=ep_num,
+                episode_title=ep_title)
+            _thumb, _landscape = tmdb_calendar_episode_images(
+                tv_id, season_num, ep_num, poster, '')
+            _art = {'icon': poster, 'thumb': _thumb or poster, 'poster': poster}
+            if _landscape:
+                _art['landscape'] = _landscape
+            try:
+                from resources.lib.api.tmdb_api import _logo_from_details as _logo_for
+                _logo = _logo_for(details)
+            except Exception:
+                _logo = ''
+            if _logo:
+                _art['clearlogo'] = _logo
+                _art['tvshow.clearlogo'] = _logo
+                _art['logo'] = _logo
+            li.setArt(_art)
             try:
                 _tag = li.getVideoInfoTag()
-                _tag.setMediaType('tvshow')
+                _tag.setMediaType('episode')
                 _tag.setTitle(str(display_label))
                 _tag.setTVShowTitle(str(show_title))
                 if ep_num:
@@ -3737,6 +3797,18 @@ def trakt_calendar(params):
 
     final_cache = []
     for i in cache_list:
+        # Fast cache rebuilds plain ListItems: keep calendar properties.
+        _props = {}
+        _li = i.get('li')
+        for _k in ('cal_row', 'cal_diff', 'cal_note', 'cal_note_color',
+                   'cal_tag', 'cal_tag_color', 'cal_date', 'tile_label',
+                   'tile_label_color', 'episode_type'):
+            try:
+                _v = _li.getProperty(_k) if _li is not None else ''
+            except Exception:
+                _v = ''
+            if _v:
+                _props[_k] = _v
         final_cache.append({
             'label': i['li'].getLabel() if 'li' in i else i['label'],
             'url': i['url'],
@@ -3745,7 +3817,8 @@ def trakt_calendar(params):
             'info': i['info'],
             'cm': i['cm_items'],
             'resume_time': i.get('resume_time', 0),
-            'total_time': i.get('total_time', 0)
+            'total_time': i.get('total_time', 0),
+            'properties': _props
         })
     set_fast_cache(cache_key, final_cache)
 

@@ -69,9 +69,7 @@ class TorrServerPlayerMonitor(xbmc.Player):
 
     def onPlayBackStopped(self):
         self._is_torrserver = False
-        # NU stergem hash-ul aici! TorrServer hang-este pe HEAD `&play` 
-        # cand hash-ul lipseste → CCurlFile::Stat timeout 20s → freeze 40s.
-        # Hash-ul e sters in `setup()` la urmatorul episod.
+        # Never drop the hash here (HEAD &play hangs without it, 40s freeze).
 
     def onPlayBackEnded(self):
         self._is_torrserver = False
@@ -360,8 +358,7 @@ def _episode_name_score(name, season, episode):
                 last = int(m.group(3)) if m.group(3) else first
             except (TypeError, ValueError):
                 continue
-            # interval doar cand e crescator si apropiat (E11E12 / E11-12);
-            # "S08E12 1080p" nu trebuie citit ca interval 12..10
+            # Range only if increasing and adjacent (E11E12), not 'S08E12 1080p'.
             if last < first or last - first > 5:
                 last = first
             if first <= episode <= last:
@@ -472,10 +469,7 @@ def _worker_phase1(ts, magnet_uri, item_info, ui_window, platform, title, poster
         if ce.is_set():
             return
         is_file_upload = False
-        # .torrent raw disponibil (ex. SeedPool trimite bytes la scraping)?
-        # Upload DIRECT = TorrServer are fisierele instant, fara BEP-9
-        # (schimbul de metadata pe magnet pur poate bloca indefinit chiar si
-        # cu peers conectati la trackerul privat).
+        # Raw .torrent available: upload direct (no BEP-9 metadata exchange).
         if torrent_b64 and magnet_uri.startswith('magnet:'):
             try:
                 import base64
@@ -518,9 +512,7 @@ def _worker_phase1(ts, magnet_uri, item_info, ui_window, platform, title, poster
         candidates = [f for f in files
                       if any(f.get('path', '').lower().endswith(e) for e in _VIDEO_EXT)]
         if not candidates:
-            # Torrent FARA niciun fisier video (ex. doar .exe/.scr) = sursa fake.
-            # Esuam devreme ca playerul sa sursa urmatoarea / sa redeschida sursele,
-            # nu sa incercam demuxer pe un executabil ("error probing input format").
+            # No video file (only .exe/.scr): fake source, fail early.
             log("Worker: torrentul nu are niciun fisier video (%d fisiere: %s) - sursa invalida/fake, skip"
                 % (len(files), ', '.join(f.get('path', '')[:40] for f in files[:3])))
             return

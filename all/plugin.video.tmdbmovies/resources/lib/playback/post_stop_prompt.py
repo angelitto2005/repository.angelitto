@@ -131,8 +131,7 @@ def _tick():
     window = xbmcgui.Window(10000)
     if not window.getProperty(NUDGE_PROP):
         return
-    # Semnalul se stinge INAINTE de citire: un singur consumator, iar o eroare
-    # mai jos nu lasa semnalul aprins pentru totdeauna.
+    # Signal cleared before reading (single consumer, no stuck flag).
     window.clearProperty(NUDGE_PROP)
     payload = _read_and_remove(_path())
     reason = None
@@ -155,9 +154,7 @@ def _tick():
             reason = 'cerere goala'
     if reason:
         _log('prompt sarit (%s)' % reason)
-        # Invocarea nu mai stinge garda cind a trimis o cerere; daca cererea
-        # moare aici, o stingem noi, altfel watched_provider nu mai randeaza
-        # nimic 120s.
+        # If the request dies here, clear the guard ourselves.
         try:
             window.clearProperty(BINGE_PROP)
         except Exception:
@@ -213,15 +210,12 @@ def _run_binge(info):
     n_info = info.get('n_info') or {}
     if not n_info:
         return False
-    # Import stringe modulele grele (player.py) - le are deja service-ul din
-    # warm-import, iar daca nu, se platesc o singura data, in threadul asta.
+    # Heavy imports paid once here (service warm-import usually has them).
     from resources.lib.playback.player import AutoPlayWindow, _show_modal_abortable
     from resources.lib.core.utils import plugin_url
 
     _wait_for_refresh()
-    # Aceeasi garda ca inainte: nu deschidem peste un GUI care inca isi
-    # re-initializeaza fereastra media. Bucla e plafonata (2s) si ruleaza in
-    # service, deci nu mai tine nicio invocare.
+    # Never open over a re-initializing media window (capped 2s loop).
     for _ in range(20):
         try:
             if not xbmc.getCondVisibility('System.HasModalDialog') \
@@ -264,8 +258,7 @@ def _run_binge(info):
             'prev_ctx': json.dumps(prev.get('ctx') or {}),
         })
     else:
-        # "Choose Source" deschide fereastra surselor: fara no_auto intra
-        # oricum pe autoplay si ignora alegerea.
+        # Choose Source needs no_auto (autoplay would ignore the pick).
         params['no_auto'] = '1'
     url = plugin_url(params)
     try:

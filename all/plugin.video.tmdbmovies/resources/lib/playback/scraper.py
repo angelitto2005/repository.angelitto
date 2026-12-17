@@ -16,14 +16,11 @@ import urllib3
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 
-# === SESSION POOLING PENTRU PERFORMANTA ===
-# Refoloseste conexiunile TCP in loc sa creeze una noua pentru fiecare request
+# Session pooling (reuse TCP connections).
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-# =============================================================================
-# CONSTANTE GLOBALE
-# =============================================================================
+# Global constants.
 MAX_WORKERS = 10  # Numarul maxim de thread-uri paralele
 
 def get_session():
@@ -59,10 +56,7 @@ def get_shared_session():
     return _global_session
 
 
-# --- HELPERE ---
-# =============================================================================
-# LOGGING CU VERIFICARE SETARI
-# =============================================================================
+# Helpers: settings-gated logging.
 _debug_cache = None
 
 def _is_debug_enabled():
@@ -99,12 +93,9 @@ def get_external_ids(content_type, tmdb_id):
     url = f"{BASE_URL}/{content_type}/{tmdb_id}/external_ids?api_key={API_KEY}"
     return get_json(url)
 
-# =============================================================================
-# HELPER PENTRU CONSTRUIREA URL-URILOR CU HEADERE (IMPORTANT!)
-# =============================================================================
+# URL-with-headers builder helper.
 
-# UA fix pentru AIO/Stremio/Debrid playback URLs — folosit in loc de get_random_ua()
-# pentru a permite reutilizarea conexiunilor HTTP (acelasi UA de fiecare data)
+# Fixed UA for AIO/Stremio/Debrid URLs (connection reuse).
 _AIO_UA_HEADERS = "User-Agent=Mozilla%2F5.0+%28Linux%3B+Android+13%3B+M2101K6G%29+AppleWebKit%2F537.36+%28KHTML%2C+like+Gecko%29+Chrome%2F120.0.0.0+Mobile+Safari%2F537.36&Connection=keep-alive"
 
 def build_stream_url(url, referer=None, origin=None, user_agent=None):
@@ -189,9 +180,7 @@ def _get_quality_from_res(res_val):
     return 'SD'
 
 
-# =============================================================================
-# FILTRARE CALITATE - PENTRU UI (NU PENTRU CAUTARE!)
-# =============================================================================
+# Quality filtering (for UI, not search).
 
 def _get_quality_priority(quality_str):
     """
@@ -233,8 +222,7 @@ def _normalize_quality(quality_str):
         return 'SD'
 
 
-# Tipul sursei pentru filtrul de calitate si pentru limita pe categorie.
-# 'web' simplu e tratat ca WEB-DL (nu e rip); WEBRip are regula lui inainte.
+# Source type for quality filter/category cap ('web' counts as WEB-DL).
 _SOURCE_KIND_RULES = (
     ('remux', re.compile(r'\b(?:bd)?remux\b', re.I)),
     ('bluray', re.compile(r'\b(?:blu-?ray|bdrip|brrip)\b', re.I)),
@@ -331,9 +319,7 @@ def filter_streams_for_display(streams):
     except: exclude_dv = False
     try: exclude_hdr = ADDON.getSetting('exclude_hdr') == 'true'
     except: exclude_hdr = False
-    # Source Priority (Sorting): la optiunile 1+ (grup-major) lista e deja sortata
-    # de sort_streams_by_quality — nu o mai re-sortam dupa calitate (stable sort-ul
-    # vechi facea calitatea cheie primara si grupurile doar tiebreaker).
+    # Group-major options: list already quality-sorted, do not re-sort.
     try: sort_opt = int(ADDON.getSetting('source_sorting') or '0')
     except: sort_opt = 0
     try: quality_filter = int(ADDON.getSetting('quality_filter') or '0')
@@ -447,9 +433,7 @@ def get_quality_stats(streams):
     return stats
 
 
-# =============================================================================
-# SCRAPERS
-# =============================================================================
+# Scrapers.
 
 
 
@@ -498,9 +482,7 @@ def scrape_sooti(imdb_id, content_type, season=None, episode=None):
                             raw_name = s.get('name', '')
                             raw_title = s.get('title', '')
                             
-                            # =================================================
-                            # 1. EXTRAGE CALITATEA
-                            # =================================================
+                            # 1. Extract quality.
                             quality = None
                             
                             # 1.1 Campul 'resolution' direct
@@ -553,9 +535,7 @@ def scrape_sooti(imdb_id, content_type, season=None, episode=None):
                             if not quality:
                                 quality = 'SD'
                             
-                            # =================================================
-                            # 2. EXTRAGE SURSA INTERNA (UHDMovies, MoviesDrive, etc)
-                            # =================================================
+                            # 2. Extract inner source.
                             source_provider = ""
                             
                             # 2.1 Din title dupa ultimul "|"
@@ -582,9 +562,7 @@ def scrape_sooti(imdb_id, content_type, season=None, episode=None):
                                     }
                                     source_provider = provider_map.get(provider_part, provider_part.title())
                             
-                            # =================================================
-                            # 3. EXTRAGE SIZE
-                            # =================================================
+                            # 3. Extract size.
                             size = s.get('size', '')
                             if not size or size == 'null' or size == 'Unknown':
                                 size_match = re.search(r'💾\s*([\d.]+\s*(?:GB|MB|TB))', raw_title, re.IGNORECASE)
@@ -600,9 +578,7 @@ def scrape_sooti(imdb_id, content_type, season=None, episode=None):
                                 if re.match(r'^\d+\.?\d*(GB|MB|TB)$', size, re.IGNORECASE):
                                     size = re.sub(r'(\d)(GB|MB|TB)', r'\1 \2', size, flags=re.IGNORECASE)
                             
-                            # =================================================
-                            # 4. EXTRAGE FILENAME
-                            # =================================================
+                            # 4. Extract filename.
                             filename = s.get('behaviorHints', {}).get('filename', '')
                             if not filename:
                                 filename = s.get('fullTitle', '')
@@ -614,10 +590,7 @@ def scrape_sooti(imdb_id, content_type, season=None, episode=None):
                             
                             filename = re.sub(r'[🇬🇧🇮🇳🇺🇸💾🔗]', '', filename).strip()
                             
-                            # =================================================
-                            # 5. CONSTRUIESTE OBIECTUL STREAM
-                            # IMPORTANT: Punem source_provider ca camp SEPARAT!
-                            # =================================================
+                            # 5. Build stream object (source_provider separate field).
                             stream_obj = {
                                 'name': 'Sootio',  # Doar alias-ul principal
                                 'url': build_stream_url(url),
@@ -643,10 +616,7 @@ def scrape_sooti(imdb_id, content_type, season=None, episode=None):
     
     return None
 
-# =============================================================================
-# =============================================================================
-# SCRAPER VIDLINK
-# =============================================================================
+# VidLink scraper.
 def scrape_vidlink(imdb_id, content_type, season=None, episode=None, title_query=None, year_query=None):
     if ADDON.getSetting('use_vidlink') == 'false': return None
     tmdb_id = _get_tmdb_id_internal(imdb_id)
@@ -698,9 +668,7 @@ def scrape_vidlink(imdb_id, content_type, season=None, episode=None, title_query
         return None
 
 
-# =============================================================================
-# SCRAPER VSEMBED (PlayIMDb) - IFRAME CHAIN RESOLVER (JS BYPASS)
-# =============================================================================
+# VsEmbed (PlayIMDb) iframe-chain resolver.
 def scrape_vsembed(imdb_id, content_type, season=None, episode=None, title_query=None, year_query=None):
     if ADDON.getSetting('use_vsembed') == 'false': return None
     if not imdb_id or not str(imdb_id).startswith('tt'): return None
@@ -789,10 +757,7 @@ def scrape_vsembed(imdb_id, content_type, season=None, episode=None, title_query
         return []
 
 
-# =============================================================================
-# SCRAPER VIDEASY (UNIFICAT SI IMBUNATATIT)
-# Inlocuieste atat scrape_fmovies, cat si scrape_videasy
-# =============================================================================
+# Videasy scraper (unified; replaces fmovies + videasy).
 def scrape_videasy(imdb_id, content_type, season=None, episode=None, title_query=None, year_query=None):
     if ADDON.getSetting('use_videasy') == 'false':
         return None
@@ -899,9 +864,7 @@ def scrape_videasy(imdb_id, content_type, season=None, episode=None, title_query
     return streams if streams else None
 
 
-# =============================================================================
-# SCRAPER CINEBY (Videasy network extended servers)
-# =============================================================================
+# Cineby scraper (Videasy extended servers).
 def scrape_cineby(imdb_id, content_type, season=None, episode=None, title_query=None, year_query=None):
     if ADDON.getSetting('use_cineby') == 'false':
         return None
@@ -999,13 +962,7 @@ def scrape_cineby(imdb_id, content_type, season=None, episode=None, title_query=
     return streams if streams else None
 
 
-# =============================================================================
-# SCRAPER PEACHIFY was removed — replaced by CineFreak
-# SCRAPER FIBWATCH was removed — replaced by CineFreak
-# =============================================================================
-# =============================================================================
-# SCRAPER NETMIRROR (net52.cc mobile API + verificare t_hash_t)
-# =============================================================================
+# NetMirror scraper (net52.cc mobile API).
 _NM_BASE = "https://net52.cc"
 _NM_APP_UA = "Mozilla/5.0 (Linux; Android 12; RMX2117 Build/SP1A.210812.016; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/147.0.7727.55 Mobile Safari/537.36 /OS.Gatu v3.0"
 _NM_PLAY_UA = "Mozilla/5.0 (Linux; Android 13; Pixel 5 Build/TQ3A.230901.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/149.0.7827.91 Safari/537.36 /OS.Gatu v3.0"
@@ -1566,10 +1523,7 @@ def scrape_netmirror(imdb_id, content_type, season=None, episode=None, title_que
     return None
 
 
-# =============================================================================
-# =============================================================================
-# SCRAPER VIDMODY (Strict Timeout Fix)
-# =============================================================================
+# VidMody scraper (strict timeouts).
 def scrape_vidmody(imdb_id, content_type, season=None, episode=None, title_query=None, year_query=None):
     if ADDON.getSetting('use_vidmody') == 'false': return None
     if not imdb_id or not str(imdb_id).startswith('tt'): return None
@@ -1599,9 +1553,7 @@ def scrape_vidmody(imdb_id, content_type, season=None, episode=None, title_query
     return None
 
 
-# =============================================================================
-# SCRAPER MOVIEBLAST (HMAC-SHA256 Token Auth)
-# =============================================================================
+# MovieBlast scraper (HMAC-SHA256 token auth).
 def scrape_movieblast(imdb_id, content_type, season=None, episode=None, title_query=None, year_query=None):
     if ADDON.getSetting('use_movieblast') == 'false': return None
     tmdb_id = _get_tmdb_id_internal(imdb_id)
@@ -1681,9 +1633,7 @@ def scrape_movieblast(imdb_id, content_type, season=None, episode=None, title_qu
         return None
 
 
-# =============================================================================
-# SCRAPER MOVIEBOX (CU REZOLVARE DE REDIRECT)
-# =============================================================================
+# MovieBox scraper (redirect resolving).
 def scrape_moviebox(imdb_id, content_type, season=None, episode=None, title_query=None, year_query=None):
     if ADDON.getSetting('use_moviebox') == 'false': return None
     tmdb_id = _get_tmdb_id_internal(imdb_id)
@@ -1717,16 +1667,9 @@ def scrape_moviebox(imdb_id, content_type, season=None, episode=None, title_quer
             # --- AICI ESTE MAGIA: REZOLVAREA REDIRECT-ULUI ---
             resolved_url = None
             try:
-                # log(f"[MOVIEBOX] Resolving redirect for: {proxy_url}")
-                # Folosim o cerere HEAD pentru eficienta - nu descarcam tot continutul, doar header-ele
-                # allow_redirects=True este implicit, dar il punem pentru claritate
-                # stream=True ajuta la a nu citi tot corpul in memorie
-                # Este important sa folosim o sesiune noua sau una curata pentru a evita conflictele de cookie-uri
-                # Dar vom incerca cu sesiunea partajata initial.
+                # HEAD request (headers only, no body download).
                 
-                # In loc de o sesiune noua, folosim direct libraria requests pentru a fi siguri
-                # ca nu avem header-e conflictuale de la sesiunea anterioara.
-                # Cererea GET este uneori mai fiabila decat HEAD pentru servere prost configurate.
+                # Fresh requests call (no stale session headers); GET beats HEAD sometimes.
                 with requests.get(proxy_url, headers={'User-Agent': 'Nuvio/1.0'}, stream=True, timeout=10, allow_redirects=True) as res:
                     # Dupa ce toate redirect-urile s-au terminat, `res.url` va contine URL-ul final
                     resolved_url = res.url
@@ -1768,8 +1711,7 @@ def scrape_moviebox(imdb_id, content_type, season=None, episode=None, title_quer
         log(f"[MOVIEBOX] Scraper Error: {e}\n{traceback.format_exc()}")
         return None
 
-# SCRAPER ONLYKDRAMA (FilePress + AJAX)
-# =============================================================================
+# OnlyKDrama scraper (FilePress + AJAX).
 def scrape_onlykdrama(imdb_id, content_type, season=None, episode=None, title_query=None, year_query=None):
     if ADDON.getSetting('use_onlykdrama') == 'false': return None
     if not title_query: return None
@@ -1821,9 +1763,7 @@ def scrape_onlykdrama(imdb_id, content_type, season=None, episode=None, title_qu
 
 
 
-# =============================================================================
-# SCRAPER HDHUB4U (V10 - UNIVERSAL RECURSIVE & NAMING FIX)
-# =============================================================================
+# HDHub4u scraper (recursive).
 
 _hdhub_base_cache = {'url': None, 'ts': 0.0}
 
@@ -1851,8 +1791,7 @@ def _get_hdhub_base_url():
     ]
 
     try:
-        # Formula din JS: (Year*1000000) + (Month*10000) + (Day*100) + Hour + 1
-        # tm_mon din Python e 1-based, identic cu getMonth()+1 din JS
+        # JS formula; Python tm_mon is already 1-based like getMonth()+1.
         t = time.gmtime()
         seed = (t.tm_year * 1000000) + (t.tm_mon * 10000) + (t.tm_mday * 100) + t.tm_hour + 1
 
@@ -1888,16 +1827,13 @@ def _get_hdhub_base_url():
     except Exception:
         pass
 
-    # 3. Fallback HARDCODED (ultima solutie) — cache scurt (15 min) ca API-ul
-    #    sa fie re-incercat curand daca era doar o cadere temporara
+    # 3. Hardcoded fallback (short 15-min cache).
     _hdhub_base_cache['url'] = "https://new4.hdhub4u.cl"
     _hdhub_base_cache['ts'] = now - 9900
     return _hdhub_base_cache['url']
 
 
-# =============================================================================
-# SCRAPER HDHUB4U (V15 - ADDED MISSING DOMAINS + BRANCH LABEL)
-# =============================================================================
+# HDHub4u scraper (extra domains).
 
 def _extract_quality_from_string(text):
     """
@@ -1922,10 +1858,7 @@ def _extract_quality_from_string(text):
         return 'SD'
     # =======================================================================
     
-    # =================================================================
-    # METODA 1 (PRIORITARA): Cauta AN.CALITATE sau AN-CALITATE
-    # Exemplu: "2025.720p" sau "2025-1080p" sau "2025.4K"
-    # =================================================================
+    # Method 1: YEAR.QUALITY or YEAR-QUALITY.
     
     # Capteaza ce vine IMEDIAT dupa an (primul segment)
     after_year_match = re.search(r'(?:19|20)\d{2}[\.\-\s_]+([^\.\-\s_]+)', t)
@@ -1953,9 +1886,7 @@ def _extract_quality_from_string(text):
             # log(f"[QUALITY] Found 4K after year")
             return '4K'
     
-    # =================================================================
-    # METODA 2 (FALLBACK): Cauta oriunde in text — ordine descrescatoare
-    # =================================================================
+    # Method 2: anywhere in text, descending quality.
     
     if '2160p' in t:
         return '4K'
@@ -1974,8 +1905,7 @@ def _extract_quality_from_string(text):
         # log(f"[QUALITY] Fallback: found 360p in text")
         return '360p'
     
-    # 4K DOAR daca nu e precedat de litera (evita DS4K, HDR4K, SDR4K)
-    # Pattern: spatiu/punct/inceput + 4k + non-litera
+    # 4K only when not preceded by a letter (avoid DS4K/HDR4K).
     if re.search(r'(?:^|[\.\-\s_])4k(?:$|[\.\-\s_])', clean_t):
         return '4K'
     
@@ -2093,9 +2023,7 @@ def _identify_host_from_url(url):
         return 'Direct'
 
 
-# =============================================================================
-# HELPER: Verifica daca URL-ul e stream direct (nu intermediar)
-# =============================================================================
+# Helper: direct stream URL check.
 
 def _is_direct_video_url(url):
     """
@@ -2206,9 +2134,7 @@ def _resolve_intermediate_url(url, timeout=8):
         return None
 
 
-# =============================================================================
-# REZOLVARE BUZZSERVER (redirect cu ?download=1)
-# =============================================================================
+# BuzzServer resolving (?download=1 redirect).
 
 def _resolve_buzzserver_url(url, timeout=10):
     """
@@ -2254,9 +2180,7 @@ def _resolve_buzzserver_url(url, timeout=10):
         return url  # return original on error
 
 
-# =============================================================================
-# PROCESOR GDFLIX PAGES
-# =============================================================================
+# GDFlix page processor.
 
 def _process_gdflix_page(url, quality_label, title_label, branch_label):
     """
@@ -2281,8 +2205,7 @@ def _process_gdflix_page(url, quality_label, title_label, branch_label):
         # === NOU: Extragere Nume Real Fisier ===
         name_match = re.search(r'Name\s*:\s*([^<]+)', html, re.I)
         filename = name_match.group(1).strip() if name_match else title_label
-        # log(f"[DEBUG-MKV] GDFlix filename match: {filename}")
-        # ======================================
+        # GDFlix filename match (debug log above).
         
         # Extrage titlu din pagina
         page_title = title_label
@@ -2298,9 +2221,7 @@ def _process_gdflix_page(url, quality_label, title_label, branch_label):
         if not quality_label or quality_label == 'SD':
             quality_label = _extract_quality_from_string(page_title) or 'SD'
         
-        # =========================================================
-        # EXTRAGE MARIMEA - GDFlix V3 (FIX pentru 872.27MB fara spatiu)
-        # =========================================================
+        # Extract size (GDFlix; handles '872.27MB' without space).
         page_size = ""
         
         # Pattern 1: list-group-item...>Size : 872.27MB</li> (FARA spatiu)
@@ -2348,9 +2269,7 @@ def _process_gdflix_page(url, quality_label, title_label, branch_label):
         
         seen_urls = set()
         
-        # =========================================================
-        # EXCLUDE GOOGLE
-        # =========================================================
+        # Exclude Google.
         google_patterns = ['googleusercontent.com', 'googlevideo.com', 'photos.google.com']
         
         # 1. CLOUD DOWNLOAD R2 (pub-*.r2.dev)
@@ -2397,10 +2316,7 @@ def _process_gdflix_page(url, quality_label, title_label, branch_label):
             })
             log(f"[GDFLIX-PAGE] ✓ Instant: {instant_url[:60]}...")
         
-        # =========================================================
-        # 3. PIXELDRAIN
-        # =========================================================
-        # Pattern pentru iframe
+        # 3. PixelDrain (iframe pattern).
         pd_iframe = re.search(r'src=["\']https://pixeldrain\.dev/u/([a-zA-Z0-9]+)\?embed["\']', html, re.IGNORECASE)
         if pd_iframe:
             pd_id = pd_iframe.group(1)
@@ -2442,9 +2358,7 @@ def _process_gdflix_page(url, quality_label, title_label, branch_label):
                 })
                 log(f"[GDFLIX-PAGE] ✓ PixelDrain (href): {api_url}")
         
-        # =========================================================
-        # 4. EXTRACTOR GENERIC PENTRU ALTE TIPURI DE SERVER
-        # =========================================================
+        # 4. Generic extractor for other servers.
         all_gd_links = re.findall(r'href=["\'](https?://[^"\']+)["\']', html, re.IGNORECASE)
         generic_hosts = [
             'fsl-buckets', 'fsl-lover', 'fsl.gdboka', 'gdboka',
@@ -2499,9 +2413,7 @@ def _is_video_url(url):
     
     url_lower = url.lower()
     
-    # =================================================================
-    # EXCLUDERE PAGINI INTERMEDIARE (NU SUNT STREAMURI!)
-    # =================================================================
+    # Exclude intermediate pages (not streams).
     intermediate_pages = [
         'gofile.io/d/',           # GoFile download pages
         'gdflix.dev/file/',       # GDFlix v1
@@ -2549,9 +2461,7 @@ def _is_video_url(url):
                                       '.woff', '.woff2', '.ttf', '.eot', '.ico']):
         return False
     
-    # =================================================================
-    # STREAMURI DIRECTE CUNOSCUTE
-    # =================================================================
+    # Known direct streams.
     
     # Verifica extensii video directe
     video_extensions = ['.mkv', '.mp4', '.avi', '.mov', '.webm', '.m3u8', '.ts']
@@ -2619,9 +2529,7 @@ def _resolve_hdhub_redirect(url, depth=0, parent_title=None, branch_label=None):
     
     url_lower = url.lower()
     
-    # =================================================================
-    # EXCLUDERE DOMENII PROBLEMATICE
-    # =================================================================
+    # Exclude problematic domains.
     blocked_domains = [
         'gadgetsweb',
         'googletagmanager.com', 'google-analytics.com', 'gtag/js',
@@ -2671,9 +2579,7 @@ def _resolve_hdhub_redirect(url, depth=0, parent_title=None, branch_label=None):
             
             return [(host, url, parent_title, q, branch_label)]
     
-    # =================================================================
-    # DOMENII WRAPPER
-    # =================================================================
+    # Wrapper domains.
     wrapper_domains = [
         'hubdrive', 'hubstream', 'drive', 'hubcloud', 'katmovie', 
         'gamerxyt', 'cryptoinsights', 'hblinks', 'inventoryidea', 'hubcdn', 
@@ -2715,9 +2621,7 @@ def _resolve_hdhub_redirect(url, depth=0, parent_title=None, branch_label=None):
                 if len(raw_fn) > 10: current_title = raw_fn
             # =======================================================
             
-            # =================================================================
-            # VCLOUD SPECIAL: Extrage URL din JavaScript "var url = '...'"
-            # =================================================================
+            # VCloud: URL from JS var url.
             if 'vcloud.zip' in url_lower or 'vcloud.zip' in final_url.lower():
                 js_url_match = re.search(r"var\s+url\s*=\s*['\"]([^'\"]+)['\"]", content)
                 if js_url_match:
@@ -2774,9 +2678,7 @@ def _resolve_hdhub_redirect(url, depth=0, parent_title=None, branch_label=None):
                     r2 = s.get(url, headers=headers, timeout=12, verify=False, allow_redirects=True)
                     content = r2.text
 
-            # =========================================================
-            # EXTRACTOR GENERIC
-            # =========================================================
+            # Generic extractor.
             
             def add_found(link):
                 if link in seen_urls:
@@ -2854,9 +2756,7 @@ def _resolve_hdhub_redirect(url, depth=0, parent_title=None, branch_label=None):
                 for match in matches:
                     add_found(match)
 
-            # =========================================================
-            # NEXT HOP PATTERNS
-            # =========================================================
+            # Next-hop patterns.
             next_hop_patterns = [
                 r'href=["\'](https?://[^"\']*hubcloud[^"\']*/drive/[^"\']*)["\']',
                 r'href=["\'](https?://[^"\']*vcloud\.zip[^"\']+)["\']',
@@ -2908,9 +2808,7 @@ def _resolve_hdhub_redirect(url, depth=0, parent_title=None, branch_label=None):
     return unique_results
 
 
-# =============================================================================
-# SCRAPER HDHUB4U, MKVCINEMAS, MOVIESDRIVE - OPTIMIZAT V2 (FULL PARALLEL)
-# =============================================================================
+# HDHub4u/MKVCinemas/MoviesDrive scraper (full parallel).
 
 _mdrive_base_cache = {'url': None, 'ts': 0.0}
 
@@ -2992,17 +2890,14 @@ def _get_moviesdrive_base():
     except Exception as e:
         log(f"[MOVIESDRIVE] API check failed: {e}")
 
-    # 4. FALLBACK HARDCODED — domeniul curent stiut ca functioneaza.
-    #    Cache scurt (15 min) ca metodele de mai sus sa fie re-incercate curand.
+    # 4. Hardcoded fallback domain (short 15-min cache).
     log("[MOVIESDRIVE] Using hardcoded fallback.")
     _mdrive_base_cache['url'] = "https://new1.moviesdrive.christmas"
     _mdrive_base_cache['ts'] = now - 9900
     return _mdrive_base_cache['url']
 
 
-# =============================================================================
-# FUNCTIA REPARATA: _process_filesdl_cloud_page (V13 - SUPORT COMPLET DRIVE & HUBCLOUD)
-# =============================================================================
+# _process_filesdl_cloud_page (Drive & HubCloud support).
 
 def _process_filesdl_cloud_page(url, quality_label, title_label, info_label):
     """
@@ -3026,8 +2921,7 @@ def _process_filesdl_cloud_page(url, quality_label, title_label, info_label):
         # === NOU: Extragere Nume Real Fisier din title ===
         name_match = re.search(r"<div[^>]*class=['\"]title['\"][^>]*>(.*?)</div>", html, re.I | re.S)
         filename = name_match.group(1).strip() if name_match else title_label
-        # log(f"[DEBUG-MKV] FilesDL filename match: {filename}")
-        # ===============================================
+        # FilesDL filename match (debug log noted).
         
         # 1. HubCDN DL Bypass
         dl_link = None
@@ -3144,8 +3038,7 @@ def _process_filesdl_cloud_page(url, quality_label, title_label, info_label):
                 raw_url, srv_name, qual, title, size = args
                 resolved_url = _resolve_intermediate_url(raw_url)
                 if resolved_url:
-                    # display = f"MKV | {srv_name}"
-                    # if size: display += f" | {size}"
+                    # Display label format noted (MKV | server | size).
                     
                     if 'googleusercontent' in resolved_url.lower() or 'googlevideo' in resolved_url.lower() or 'pixel.hubcdn' in resolved_url.lower():
                         safe_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -3188,9 +3081,7 @@ def _process_filesdl_cloud_page(url, quality_label, title_label, info_label):
     return streams
 
 
-# =============================================================================
-# _resolve_hdhub_redirect_parallel - FIX pentru GDFlix, HubCDN si Referer
-# =============================================================================
+# Parallel redirect resolver (GDFlix/HubCDN/Referer).
 
 def _resolve_pixel_redirect(url):
     """
@@ -3240,9 +3131,7 @@ def _resolve_hdhub_redirect_parallel(url, depth=0, parent_title=None, branch_lab
     if any(parsed_path.endswith(ext) for ext in ['.zip', '.rar', '.css', '.js', '.png', '.jpg', '.gif', '.ico']):
         return []
     
-    # =========================================================
-    # VERIFICA PAGINI SPECIALE (CLOUD PAGES)
-    # =========================================================
+    # Special cloud pages check.
     
     # Cloud Page (FilesDL sau HubCDN)
     if ('filesdl' in url_lower and '/cloud/' in url_lower) or ('hubcdn.fans/file/' in url_lower):
@@ -3300,9 +3189,7 @@ def _resolve_hdhub_redirect_parallel(url, depth=0, parent_title=None, branch_lab
             
             return [(host, url, parent_title, q, branch_label)]
     
-    # =========================================================
-    # DOMENII WRAPPER - procesare recursiva
-    # =========================================================
+    # Wrapper domains (recursive processing).
     wrapper_domains = [
         'hubdrive', 'hubstream', 'drive', 'hubcloud', 'katmovie', 
         'gamerxyt', 'cryptoinsights', 'hblinks', 'inventoryidea', 'hubcdn', 
@@ -3338,8 +3225,7 @@ def _resolve_hdhub_redirect_parallel(url, depth=0, parent_title=None, branch_lab
             content = r.text
             final_url = r.url
             
-            # VCLOUD & HubCloud: Extrage URL din JavaScript (var url = '/drive/...')
-            # Aceasta rezolva linkurile token relative!
+            # VCloud/HubCloud: URL from JS var url (resolves relative tokens).
             js_url_match = re.search(r"var\s+(?:re)?url\s*=\s*['\"]([^'\"]+)['\"]", content)
             if js_url_match:
                 extracted_url = js_url_match.group(1)
@@ -3402,9 +3288,7 @@ def _resolve_hdhub_redirect_parallel(url, depth=0, parent_title=None, branch_lab
                     r2 = s.get(url, headers=headers, timeout=12, verify=False, allow_redirects=True)
                     content = r2.text
 
-            # =========================================================
-            # EXTRACTOR LINK-URI DIRECTE (Cauta in elemente href)
-            # =========================================================
+            # Direct-link extractor (href elements).
             def add_direct_link(link):
                 if link in seen_urls: return
                 link_lower = link.lower()
@@ -3510,8 +3394,7 @@ def _resolve_hdhub_redirect_parallel(url, depth=0, parent_title=None, branch_lab
                 found_urls.append((host, link, current_title, q, current_branch))
                 seen_urls.add(link)
 
-            # Acum transformam si href-urile relative in absolute!
-            # Include si hx-get (folosit de bzzhr.co si alte site-uri HTMX)
+            # Relative hrefs to absolute (incl. hx-get HTMX attrs).
             all_hrefs = re.findall(r'(?:href|hx-get)=["\']([^"\']+)["\']', content)
             for href in all_hrefs:
                 if href.startswith('//'): 
@@ -3622,9 +3505,7 @@ def _resolve_hdhub_redirect_parallel(url, depth=0, parent_title=None, branch_lab
     return unique_results
 
 
-# =============================================================================
-# HELPER: Proceseaza rezultate cu suport pentru Cloud si GDFlix Pages
-# =============================================================================
+# Result processor (Cloud + GDFlix pages).
 
 def _process_resolved_results(resolved, quality, title, branch, streams_list, seen_urls):
     """
@@ -3705,9 +3586,7 @@ def _process_resolved_results(resolved, quality, title, branch, streams_list, se
             seen_urls.add(url_check)
 
 
-# =============================================================================
-# SCRAPER HDHUB4U (V24 - WORKING VERSION + 4K PRIORITIZATION)
-# =============================================================================
+# HDHub4u scraper (4K prioritized).
 
 def scrape_hdhub4u(imdb_id, content_type, season=None, episode=None, title_query=None, year_query=None):
     if ADDON.getSetting('use_hdhub4u') == 'false':
@@ -3882,9 +3761,7 @@ def scrape_hdhub4u(imdb_id, content_type, season=None, episode=None, title_query
     except: return None
 
 
-# =============================================================================
-# SCRAPER MKVCINEMAS (V14 - CLEAN RESOLUTION & CLOUD ROUTING)
-# =============================================================================
+# MKVCinemas scraper (cloud routing).
 
 _mkv_base_cache = {'url': None, 'ts': 0.0}
 
@@ -4138,9 +4015,7 @@ def scrape_mkvcinemas(imdb_id, content_type, season=None, episode=None, title_qu
         return None
 
 
-# =============================================================================
-# HELPER NOU: API HubCloud (search-recover.php) - V2 (SORTARE & FILTRARE JSON)
-# =============================================================================
+# HubCloud API helper (search-recover.php, JSON sort/filter).
 def _process_hubcloud_search_recover(url, quality, title, branch_info, session, target_episode=None):
     """
     Rezolva noul sistem MoviesDrive/HubCloud (search-recover.php).
@@ -4219,9 +4094,7 @@ def _process_hubcloud_search_recover(url, quality, title, branch_info, session, 
     return streams
 
 
-# =============================================================================
-# SCRAPER MOVIESDRIVE (V16 - ULTRA FAST & 4K PRIORITIZED)
-# =============================================================================
+# MoviesDrive scraper (4K prioritized).
 
 def scrape_moviesdrive(imdb_id, content_type, season=None, episode=None, title_query=None, year_query=None):
     if ADDON.getSetting('use_moviesdrive') == 'false': return None
@@ -4353,9 +4226,7 @@ def scrape_moviesdrive(imdb_id, content_type, season=None, episode=None, title_q
         search_slug = clean_search.lower().replace(' ', '-')
         import html as html_lib
 
-        # =========================================================
-        # 1. CAUTARE HYBRIDA (JSON + FALLBACK HTML)
-        # =========================================================
+        # 1. Hybrid search (JSON + HTML fallback).
         headers = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
             'Accept': 'application/json, text/javascript, */*; q=0.01',
@@ -4396,9 +4267,7 @@ def scrape_moviesdrive(imdb_id, content_type, season=None, episode=None, title_q
 
         if not movie_url: return None
 
-        # =========================================================
-        # 2. PROCESARE PAGINA (FILM SAU SERIAL)
-        # =========================================================
+        # 2. Page processing (movie or show).
         r_page = session.get(movie_url, timeout=10, verify=False)
         target_html = r_page.text
         
@@ -4417,10 +4286,7 @@ def scrape_moviesdrive(imdb_id, content_type, season=None, episode=None, title_q
         title_match = re.search(r'<title>([^<]+)</title>', target_html)
         target_title = html_lib.unescape(title_match.group(1).split('|')[0].strip().replace('– MoviesDrive', '')) if title_match else title_query
 
-        # =========================================================
-        # 3. COLECTARE SI PRIORITIZARE LINK-URI (4K -> 1080 -> 720)
-        # =========================================================
-        # Restrangem cautarea la sectiunea de download
+        # 3. Link collection/priority (download section only).
         start_search = target_html.find("DOWNLOAD LINKS")
         html_section = target_html[start_search:] if start_search != -1 else target_html
         
@@ -4512,9 +4378,7 @@ def scrape_moviesdrive(imdb_id, content_type, season=None, episode=None, title_q
         log(f"[MDRIVE] Critical error: {e}", xbmc.LOGERROR)
         return None
 
-# =============================================================================
-# HELPER PROVIDERI JSON (StreamVix, Vidzee, Webstreamr)
-# =============================================================================
+# JSON provider helper (StreamVix/Vidzee/Webstreamr).
 def _resolve_hubcloud_url(url):
     if not url or 'hubcloud.cx/drive/' not in url:
         return url
@@ -4560,9 +4424,7 @@ def _scrape_json_provider(base_url, pattern, label, imdb_id, content_type, seaso
                     url = s.get('url', '')
                     if not url: continue
 
-                    # =====================================================
-                    # FIX 1: OCOLIM CLOUDFLARE EXTRAGAND URL-UL DIRECT (M3U8)
-                    # =====================================================
+                    # Fix 1: bypass Cloudflare via direct M3U8 URL.
                     import urllib.parse
                     if 'meowserver' in url and 'url=' in url:
                         try:
@@ -4581,15 +4443,11 @@ def _scrape_json_provider(base_url, pattern, label, imdb_id, content_type, seaso
                     raw_title = s.get('title', '')
                     description = s.get('description', '')
 
-                    # =====================================================
-                    # FIX 2: IGNORAM CALITATEA "AUTO" PENTRU A EVITA DEDUPLICAREA GRESITA A 1080P
-                    # =====================================================
+                    # Fix 2: ignore AUTO quality (false 1080p dedupe).
                     if 'Auto' in raw_name or 'Auto' in description:
                         continue
 
-                    # =====================================================
-                    # EXTRAGERE FILENAME ORIGINAL (Din description pt Volecitor/etc)
-                    # =====================================================
+                    # Original filename from description.
                     if description:
                         first_line = description.split('\n')[0].strip()
                         # Verificam strict daca pe prima linie exista o extensie video
@@ -4827,9 +4685,7 @@ def _parse_stremio_addon_stream(s, addon_name, provider_id):
             debrid_service = service
             is_cached = re.search(r'\[%s\s*(?:\+|\u26a1\ufe0f?|\U0001f329\ufe0f?)\s*\]' % initial, name_upper) is not None
             break
-    # StremThru (Torz): numele e "<bolt> [CODE] ...". Boltul apare doar daca store-ul
-    # are deja fisierul, deci inseamna cached. Nu conditionam de provider_id: un manifest
-    # Torz pus in custom1-5 trebuie sa se comporte identic cu slotul dedicat.
+    # StremThru bolt in name means cached (any slot, not just dedicated).
     _store = re.search(r'\[([A-Za-z]{2,3})\]', raw_name)
     _store_code = _store.group(1).upper() if _store else ''
     if TORZ_BOLT in raw_name and _store_code in STREMTHRU_STORES:
@@ -4898,9 +4754,7 @@ def _parse_stremio_addon_stream(s, addon_name, provider_id):
                     filename = potential
                     break
     
-    # Prioritate 3: Prima linie non-info (TorrentIO / Comet / Mediafusion)
-    # Only treat seeders/size/indexer lines as "skip" -- quality/audio/language lines
-    # are valid fallback filenames when the real name is unavailable
+    # Priority 3: first non-info line (seeders/size/indexer lines skipped).
     if not filename:
         for line in lines:
             if not any(e in line for e in ('👤', '👥', '💾', '⚙️', '🇵🇱', '🌐')) and not re.search(r'[\d.,]+\s*(?:GiB|MiB|TiB|KiB|GB|MB|TB)\b', line, re.I) and ' peers ' not in line.lower() and 'multi audio' not in line.lower():
@@ -5073,9 +4927,7 @@ def _parse_stremio_addon_stream(s, addon_name, provider_id):
     return stream_obj
 
 
-# Providerii P2P built-in au manifest fix in cod (fara instante si fara campuri in
-# setari): apar la P2P Public Trackers, dupa The Pirate Bay. Cheia este id-ul
-# providerului, deci se pot adauga/scimba fara sa atingi vreo setare.
+# Built-in P2P providers: fixed manifests in code (keyed by provider id).
 P2P_BUILTIN_MANIFESTS = {
     'p2p_claw': 'https://torrentclaw.com/api/stremio/manifest.json',
     'p2p_till': 'https://till.z30p.workers.dev/manifest.json',
@@ -5102,8 +4954,7 @@ def scrape_stremio_addon(imdb_id, content_type, season, episode, addon_id, addon
         except:
             instance_idx = 0
 
-        # 2. Citim URL-ul manifestului corespunzator acelei instante
-        # Formatul este: idaddon_manifest.0, idaddon_manifest.1 etc.
+        # 2. Manifest URL per instance (idaddon_manifest.N).
         manifest_url = ADDON.getSetting(f'{addon_id}_manifest.{instance_idx}').strip()
 
     if not manifest_url:
@@ -5140,9 +4991,7 @@ def scrape_stremio_addon(imdb_id, content_type, season, episode, addon_id, addon
     return None
 
 
-# =============================================================================
-# AIO STREAMS
-# =============================================================================
+# AIO streams.
 def scrape_aiostreams(imdb_id, content_type, season=None, episode=None):
     if ADDON.getSetting('use_aiostreams') == 'false':
         return None
@@ -5214,8 +5063,7 @@ def scrape_aiostreams(imdb_id, content_type, season=None, episode=None):
         try:
             if 'p2p' in str(item.get('type', '')).lower(): continue
             play_url = str(item.get('url') or '')
-            # Stremio NNTP (AIO): no play URL, only the NZB link. AIO serves these
-            # through its own engine; we open the NZB with our own Usenet engine.
+            # AIO NNTP: no play URL, NZB link only (our Usenet engine opens it).
             nzb_url = ''
             if not play_url:
                 _kind = ('%s %s' % (item.get('type') or '', item.get('service') or '')).lower()
@@ -5390,8 +5238,7 @@ def scrape_aiostreams(imdb_id, content_type, season=None, episode=None):
                 usenet_meta['size'] = int(size_bytes or 0)
                 _stream['usenet'] = usenet_meta
                 _stream['direct'] = False
-                # AIO's `cached` says the release sits in its engine, not in a debrid:
-                # the NZB is read by our own Usenet provider, so no debrid badge.
+                # AIO cached = in its engine, not debrid: no debrid badge.
                 _stream['info']['is_cached'] = False
                 _stream['info']['is_cloud'] = False
                 _stream['info']['debrid_service'] = ''
@@ -5523,10 +5370,7 @@ def scrape_torrentio(imdb_id, content_type, season=None, episode=None):
     return None
 
 
-# =============================================================================
-# =============================================================================
-# SCRAPER PRIMESRC.ME ([PSM])
-# =============================================================================
+# PrimeSrc.me scraper.
 def _thrax_headers():
     try:
         from resources.lib.playback.thrax_auth import headers as _thrax_headers_fn
@@ -5663,9 +5507,7 @@ def resolve_primesrcme(url, tmdb_id=None):
         return None
 
 
-# =============================================================================
-# HELPER PENTRU ID-URI TMDB
-# =============================================================================
+# TMDb ID helper.
 def _get_tmdb_id_internal(id_str):
     if not id_str: return None
     id_str = str(id_str)
@@ -5684,9 +5526,7 @@ def _get_tmdb_id_internal(id_str):
         except: pass
     return id_str
 
-# =============================================================================
-# SCRAPER VAPLAYER (VAPlayer.ru)
-# =============================================================================
+# VAPlayer scraper.
 def scrape_vaplayer(imdb_id, content_type, season=None, episode=None, title_query=None, year_query=None):
     if ADDON.getSetting('use_vaplayer') == 'false':
         return None
@@ -5814,9 +5654,7 @@ def scrape_vaplayer(imdb_id, content_type, season=None, episode=None, title_quer
         return None
 
 
-# =============================================================================
-# SCRAPER FLIXER (MULTI-SERVER FIXED - KODI HLS BYPASS + TV SHOWS)
-# =============================================================================
+# Flixer scraper (Kodi HLS bypass).
 def scrape_flixer(imdb_id, content_type, season=None, episode=None, title_query=None, year_query=None):
     if ADDON.getSetting('use_flixer') == 'false': return None
     tmdb_id = _get_tmdb_id_internal(imdb_id)
@@ -5892,12 +5730,7 @@ def scrape_flixer(imdb_id, content_type, season=None, episode=None, title_query=
         except Exception as e:
             log(f"[FLIXER-VYNX] API broken (missing WASM/key), skipping: {e}")
 
-        # --- PARTEA 2: VideoDB (filme + seriale) ---
-        # Pagina embed poate contine:
-        #   A) <iframe> cu URL player VideoDB (filme noi cu HLS)
-        #   B) Playerjs inline cu date JSON (filme vechi cu MP4 direct)
-        # Ambele cazuri: API-ul videodb.stream/file/play functioneaza.
-        # HLS necesita iframe_url ca Referer, MP4 functioneaza si fara.
+        # Part 2: VideoDB (iframe HLS or inline Playerjs MP4; API works for both).
         try:
             if flixer_type == 'movie':
                 vdb_embed = f"https://videodb.cloud/embed/player.php?type=movie&id={tmdb_id}"
@@ -6000,9 +5833,7 @@ def scrape_flixer(imdb_id, content_type, season=None, episode=None, title_query=
         return None
 
 
-# =============================================================================
-# SCRAPER CINEFREAK (cinefreak.nl - Direct MKV/MP4 Streams via CineCloud)
-# =============================================================================
+# CineFreak scraper (direct MKV/MP4 via CineCloud).
 CINEFREAK_BASE = 'https://cinefreak.nl'
 CINECLOUD_BASE = 'https://new5.cinecloud.site'
 
@@ -6302,9 +6133,7 @@ def scrape_cinefreak(imdb_id, content_type, season=None, episode=None, title_que
 
 
 
-# =============================================================================
-# SCRAPER FSHD (filmeserialehd.net) — HTML + AJAX + HLS multi-server/variant
-# =============================================================================
+# FSHD scraper (HTML + AJAX + HLS).
 def _fshd_process_server(server_link, server_name, target_url, display_title):
     """Incearca un server FSHD: extrage HLS, parseaza variante. Returneaza lista de streamuri."""
     results = []
@@ -6497,14 +6326,10 @@ def scrape_fshdnet(imdb_id, content_type, season=None, episode=None, title_query
         return None
 
 
-# =============================================================================
-# MAIN ORCHESTRATION FUNCTION (PARALLEL / MULTITHREADING)
-# =============================================================================
+# Main orchestration (parallel).
 
 
-# =============================================================================
-# SCRAPER TORRENTIO P2P (Magnet links via Torrentio, no debrid)
-# =============================================================================
+# Torrentio P2P scraper (magnet links, no debrid).
 def scrape_p2p_torrentio(imdb_id, content_type, season=None, episode=None, title_query=None, year_query=None):
     xbmc.log("[TMDb Movies] [P2P Torrentio] called: imdb_id=%s content_type=%s" % (imdb_id, content_type), xbmc.LOGERROR)
     if ADDON.getSetting('use_p2p_torrentio') == 'false':
@@ -6605,9 +6430,7 @@ def scrape_p2p_torrentio(imdb_id, content_type, season=None, episode=None, title
         return None
 
 
-# =============================================================================
-# SCRAPER COMET P2P (Magnet links via Comet, no debrid)
-# =============================================================================
+# Comet P2P scraper (magnet links, no debrid).
 def scrape_p2p_comet(imdb_id, content_type, season=None, episode=None, title_query=None, year_query=None):
     xbmc.log("[TMDb Movies] [P2P Comet] called: imdb_id=%s content_type=%s" % (imdb_id, content_type), xbmc.LOGERROR)
     if ADDON.getSetting('use_p2p_comet') == 'false':
@@ -6721,9 +6544,7 @@ def scrape_p2p_comet(imdb_id, content_type, season=None, episode=None, title_que
         return None
 
 
-# =============================================================================
-# SCRAPER MEDIAFUSION P2P (Magnet links via MediaFusion, no debrid)
-# =============================================================================
+# MediaFusion P2P scraper (magnet links, no debrid).
 def scrape_p2p_mediafusion(imdb_id, content_type, season=None, episode=None, title_query=None, year_query=None):
     xbmc.log("[TMDb Movies] [P2P MediaFusion] called: imdb_id=%s content_type=%s" % (imdb_id, content_type), xbmc.LOGERROR)
     if ADDON.getSetting('use_p2p_mediafusion') == 'false':
@@ -6838,9 +6659,7 @@ def scrape_p2p_mediafusion(imdb_id, content_type, season=None, episode=None, tit
         return None
 
 
-# =============================================================================
-# SCRAPER YTS (P2P - Torrents via YTS API)
-# =============================================================================
+# YTS scraper (P2P torrents via YTS API).
 def scrape_yts(imdb_id, content_type, season=None, episode=None, title_query=None, year_query=None):
     xbmc.log(f"[TMDb Movies] [YTS] scrape_yts called: imdb_id={imdb_id} content_type={content_type} title_query={title_query}", xbmc.LOGERROR)
     if ADDON.getSetting('use_p2p_yts') == 'false':
@@ -7164,8 +6983,7 @@ def scrape_speedapp(imdb_id, content_type, season=None, episode=None, title_quer
             if not api_streams:
                 xbmc.log("[TMDb Movies] [SpeedApp] %d rezultate legacy, toate filtrate de sezon/episod" % legacy_count, xbmc.LOGERROR)
         if not api_streams:
-            # noul API /api/torrents cauta fuzzy pe nume (ca MRSP Lite), deci prinde pachetele
-            # pe sezon pe care endpointul legacy nu le returneaza pentru un titlu fara SxxEyy.
+            # New /api/torrents searches fuzzy by name (catches season packs).
             xbmc.log("[TMDb Movies] [SpeedApp] legacy /api/torrent fara rezultate, incerc noul API", xbmc.LOGERROR)
             api_streams = _speedapp_new_api_search(session, auth_headers, base_url, search_imdb, passkey,
                                                    fallback_enabled, title_query, year_query, season, episode)
@@ -7446,8 +7264,7 @@ def scrape_seedpool(imdb_id, content_type, season=None, episode=None, title_quer
                 xbmc.log("[TMDb Movies] [SeedPool] FAKE skipped (fara fisiere video): %s" % row['name'][:70], xbmc.LOGERROR)
                 return None
             ann = _seedpool_extract_announce(rd.content)
-            # Bytes raw pentru upload direct in TorrServer (metadata instant,
-            # fara BEP-9 pe magnet pur - blocat pe unele setup-uri)
+            # Raw bytes for direct TorrServer upload (instant metadata).
             row['torrent_b64'] = base64.b64encode(rd.content).decode('ascii')
             mag = 'magnet:?xt=urn:btih:%s&dn=%s' % (ih, quote(row['name']))
             if ann:
@@ -7460,8 +7277,7 @@ def scrape_seedpool(imdb_id, content_type, season=None, episode=None, title_quer
     with ThreadPoolExecutor(max_workers=4) as ex:
         built = list(ex.map(build_magnet, rows))
 
-    # Completam announce-ul pentru magnetii construiti inainte de prima
-    # extractie reusita (race intre workerii paraleli)
+    # Fill announce for magnets built before the first successful extraction.
     ann_cached = _seedpool_announce
     if ann_cached:
         for row in built:
@@ -7808,10 +7624,7 @@ def _speedapp_api_search(session, auth_headers, base_url, imdb_id, passkey, fall
             except Exception as e:
                 xbmc.log("[TMDb Movies] [SpeedApp] API search error: %s" % str(e), xbmc.LOGERROR)
                 break
-    # "Search by name" ADAUGA rezultatele pe nume peste cele IMDb (nu le inlocuieste):
-    # cele doua indexuri sunt complementare (pe un film, cautarea pe nume poate aduce
-    # torrente pe care cautarea dupa IMDb nu le returneaza). Gunoiul e taiat de filtrul
-    # de titlu normalizat + an, iar duplicatele de aceleasi id-uri sunt eliminate.
+    # Name search adds to IMDb results (complementary indexes, deduped by id).
     if fallback_enabled and title_query:
         for search_term in _speedapp_name_terms(title_query, year_query, season, episode):
             term_added = 0

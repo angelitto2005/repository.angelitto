@@ -21,9 +21,7 @@ def _parse_last_sync(val):
     except Exception:
         return 0.0
 
-# =============================================================================
-# TMDb SHOW DATA CACHE (avoids re-fetching API for already-exported shows)
-# =============================================================================
+# TMDb show data cache.
 _TVSHOW_CACHE_FILE = 'tvshow_data_cache.json'
 _TVSHOW_CACHE_TTL = 86400  # 24 hours
 
@@ -67,9 +65,7 @@ STATUS_ERROR = 2
 def log(msg, level=xbmc.LOGINFO):
     xbmc.log(f'[TMDbM Library] {msg}', level)
 
-# =============================================================================
-# FILE WRITER
-# =============================================================================
+# File writer.
 def _make_path(path):
     if not path:
         return None
@@ -108,9 +104,7 @@ def _validify_filename(name):
         result = result.replace('__', '_')
     return result.strip('._ ')
 
-# =============================================================================
-# LIBRARY ROOT PATH
-# =============================================================================
+# Library root path.
 def _get_library_root():
     parent = ADDON.getSetting('library_dest_path')
     if not parent:
@@ -154,9 +148,7 @@ def browse_destination():
                                     f'Parent set to:\n{picked}\nLibrary will be created inside',
                                    ADDON_ICON, 5000)
 
-# =============================================================================
-# SETTINGS PERSISTENCE
-# =============================================================================
+# Settings persistence.
 def _get_settings_path():
     profile = xbmcvfs.translatePath(ADDON.getAddonInfo('profile'))
     return os.path.join(profile, LIBRARY_SETTINGS_FILE).replace('\\', '/')
@@ -217,9 +209,7 @@ def save_selected_simkl_lists(list_ids):
     s['simkl_selected_lists'] = list_ids
     _save_lib_settings(s)
 
-# =============================================================================
-# URL BUILDERS
-# =============================================================================
+# URL builders.
 def _build_strm_url_movie(tmdb_id, title, year):
     params = f'mode=sources&tmdb_id={tmdb_id}&type=movie&title={quote(title)}'
     if year:
@@ -234,8 +224,7 @@ def _build_strm_url_episode(tmdb_id, season, episode, title, show_title):
 def _build_nfo_content(tmdb_type, tmdb_id):
     return f'{TMDB_URL}/{tmdb_type}/{tmdb_id}'
 
-# MIRROR IN KODI LIBRARY (switch library_mirror_lists): sterge din listele
-# exportate in Kodi itemele care nu mai exista in lista sursa. DOAR cand e ON.
+# Kodi library mirror cleanup (only when library_mirror_lists is on).
 _MIRROR_REMOVED = 0  # contor global, resetat la inceputul fiecarui sync
 
 def _mirror_enabled():
@@ -336,9 +325,7 @@ def _wait_scan_and_clean_finished(timeout=900):
         if mon and mon.waitForAbort(2):
             break
 
-# =============================================================================
-# NAME HELPERS
-# =============================================================================
+# Name helpers.
 def _get_movie_name(title, year):
     name = f'{title} ({year})' if year else title
     return _validify_filename(name)
@@ -351,9 +338,7 @@ def _get_episode_strm_name(season, episode, ep_title):
     name = f'S{int(season):02d}E{int(episode):02d} - {ep_title}'
     return _validify_filename(name) + '.strm'
 
-# =============================================================================
-# STALE FILE CLEANUP (prevents duplicate episodes when TMDb changes titles)
-# =============================================================================
+# Stale file cleanup (title changes duplicate episodes).
 _EPISODE_FILE_RE = re.compile(r'^S(\d{2,})E(\d{2,})(?!\d).*\.strm$', re.IGNORECASE)
 
 def _cleanup_episode_variants(season_path, season_num, ep_num, keep_filename):
@@ -503,9 +488,7 @@ def _cleanup_stale_movie_folders(basedir, tmdb_id, current_folder):
         except Exception as e:
             log(f'Cannot remove folder {dname}: {e}', xbmc.LOGWARNING)
 
-# =============================================================================
-# MEDIA EXPORTERS
-# =============================================================================
+# Media exporters.
 def export_movie(basedir, tmdb_id, title, year):
     folder = _get_movie_name(title, year)
     filepath = os.path.join(basedir, folder).replace('\\', '/')
@@ -569,9 +552,7 @@ def export_tvshow(basedir, tmdb_id, title, year, seasons_data):
     _cleanup_stale_show_folders(basedir, tmdb_id, folder, show_path)
     return STATUS_OK if ep_count > 0 else STATUS_SKIP
 
-# =============================================================================
-# TMDb API FETCHERS (lightweight, inline to avoid circular imports)
-# =============================================================================
+# TMDb API fetchers (inline, avoid circular imports).
 def _tmdb_request(endpoint, params=None):
     import requests
     from resources.lib.core.config import API_KEY
@@ -710,9 +691,7 @@ def get_tvshow_seasons_episodes(tmdb_id):
     _set_cached_tvshow_data(tmdb_id, result)
     return result
 
-# =============================================================================
-# TRAKT API HELPERS (thin wrappers around trakt_api to avoid circular imports)
-# =============================================================================
+# Trakt API helpers (thin wrappers, avoid circular imports).
 
 def _trakt_get_username():
     from resources.lib.api.trakt_api import get_trakt_username
@@ -743,17 +722,13 @@ def _get_trakt_user_lists():
     from resources.lib.api.trakt_api import get_trakt_user_lists
     return get_trakt_user_lists() or []
 
-# =============================================================================
-# PROGRESS DIALOG
-# =============================================================================
+# Progress dialog.
 ADDON_ICON = os.path.join(ADDON_PATH, 'icon.png')
 
 def _notify(msg, time=3000):
     xbmcgui.Dialog().notification('[B][COLOR FF00CED1]TMDb [COLOR FFCCCCFF]Movies[/COLOR][/B]', msg, ADDON_ICON, time)
 
-# =============================================================================
-# MAIN SYNC ENGINE
-# =============================================================================
+# Main sync engine.
 def sync_library(force=False):
     log('Library sync started')
     enabled = ADDON.getSetting('library_enabled') == 'true'
@@ -897,8 +872,7 @@ def _sync_watched_direct_sql(watched_movies, watched_eps):
                     updates.append((pc, lp, idf))
                     n_mov_lp += 1
 
-        # ── Episodes: (show tmdb, season, episode) -> [(idFile, playcount, lastplayed)] ──
-        # episode.c12 = season, episode.c13 = episode number (strings)
+        # Episodes: c12=season, c13=episode (strings).
         kodi_eps = {}
         q = ("SELECT us.value, e.c12, e.c13, f.idFile, COALESCE(f.playCount,0), f.lastPlayed "
              "FROM episode e "
@@ -1082,10 +1056,7 @@ def _sync_watched_to_kodi_jsonrpc(watched_movies, watched_eps):
             except:
                 continue
 
-    # ── Send ALL items in one single JSON-RPC batch (no chunking, no sleep) ──
-    # Chunking + sleep(100) caused N flickers: each sleep let Kodi GUI process
-    # OnVideoLibraryChanged notifications → container refresh → screen flicker.
-    # Single batch = notifications queue up and fire all at once = 1 flicker.
+    # One JSON-RPC batch: chunked sleeps caused container-refresh flicker.
     if not batch:
         log('No items to update in Kodi library')
         return
@@ -1113,10 +1084,7 @@ def _sync_kodi_watched_to_addon():
     last_sync = _parse_last_sync(s.get('last_sync', 0))
     log(f'Reverse sync last_sync={last_sync}')
 
-    # Provider gate: do NOT push anything to server until the provider history
-    # sync has run at least once (DB populated with server watched history).
-    # Prevents the whole Kodi library from being pushed on the first run after
-    # switching providers or a fresh DB.
+    # Provider gate: no push until its history sync ran once.
     if is_mdblist():
         from resources.lib.providers.mdblist_sync import get_sync_meta
         provider_sync_ran = bool(get_sync_meta('last_sync'))
@@ -1720,9 +1688,7 @@ def _export_custom_list(dest, list_id, list_name, pbg, hdg):
                     pbg.update(-1, hdg, f'Already in library: {stitle} ({syear})')
     _prune_list_folder(base, _extract_tmdb_ids(items, 'tmdb'))
 
-# =============================================================================
-# TRAKT EXPORT FUNCTIONS
-# =============================================================================
+# Trakt export functions.
 def _export_trakt_watchlist_movies(dest, pbg, hdg):
     base = os.path.join(dest, 'Trakt Lists', 'Trakt Watchlist Movies').replace('\\', '/')
     items = _get_trakt_watchlist_items('movies')
@@ -1838,9 +1804,7 @@ def _export_trakt_custom_list(dest, slug, list_name, pbg, hdg):
                     pbg.update(-1, hdg, f'Already in library: {title} ({year})')
     _prune_list_folder(base, _extract_tmdb_ids(items, 'trakt'))
 
-# =============================================================================
-# MDBLIST EXPORT FUNCTIONS
-# =============================================================================
+# MDBList export functions.
 def _mdblist_watchlist_items(media_type):
     """Iteme watchlist MDBList: mirror local daca e populat (instant),
     altfel fetch_watchlist (cache + repopuleaza mirrorul)."""
@@ -2174,9 +2138,7 @@ def _export_punchplay_custom_list(dest, list_id, list_name, pbg, hdg):
     _pp_export_shows([r.get('tmdb_id') for r in shows], base, pbg, hdg)
     _prune_list_folder(base, _extract_tmdb_ids(rows, None))
 
-# =============================================================================
-# SIMKL EXPORT (mirror simkl_watchlist: plantowatch / watching)
-# =============================================================================
+# Simkl export (mirror of simkl_watchlist).
 def _sk_status_rows(status, media):
     try:
         from resources.lib.providers.simkl_sync import get_watchlist_local
@@ -2218,9 +2180,7 @@ def _export_simkl_watchlist_tv(dest, pbg, hdg):
     _pp_export_shows(tids, base, pbg, hdg)
     _prune_list_folder(base, set(tids))
 
-# =============================================================================
-# LIBRARY CHECK / REMOVE (for dynamic context menu)
-# =============================================================================
+# Library check/remove (dynamic context menu).
 def is_in_library(tmdb_id, media_type=None):
     if not tmdb_id:
         return False
@@ -2246,9 +2206,7 @@ def is_in_library(tmdb_id, media_type=None):
     return False
 
 
-# =============================================================================
-# ADD SINGLE ITEM TO LIBRARY (context menu)
-# =============================================================================
+# Add single item to library (context menu).
 def add_to_library(tmdb_id, media_type, title=None, year=None, season=None, episode=None):
     xbmc.log(f'[TMDbM Library DBG] add_to_library: tmdb_id={tmdb_id}, type={media_type}, title={title}, year={year}', xbmc.LOGINFO)
     dest = _get_library_root()
@@ -2301,9 +2259,7 @@ def add_to_library(tmdb_id, media_type, title=None, year=None, season=None, epis
         else:
             xbmc.log(f'[TMDbM Library DBG] add_to_library TV: SKIP - show_data is None', xbmc.LOGINFO)
 
-# =============================================================================
-# SELECT LISTS DIALOG (unified TMDb + Trakt)
-# =============================================================================
+# Select lists dialog (unified TMDb + Trakt).
 BUILTIN_LISTS = [
     ('_wl_movies', 'TMDB Watchlist Movies', 0),
     ('_wl_tv', 'TMDB Watchlist TV', 0),
@@ -2759,9 +2715,7 @@ def select_tmdb_lists_dialog():
                                        'No lists selected',
                                        ADDON_ICON)
 
-# =============================================================================
-# AUTO-SYNC (called from service)
-# =============================================================================
+# Auto-sync (called from service).
 _LAST_SYNC_CHECK = 0
 
 def check_auto_sync(startup=False):

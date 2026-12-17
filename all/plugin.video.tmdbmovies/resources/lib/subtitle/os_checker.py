@@ -1,4 +1,3 @@
-# resources/lib/subtitle/os_checker.py
 # -*- coding: utf-8 -*-
 
 import xbmcgui

@@ -14,7 +14,7 @@ import xbmcvfs
 from datetime import datetime, timedelta, timezone
 
 from resources.lib.core.config import ADDON as PROXIED_ADDON, provider_color, provider_icon, provider_title, calendar_window_days, calendar_sort_flags
-from resources.lib.core.utils import select_ext_info_params, calendar_row_click_params, sort_calendar_items, calendar_context_menu, format_calendar_date, process_media_item, get_episode_air_stamp, prefetch_air_times, style_page_nav_item, next_page_label, PLUGIN_URL
+from resources.lib.core.utils import select_ext_info_params, calendar_row_click_params, sort_calendar_items, calendar_context_menu, format_calendar_date, process_media_item, get_episode_air_stamp, prefetch_air_times, style_page_nav_item, next_page_label, set_calendar_props, PLUGIN_URL
 
 MDBLIST_ACTIONS = {
     'mdblist_settings',
@@ -504,8 +504,7 @@ def _view_menu():
     
     for label, action, icon, is_folder in sections:
         if action == 'mdblist_upnext':
-            # Up Next e provider-aware: apare DOAR cu providerul MDBList activ
-            # (paritate cu Trakt, care ascunde Next Episodes la non-trakt)
+            # Provider-aware Up Next (MDBList only, like Trakt at non-trakt).
             from resources.lib.providers.watched_provider import is_mdblist as _is_mdb_provider
             if not _is_mdb_provider():
                 continue
@@ -777,8 +776,7 @@ def _view_list_contents(list_id, page=1, list_type=''):
     limit = _page_limit()
     external = str(list_type).lower() == 'external'
     items, total = fetch_list_items(list_id, page=int(page), limit=limit, external=external)
-    # Content type REAL (movies/tvshows), nu 'videos' - tipul generic ascunde
-    # filtrul Watched/Unwatched din optiunile Kodi (paritate watchlist/Trakt).
+    # Real content type (generic 'videos' hides the Watched filter).
     _has_show = any(str(it.get('mediatype', 'movie')).lower() in ('show', 'tv', 'series', 'tvshow') for it in (items or []))
     xbmcplugin.setContent(_HANDLE, 'tvshows' if _has_show else 'movies')
     if not items:
@@ -912,9 +910,7 @@ def _view_watchlist_items(mediatype, page=1):
         _add_dir(_build_url({'action': 'mdblist_watchlist_items', 'mediatype': mediatype, 'page': page + 1}), next_li, True)
     _end(view_type=kodi_content, content=kodi_content)
 
-# ==================================================================
-# MDBLIST COLLECTION
-# ==================================================================
+# MDBList collection.
 def _view_collection_menu():
     _ensure_globals()
     art_path = _mdb_icon()
@@ -1006,9 +1002,7 @@ def _view_collection_items(mediatype, page=1):
         _add_dir(_build_url({'action': 'mdblist_collection_items', 'mediatype': mediatype, 'page': page + 1}), next_li, True)
     _end(view_type=kodi_content, content=kodi_content)
 
-# ==================================================================
-# MDBLIST DROPPED
-# ==================================================================
+# MDBList dropped.
 def _view_dropped(page=1):
     _ensure_globals()
     xbmcplugin.setContent(_HANDLE, 'tvshows')
@@ -1052,9 +1046,7 @@ def _view_dropped(page=1):
         _add_dir(_build_url({'action': 'mdblist_dropped', 'page': page + 1}), next_li, True)
     _end(view_type='tvshows', content='tvshows')
 
-# ==================================================================
-# MDBLIST CALENDAR
-# ==================================================================
+# MDBList calendar.
 def _calendar_settings():
     prev, fut = calendar_window_days()
     sort_asc, today_top = calendar_sort_flags()
@@ -1101,9 +1093,7 @@ def _view_calendar(page=1):
         key_id = item.get('tmdb') or item.get('show_tmdb')
         etype = item.get('type', 'episode')
         if etype == 'movie' and key_id:
-            # MDBList intoarce 2 evenimente per film (theatrical + digital).
-            # Site-ul afiseaza digital release -> pastram digital peste
-            # theatrical (altfel apare data veche de cinema in calendar).
+            # Two events per film: keep digital over theatrical.
             tid = str(key_id)
             if tid in movie_idx:
                 if item.get('release_type') == 'digital':
@@ -1126,7 +1116,7 @@ def _view_calendar(page=1):
     
     from resources.lib.core.config import IMG_BASE, BACKDROP_BASE
     from resources.lib.core.config import calendar_localized_label
-    from resources.lib.api.tmdb_api import set_metadata, get_tmdb_item_details, _get_full_context_menu
+    from resources.lib.api.tmdb_api import set_metadata, get_tmdb_item_details, _get_full_context_menu, tmdb_calendar_episode_images, calendar_motto_plot
     try:
         from resources.lib.providers.watched_provider import is_movie_watched as _wp_is_mw, is_episode_watched as _wp_is_epw, browse_command as _browse_cmd
     except ImportError:
@@ -1205,6 +1195,7 @@ def _view_calendar(page=1):
                 movie_plot = movie_cached.get('overview', '') or ''
             if not movie_plot:
                 movie_plot = item.get('overview', '') or item.get('description', '') or ''
+            movie_plot = calendar_motto_plot(movie_plot, movie_cached or {})
             set_metadata(li, {'mediatype': 'movie', 'title': movie_title, 'plot': movie_plot},
                          unique_ids={'tmdb': str(tmdb_id)}, watched_info=_wp_is_mw(str(tmdb_id)))
             poster_url = _upgrade_poster(item.get('poster', '') or '')
@@ -1214,7 +1205,8 @@ def _view_calendar(page=1):
                     if not poster_url and details.get('poster_path'):
                         poster_url = f"{IMG_BASE}{details['poster_path']}"
                     if not movie_plot:
-                        movie_plot = details.get('overview', '') or ''
+                        movie_plot = calendar_motto_plot(
+                            details.get('overview', '') or '', details)
                         set_metadata(li, {'mediatype': 'movie', 'title': movie_title, 'plot': movie_plot},
                                      unique_ids={'tmdb': str(tmdb_id)}, watched_info=_wp_is_mw(str(tmdb_id)))
                 except Exception:
@@ -1266,24 +1258,23 @@ def _view_calendar(page=1):
             except Exception:
                 pass
 
-        # Difuzat AZI: numele serialului + eticheta, galben bold.
-        # Numele episodului rmane lavanda FFCCCCFF (standardul din toate listele).
+        # Aired today: name+label bold yellow; episode name lavender.
         _today = (diff == 0)
         _tclr = 'yellow' if _today else prov_color
         _dclr = 'yellow' if _today else date_color
         label = f'[B][COLOR {_tclr}]{show_title}[/COLOR][/B] - [B][COLOR {date_color}]S{s_num:02d}E{ep_num:02d}[/COLOR][/B]'
         if ep_name:
             label += f' - [B][I][COLOR FFCCCCFF]{ep_name}[/I][/COLOR][/B]'
-        if cal_date:
-            label += f' [COLOR {_dclr}] • [B]{cal_date}[/B][/COLOR]'
-        
         li = xbmcgui.ListItem(label=label)
         li.setProperty('cal_diff', str(diff))
+        set_calendar_props(
+            li, diff, note=cal_date if diff > 0 else '',
+            season=s_num, episode=ep_num, episode_title=ep_name)
         ep_plot = ep_overview_map.get((str(tmdb_id), s_num, ep_num), '') or item.get('description', '') or ''
-        if not ep_plot:
-            show_cached = ram_pool_get(str(tmdb_id))
-            if show_cached:
-                ep_plot = show_cached.get('overview', '') or ''
+        show_cached = ram_pool_get(str(tmdb_id))
+        if not ep_plot and show_cached:
+            ep_plot = show_cached.get('overview', '') or ''
+        ep_plot = calendar_motto_plot(ep_plot, show_cached or {})
         set_metadata(li, {'mediatype': 'episode', 'title': ep_name, 'tvshowtitle': show_title,
                           'season': s_num, 'episode': ep_num, 'plot': ep_plot},
                      unique_ids={'tmdb': str(tmdb_id)}, watched_info=_wp_is_epw(str(tmdb_id), s_num, ep_num))
@@ -1295,12 +1286,18 @@ def _view_calendar(page=1):
                     poster_url = f"{IMG_BASE}{details['poster_path']}"
             except Exception:
                 pass
-        art = {'icon': _mdb_icon(), 'thumb': poster_url or _mdb_icon()}
+        backdrop_rel = item.get('backdrop', '') or ''
+        _fan = f"{BACKDROP_BASE}{backdrop_rel}" if backdrop_rel else ''
+        _thumb, _landscape = tmdb_calendar_episode_images(
+            str(tmdb_id), s_num, ep_num, poster_url, _fan)
+        art = {'icon': _mdb_icon(),
+               'thumb': _thumb or poster_url or _mdb_icon()}
+        if _landscape:
+            art['landscape'] = _landscape
         if poster_url:
             art['poster'] = poster_url
-        backdrop_rel = item.get('backdrop', '') or ''
-        if backdrop_rel:
-            art['fanart'] = f"{BACKDROP_BASE}{backdrop_rel}"
+        if _fan:
+            art['fanart'] = _fan
         li.setArt(art)
         cm = calendar_context_menu(_get_full_context_menu(str(tmdb_id), 'episode', show_title, season=s_num, episode=ep_num),
                                    'episode', str(tmdb_id), show_title, s_num, ep_num,
@@ -1337,8 +1334,7 @@ def fetch_history(mediatype='movie', offset=0, limit=20, cursor=None):
     current_offset = 0
     total_count = 0
 
-    # Run a loop of max 8 bulk pages to collect enough titles.
-    # We dynamically increment our offset exactly with how many elements we receive from the server.
+    # Up to 8 bulk pages; offset advances by received count.
     for iteration in range(8):
         params = {'limit': 500}
         if current_cursor:
@@ -1438,10 +1434,7 @@ def _view_history_menu():
         except:
             pass
         if count == 0:
-            # Fallback API: mirror-ul local e gol cand Trakt e providerul activ
-            # (importul watched e gatuit pe provider). /sync/watched intoarce
-            # pagination.total_movies/total_shows DOAR daca offset e trimis
-            # (fara offset, pagination nu contine totalurile - verificat live).
+            # Local mirror empty under Trakt: API totals need offset sent.
             try:
                 if is_authenticated():
                     data = _get('sync/watched', {'limit': 1, 'offset': 0})

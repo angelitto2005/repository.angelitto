@@ -195,6 +195,11 @@ class Connection(object):
                 _who = _server_name(getattr(self, 'greeting', ''))
                 raise AuthError('%s - %s%s' % (reason, _explain(code, text),
                                                (' (this server is %s)' % _who) if _who else ''))
+        # Data phase: 6s silence = stalled connection, retry fresh.
+        try:
+            raw.settimeout(min(timeout, 6))
+        except Exception:
+            pass
 
     # -- low level ---------------------------------------------------------
 

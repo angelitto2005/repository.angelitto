@@ -191,9 +191,7 @@ def _download_worker(url, title, year, tmdb_id, c_type, season, episode, release
         time.sleep(0.5)
         xbmc.executebuiltin("Container.Refresh")
 
-# =============================================================================
-# UI MANAGEMENT
-# =============================================================================
+# UI management.
 def manage_progress_ui(bg, percent, display_title, msg, final_filename):
     try:
         show_ui = ADDON.getSetting('show_download_progress') == 'true'
@@ -216,9 +214,7 @@ def manage_progress_ui(bg, percent, display_title, msg, final_filename):
         
     return bg
 
-# =============================================================================
-# CLEANUP & VALIDATE
-# =============================================================================
+# Cleanup & validate.
 def perform_cleanup_if_stopped(window, unique_id, file_path, bg):
     if window.getProperty(f"{unique_id}_stop") == 'true':
         if bg: bg.close()
@@ -300,8 +296,7 @@ def _finish_notify(filename):
     xbmcgui.Dialog().notification(header_fin, msg_fin, TMDbmovies_ICON, 3000, False)
 
 def _notify_milestone(percent, title):
-    # Aici folosim parametrul 'percent' doar pentru verificarea logicii,
-    # dar in textul afisat scriem valori fixe pentru estetica.
+    # 'percent' passed for logic; fixed values shown for looks.
     
     display_percent = "25"
     if percent >= 75: display_percent = "75"
@@ -311,9 +306,7 @@ def _notify_milestone(percent, title):
     msg_notif = f"[B][COLOR {COL_PCT}]{display_percent}%[/COLOR][/B] • [COLOR {COL_TXT}]{title}[/COLOR]"
     xbmcgui.Dialog().notification(header_notif, msg_notif, TMDbmovies_ICON, 2000, False)
 
-# =============================================================================
-# DOWNLOADER NORMAL
-# =============================================================================
+# Normal downloader.
 def _download_direct_stream(url, headers, file_path, display_title, filename, bg, window, unique_id):
     stop_flag = False
     
@@ -407,9 +400,7 @@ def _download_direct_stream(url, headers, file_path, display_title, filename, bg
         if bg: bg.close()
         raise e
 
-# =============================================================================
-# DOWNLOADER HLS
-# =============================================================================
+# HLS downloader.
 def _parse_hls_playlist(content, base_url):
     """Extrage URL-urile segmentelor dintr-un playlist HLS."""
     segments = []

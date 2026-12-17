@@ -210,15 +210,56 @@ def _direct_listitem(url, title=None, plot=None, genre=None, studio=None, year=N
         pass
     return li
 
+def _resolve_video_id(tmdb_id=None, dbtype=None, title=None, year=None, season=None):
+    try:
+        from resources.lib.context import context_trailer as ct
+    except Exception as exc:
+        xbmc.log(f"[TRAILER] trailer resolver unavailable: {exc}", xbmc.LOGWARNING)
+        return ''
+    media_type = media_type_for(dbtype)
+    _season = None
+    if season and str(season).isdigit() and int(season) > 0:
+        _season = int(season)
+    video_id = ''
+    if tmdb_id:
+        try:
+            video_id = ct.find_trailer_video(str(tmdb_id), media_type, season=_season) or ''
+        except Exception as exc:
+            xbmc.log(f"[TRAILER] TMDb trailer lookup failed: {exc}", xbmc.LOGWARNING)
+    if not video_id and title:
+        try:
+            video_id = ct.search_trailer_by_title(
+                title, year, media_type, season=_season,
+                found_id=str(tmdb_id or '')) or ''
+        except Exception as exc:
+            xbmc.log(f"[TRAILER] title trailer lookup failed: {exc}", xbmc.LOGWARNING)
+    if not video_id and title:
+        try:
+            video_id = ct.search_youtube_trailer(title, year) or ''
+        except Exception as exc:
+            xbmc.log(f"[TRAILER] YouTube trailer search failed: {exc}", xbmc.LOGWARNING)
+    return video_id
+
 def play_trailer(video_id, tmdb_id=None, dbtype=None, title=None, year=None, season=None, plot=None, studio=None, tagline=None, genre=None, imdb_id=''):
-    url = get_trailer_url(video_id, tmdb_id=tmdb_id, dbtype=dbtype,
-                          title=title, year=year, season=season,
-                          plot=plot, studio=studio, tagline=tagline, genre=genre,
-                          imdb_id=imdb_id)
+    url = ''
+    if not video_id and get_trailer_mode() == 'imdb':
+        url = imdb_trailer_url(tmdb_id=tmdb_id, dbtype=dbtype, imdb_id=imdb_id)
+    if not video_id and not url:
+        video_id = _resolve_video_id(tmdb_id=tmdb_id, dbtype=dbtype,
+                                     title=title, year=year, season=season)
+        if video_id:
+            xbmc.log(f"[TRAILER] resolved video_id {video_id} for tmdb={tmdb_id} dbtype={dbtype}", xbmc.LOGINFO)
     if not url:
-        return
-    if url.startswith('plugin://'):
-        xbmc.executebuiltin(f'RunPlugin({url})')
+        url = get_trailer_url(video_id or '', tmdb_id=tmdb_id, dbtype=dbtype,
+                              title=title, year=year, season=season,
+                              plot=plot, studio=studio, tagline=tagline, genre=genre,
+                              imdb_id=imdb_id)
+    if not url:
+        xbmcgui.Dialog().notification(
+            "[B][COLOR FF00CED1]TMDb [COLOR FFCCCCFF]Movies[/COLOR][/B]",
+            "[B][COLOR FF6AFB92]No trailer found[/COLOR][/B]",
+            _icon(), 3000
+        )
         return
     xbmc.Player().play(url, _direct_listitem(url, title=title, plot=plot,
                                              genre=genre, studio=studio, year=year))

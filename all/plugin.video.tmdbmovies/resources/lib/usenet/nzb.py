@@ -414,8 +414,7 @@ def rar_volumes(files, head=None):
                 return sorted(group, key=lambda f: _volume_key(f.name))
         best = max(groups, key=lambda group: sum(f.bytes for f in group))
         return sorted(best, key=lambda f: _volume_key(f.name))
-    # Obfuscated names: use the poster's counter "[03/45]" and keep the run of
-    # large files plus the one smaller file that closes the set.
+    # Obfuscated names: use the [n/m] counter and the closing smaller file.
     unknown = [f for f in files if f.kind == 'unknown']
     if not unknown:
         return []
@@ -1076,9 +1075,7 @@ def seven_read_header(next_bytes, read_pack, secret=None):
     sizes = streams.get('sizes') or []
     if not folders or not sizes:
         raise Unsupported('the 7z encoded header is empty')
-    # The packed header streams sit one after another from PackPos, and each
-    # folder consumes its own share; a header split into several folders is
-    # decoded folder by folder and the pieces are joined in order.
+    # Header streams join folder by folder in PackPos order.
     pack_at = int(streams.get('pack_pos', 0))
     stream_at = 0
     header = bytearray()
@@ -1168,8 +1165,7 @@ def seven_stored_streams(streams):
             for size_in in sizes_in or []:
                 item = {'offset': position, 'length': size_in, 'packed': packed}
                 if aes:
-                    # CBC works on folder blocks: a stream that does not start
-                    # on one would need bytes from the file before it.
+                    # CBC needs folder-block alignment.
                     item['crypto'] = {'props': aes['props'],
                                       'rel': position - folder_start}
                 items.append(item)

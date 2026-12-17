@@ -311,14 +311,12 @@ def prepare_stream(nzb_url, season=None, episode=None, alt_season=None, alt_epis
         except Exception:
             known = {}
         if known.get('crypto'):
-            # The native add-on cannot peel AES, so no plan can ever be written:
-            # skipping the prepare here saves the whole open on every replay.
+            # Native add-on cannot peel AES: skip the plan prepare.
             engine._log('encrypted 7z %s known from an earlier open - the local server opens it'
                         % (known.get('name') or token))
             return '', 'this 7z release is encrypted - playing it through the local server', True
         if not known and _is_seven(data, season, episode, alt_season, alt_episode):
-            # A 7z set is opened once by the local server, which writes the plan
-            # too: one prepare instead of two, and the next play is native.
+            # 7z opens once via the local server, which writes the plan too.
             engine._log('7z set - the local server opens it and writes the plan')
             return '', 'this 7z release is opened by the local server', True
         started = time.time()

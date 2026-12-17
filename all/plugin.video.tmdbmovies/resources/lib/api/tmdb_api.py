@@ -21,13 +21,13 @@ from resources.lib.core.config import (
     get_plot_language_code, provider_color, provider_icon, provider_title,
     lazy_requests as requests
 )
-from resources.lib.core.utils import get_json, get_language, log, paginate_list, read_json, write_json, get_genres_string, set_resume_point, select_ext_info_params, calendar_row_click_params, sort_calendar_items, calendar_context_menu, is_season_fully_watched, prefetch_air_times, get_episode_air_time, get_episode_air_times_map, get_episode_air_stamps, get_episode_air_stamp, air_effective_date, movie_release_air_time, AIR_TIME_TOKEN, apply_air_time, apply_air_times_to_cache_items, style_page_nav_item, next_page_plot, next_page_label, PLUGIN_URL, plugin_url
+from resources.lib.core.utils import get_json, get_language, log, paginate_list, read_json, write_json, get_genres_string, set_resume_point, select_ext_info_params, calendar_row_click_params, sort_calendar_items, calendar_context_menu, is_season_fully_watched, prefetch_air_times, get_episode_air_time, get_episode_air_times_map, get_episode_air_stamps, get_episode_air_stamp, air_effective_date, movie_release_air_time, AIR_TIME_TOKEN, apply_air_time, apply_air_times_to_cache_items, style_page_nav_item, next_page_plot, next_page_label, set_calendar_props, PLUGIN_URL, plugin_url, clean_episode_name, air_time_ahead
 from resources.lib.core.cache import cache_object, MainCache, get_fast_cache, set_fast_cache, UP_NEXT_STALE_MAX_S, mark_upnext_cache_built
 from resources.lib.core.list_render import (render_from_fast_cache, _set_views_apply, _safe_set_prop,
                                             next_episodes_cache_key)
 from resources.lib.lists import menus
 from resources.lib.providers import trakt_sync
-from resources.lib.core.config import PAGE_LIMIT
+from resources.lib.core.config import PAGE_LIMIT, calendar_relative_label
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 LANG = get_language()
@@ -50,11 +50,7 @@ def _imdb_trailer_mode():
         return False
 
 
-# === LOCK DE CONSTRUCTIE PE LISTA (anti-race container vs widget) ===============
-# Aceeasi lista (Up Next / In Progress) e ceruta simultan de mai multe procese:
-# containerul, widget-ul din skin (reincarcat dupa UpdateLibrary) si refresh-urile
-# venite la stop. Fara lock, fiecare o re-construia in paralel (3-5s fiecare), iar
-# endOfDirectory concurente lasau containerul GOL pina la refresh-ul urmator.
+# Per-list build lock (container/widget/stop refresh race).
 _LIST_BUILD_TTL = 45.0    # cat timp stampul e proaspat, celalalt proces traieste
 
 def _list_build_prop(cache_key):
@@ -85,12 +81,7 @@ def _list_build_wait(cache_key):
                     return None
             except:
                 pass
-            # fresh_only=True: copia din fereastra stale-while-revalidate NU e
-            # dovada ca alt proces a terminat build-ul. Fara asta, cel care
-            # astepta prelua lista VECHE, raporta "build preluat de alt proces"
-            # si nu-si mai construia varianta - de aici stopul din 09:50, unde
-            # una din cele doua liste Up Next a ramas nereconstruita (log),
-            # iar safety pass-ul a re-randat-o veche.
+            # Stale-window copy is not proof another process finished building.
             data = get_fast_cache(cache_key, fresh_only=True)
             if data:
                 return data
@@ -108,10 +99,7 @@ def _list_build_clear(cache_key):
     except:
         pass
 
-# Durata ultimei constructii reale a listei Up Next, in ms. O folosim ca sa
-# decidem daca pre-randarea de la stop merita sa porneasca: pe un box lent ea
-# nu poate "castiga" fata de timpul in care utilizatorul inchide dialogurile,
-# si doar incetineaza randarea reala.
+# Last real Up Next build duration (ms); gates stop-time pre-render.
 _LAST_NEXT_BUILD_MS = 0.0
 
 
@@ -119,9 +107,7 @@ def get_last_next_build_ms():
     return _LAST_NEXT_BUILD_MS
 
 
-# Memo per proces pentru sezoane: aceeasi randare cere sezonul de doua ori
-# (warm-up in thread + bucla de rinduri). Fara memo, JSON-ul fiecarui sezon se
-# re-parseaza de doua ori per serial (5-20ms x zeci de seriale).
+# Per-process season memo (same render asks twice).
 _SEASON_MEMO = {}
 
 def _season_memo_get(mkey):
@@ -143,10 +129,7 @@ def _season_memo_set(mkey, data):
         pass
 
 
-# === THREADING PREFETCHER (OPTIMIZAT PENTRU STABILITATE UI) ===
-# Script-uri non-latine (CJK, kana, hangul, chirilic, ebraic, arab, grec, devanagari).
-# Folosit la fallback-ul de titlu EN in prefetch/calendar — titlurile in astfel de
-# script-uri ar aparea ca patratele in fontul Kodi.
+# Non-Latin scripts (fall back to EN titles in prefetch/calendar).
 _NON_LATIN_RE = re.compile(r'[\u0400-\u052f\u0590-\u05ff\u0600-\u06ff\u0370-\u03ff'
                            r'\u0900-\u097f\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff'
                            r'\uac00-\ud7af\uff00-\uffef]')
@@ -171,12 +154,16 @@ def prefetch_metadata_parallel(items, media_type):
         if xbmc.Monitor().abortRequested(): return
         tid = str(item.get('id') or item.get('tmdb_id') or '')
         if not tid or tid == 'None': return
-        # Deja in cache-ul RAM (limba curenta) -> nu mai consumam o cerere TMDb si,
-        # mai important, nu mai asteptam deadline-ul de 1.5s de mai jos: Up Next
-        # dupa un episod vazut se re-randa din cache aproape instant.
+        # RAM hit (current language): no request, no 1.5s deadline wait.
         try:
             _hit = ram_pool_get(tid) or ram_cache_get_tvshow(tid)
             if _hit and _hit.get('_cached_lang') == current_lang:
+                if _hit.get('_img_v') == 2:
+                    return
+                # Old payload without localized images: reload normally.
+                get_tmdb_item_details(tid, item.get('media_type') or
+                                      ('movie' if media_type == 'movie' else 'tv'),
+                                      lightweight=True)
                 return
         except:
             pass
@@ -189,10 +176,7 @@ def prefetch_metadata_parallel(items, media_type):
             res = prefetch_session.get(url, headers=get_headers(), timeout=1.0)
             if res.status_code == 200:
                 data = res.json()
-                # Fallback EN: daca limba localizata nu exista pe TMDb (ex.
-                # seriale/filme fara traducere RO), overview-ul vine GOL sau
-                # titlul ramane in script non-latin (CJK/cyrilic/etc.) —
-                # completam din EN ca lista sa aiba plot si titlu lizibil.
+                # EN fallback when the localized plot/title is missing.
                 localized_title = data.get('title') or data.get('name') or ''
                 if url_lang != 'en-US' and (not data.get('overview') or not data.get('tagline') or _NON_LATIN_RE.search(localized_title)):
                     try:
@@ -214,7 +198,8 @@ def prefetch_metadata_parallel(items, media_type):
                 data['_cached_lang'] = current_lang
                 data['_lightweight'] = True
                 _extract_mpaa(data, m_type)
-                _ensure_clearlogo(data)
+                data['_img_v'] = 2
+                _ensure_art(_ensure_clearlogo(data))
                 ram_pool_set(str(tid), data)
                 if m_type != 'movie':
                     ram_cache_set_tvshow(tid, data)
@@ -242,9 +227,7 @@ def prefetch_metadata_parallel(items, media_type):
     except:
         pass
 
-# =============================================================================
-# FUNCTIE PENTRU LOCALIZARE COMPLETA (PLOT, POSTER, FANART in RO, Nume in EN)
-# =============================================================================
+# Full localization (plot/poster/fanart RO, names EN).
 def get_localized_assets(media_type, original_plot='', original_poster='', original_backdrop='', full_details=None):
     try:
         from resources.lib.core.config import get_plot_language_code
@@ -282,9 +265,7 @@ def get_localized_assets(media_type, original_plot='', original_poster='', origi
 
     return out_plot, out_poster, out_backdrop
 
-# =============================================================================
-# HELPER PENTRU IMAGINI LISTE TMDB
-# =============================================================================
+# TMDb list image helper.
 def get_list_image_url(image_path, image_type='poster'):
     """
     Construieste URL-ul complet pentru imaginile listelor TMDb.
@@ -301,6 +282,46 @@ def get_list_image_url(image_path, image_type='poster'):
         return f"{BACKDROP_BASE}{image_path}"
     else:
         return f"{IMG_BASE}{image_path}"
+
+
+def _mpaa_from_details(data, kind):
+    if not data:
+        return ''
+    if data.get('mpaa'):
+        return data['mpaa']
+    try:
+        _extract_mpaa(data, kind)
+    except Exception:
+        pass
+    return data.get('mpaa', '') or ''
+
+
+def calendar_motto_plot(plot, cached):
+    """Prefixes a calendar plot with the same motto/genre header as the lists."""
+    plot = plot or ''
+    try:
+        show_motto = ADDON.getSetting('show_motto_genre') != 'false'
+    except Exception:
+        show_motto = True
+    if not show_motto or not isinstance(cached, dict):
+        return plot
+    tagline = str(cached.get('tagline') or '').strip()
+    genres = cached.get('genres') or []
+    try:
+        genres_str = ", ".join(g['name'] for g in genres
+                               if isinstance(g, dict) and g.get('name'))
+    except Exception:
+        genres_str = ''
+    if tagline and genres_str:
+        header = ("[B][COLOR yellow]%s[/COLOR][/B] | "
+                  "[B][COLOR FF00CED1]%s[/COLOR][/B]" % (tagline, genres_str))
+    elif tagline:
+        header = "[B][COLOR yellow]%s[/COLOR][/B]" % tagline
+    elif genres_str:
+        header = "[B][COLOR FF00CED1]%s[/COLOR][/B]" % genres_str
+    else:
+        return plot
+    return header + '\n' + plot if plot else header
 
 
 def set_metadata(li, info_data, unique_ids=None, watched_info=None):
@@ -355,6 +376,10 @@ def set_metadata(li, info_data, unique_ids=None, watched_info=None):
             tag.setTagLine(info_data['tagline'])
         if 'mpaa' in info_data and info_data['mpaa']:
             tag.setMpaa(str(info_data['mpaa']))
+            try:
+                li.setProperty('mpaa', str(info_data['mpaa']))
+            except Exception:
+                pass
         if 'studio' in info_data:
             if isinstance(info_data['studio'], list):
                 tag.setStudios(info_data['studio'])
@@ -374,8 +399,7 @@ def set_metadata(li, info_data, unique_ids=None, watched_info=None):
         if unique_ids: 
             default_id = 'imdb' if 'imdb' in unique_ids else 'tmdb'
             tag.setUniqueIDs(unique_ids, default_id)
-            # Fortam si legacy m_strIMDBNumber pentru library items unde
-            # setUniqueIDs poate fi ignorat la setResolvedUrl
+            # Also set legacy m_strIMDBNumber (ignored setUniqueIDs at resolve).
             if 'imdb' in unique_ids:
                 try: tag.setIMDBNumber(str(unique_ids['imdb']))
                 except: pass
@@ -437,11 +461,7 @@ def add_directory(name, params, folder=True, icon=None, thumb=None, fanart=None,
     url = plugin_url(params)
     li = xbmcgui.ListItem(name)
 
-    # ============================================================
-    # FIX: Nu setam IsPlayable pentru mode=sources
-    # Lasam player.py sa gestioneze redarea manual
-    # ============================================================
-    # ✅ FIX: Lista de moduri care sunt ACTIUNI (nu playable, nu folder)
+    # mode=sources: never IsPlayable (player.py drives playback).
     ACTION_MODES = [
         'sources',  # Gestionat separat de player
         'tmdb_auth', 'tmdb_logout', 'tmdb_auth_action', 'tmdb_logout_action',
@@ -468,8 +488,7 @@ def add_directory(name, params, folder=True, icon=None, thumb=None, fanart=None,
     mode = params.get('mode', '')
     if not folder and mode not in ACTION_MODES:
         _safe_set_prop(li, 'IsPlayable', 'true')
-    # Pentru mode=sources, NU setam IsPlayable - plugin-ul gestioneaza singur
-    # ============================================================
+    # mode=sources: IsPlayable stays off (plugin handles it).
 
     art = {}
     if icon:
@@ -826,9 +845,7 @@ def get_tmdb_movies_standard(action, page_no):
     elif action == 'tmdb_movies_trending_week':
         url = f"{BASE_URL}/trending/movie/week?api_key={API_KEY}&language={LANG}&page={page_no}"
 
-    # =========================================================================
-    # HINDI MOVIES (toate limbile indiene)
-    # =========================================================================
+    # Hindi movies (all Indian languages).
     elif action == 'hindi_movies_trending':
         year_ago = (datetime.date.today() - datetime.timedelta(days=365)).strftime('%Y-%m-%d')
         url = (
@@ -900,9 +917,7 @@ def get_tmdb_movies_standard(action, page_no):
             f"&page={page_no}"
         )
 
-    # =========================================================================
-    # ROMANIAN MOVIES (Filme Romanesti)
-    # =========================================================================
+    # Romanian movies.
     elif action == 'romania_movies_latest':
         current_date = datetime.date.today().strftime('%Y-%m-%d')
         url = (
@@ -1020,9 +1035,7 @@ def get_tmdb_tv_standard(action, page_no):
     elif action == 'tmdb_tv_trending_week':
         url = f"{BASE_URL}/trending/tv/week?api_key={API_KEY}&language={LANG}&page={page_no}"
 
-    # =========================================================================
-    # ROMANIAN TV SHOWS (Seriale Romanesti)
-    # =========================================================================
+    # Romanian TV shows.
     elif action == 'romania_tv_latest':
         current_date = datetime.date.today().strftime('%Y-%m-%d')
         url = (
@@ -1067,9 +1080,7 @@ def get_tmdb_tv_standard(action, page_no):
     return requests.get(url, timeout=15)
 
 
-# =============================================================================
-# TRENDING SNAPSHOT (paginare consistenta pentru rankingurile live TMDB)
-# =============================================================================
+# Trending snapshot (consistent pagination).
 _TRENDING_MOVIE_ACTIONS = {'tmdb_movies_trending_day', 'tmdb_movies_trending_week'}
 _TRENDING_TV_ACTIONS = {'tmdb_tv_trending_day', 'tmdb_tv_trending_week'}
 _TRENDING_SNAPSHOT_HOURS = 1
@@ -1118,8 +1129,7 @@ def _trending_snapshot(action, page, content_type, page_limit):
             ids.add(tid)
             items.append(it)
         if not results:
-            # TMDB sends short pages mid-list (19 movies on page 1 today);
-            # only an empty page ends it, not the 20-per-page assumption.
+            # Short pages happen mid-list; only an empty page ends it.
             total_pages = api_pages
             break
     if not items:
@@ -1471,13 +1481,7 @@ def build_tvshow_list(params):
                                 'resume_time': 0, 'total_time': 0} for i in cache_list],
                    version=snap_ver)
 
-# Meniul contextual se construieste pentru FIECARE rand (la 160 de seriale sunt
-# 10 setari x 160 = 1600 de citiri). getSetting() valideaza cache-ul cu
-# os.path.getmtime() la fiecare apel, iar pe un profil pe SMB (sau orice
-# filesystem lent) stat-ul costa ~1,5ms -> 2.4 secunde pierdute la fiecare
-# constructie de lista, tocmai faza 'cm' masurata in log.
-# Setarile nu se pot schimba in timpul unui build, deci le memorizam pe durata
-# lui si stergem memo-ul la final (vezi _cm_memo_clear in get_next_episodes).
+# Context-menu settings memoized per build (getSetting stat costs ~1.5ms each).
 _CM_SET_MEMO = {}
 
 
@@ -1492,14 +1496,72 @@ def _cm_setting(key):
     return v
 
 
+def extra_context_items(tmdb_id, content_type, title='', year='', season=None,
+                        episode=None, imdb_id=''):
+    """Meniu contextual: intrarea de biblioteca, TMDb INFO, Extended INFO si
+    trailer. Sunt adaugate la meniul listelor normale si la cel al interfetei
+    TV din acelasi loc, ca ambele sa arate identic."""
+    items = []
+    has_id = bool(tmdb_id)
+    kind = 'movie' if content_type == 'movie' else 'tv'
+
+    if has_id and ADDON.getSetting('enable_library_context') == 'true':
+        lib = {'mode': 'add_to_library', 'tmdb_id': tmdb_id, 'type': kind,
+               'title': title, 'year': year}
+        if season is not None:
+            lib['season'] = str(season)
+        if episode is not None:
+            lib['episode'] = str(episode)
+        items.append(('[B][COLOR yellow]Add to Library[/COLOR][/B]',
+                      f"RunPlugin({PLUGIN_URL}?{urlencode(lib)})"))
+
+    if has_id and ADDON.getSetting('enable_global_context') == 'true':
+        info = {'mode': 'global_info',
+                'type': content_type if content_type in (
+                    'movie', 'episode', 'season') else 'tv',
+                'tmdb_id': tmdb_id, 'source': 'addon',
+                'include_video_language': 'en,null',
+                'append_to_response': 'videos,credits,images,external_ids'}
+        if content_type == 'episode':
+            info['season'] = str(season)
+            info['episode'] = str(episode)
+        elif content_type == 'season':
+            info['season'] = str(season)
+        items.append(('[B][COLOR FF6AFB92]TMDb INFO[/COLOR][/B]',
+                      f"RunPlugin({PLUGIN_URL}?{urlencode(info)})"))
+
+    if has_id and ADDON.getSetting('enable_extended_context') == 'true':
+        ext = {'mode': 'extended_info', 'tmdb_id': tmdb_id,
+               'type': 'movie' if content_type == 'movie' else 'tv'}
+        if content_type in ('episode', 'season'):
+            ext['season'] = str(season)
+            ext['tv_name'] = title
+        if content_type == 'episode':
+            ext['episode'] = str(episode)
+        elif content_type == 'tv':
+            ext['tv_name'] = title
+        items.append(('[B][COLOR FF33CCFF]TMDb Extended INFO[/COLOR][/B]',
+                      f"RunPlugin({PLUGIN_URL}?{urlencode(ext)})"))
+
+    if (ADDON.getSetting('enable_trailer_context') == 'true'
+            and (has_id or title)):
+        trailer = {'mode': 'play_trailer', 'tmdb_id': tmdb_id,
+                   'dbtype': {'movie': 'movie', 'tv': 'tvshow',
+                              'season': 'season',
+                              'episode': 'episode'}.get(content_type, 'movie'),
+                   'title': title, 'year': year, 'imdb_id': imdb_id}
+        if content_type in ('season', 'episode') and season is not None:
+            trailer['season'] = str(season)
+        items.append(('[B][COLOR FF00CED1]TMDbM [COLOR FFF70D1A]Trailers'
+                      '[/COLOR][/B]',
+                      f"RunPlugin({PLUGIN_URL}?{urlencode(trailer)})"))
+    return items
+
+
 def _get_full_context_menu(tmdb_id, content_type, title='', is_in_favorites_view=False, year='', season=None, episode=None, imdb_id='', ep_name='', premiered='', ep_watched=None, progress=None):
-    # ep_watched / progress: valori deja cunoscute de apelant (citite BULK).
-    # Cind vin None, se citesc din DB ca inainte - semantica nu se schimba,
-    # doar ca o lista de 63 de rinduri nu mai deschide 126 de conexiuni.
+    # ep_watched/progress passed in bulk by the caller (None = read from DB).
     cm = []
-    # --- SELECT ACTION: daca randul e redirectionat catre Extended Info (setarea
-    # select_ext_info), actiunea veche a selectului (Play / Browse Seasons) se muta
-    # in meniul contextual, ca la POV/Redlight - nu se pierde nimic.
+    # Redirected select action moves to the context menu (nothing lost).
     if select_ext_info_params(content_type, tmdb_id, season=season, episode=episode, tv_name=title, title=title):
         if content_type == 'movie':
             _swap_params = urlencode({'mode': 'sources', 'tmdb_id': tmdb_id, 'type': 'movie', 'title': title, 'year': year})
@@ -1510,22 +1572,13 @@ def _get_full_context_menu(tmdb_id, content_type, title='', is_in_favorites_view
         elif content_type in ('tv', 'show', 'tvshow'):
             _swap_params = urlencode({'mode': 'details', 'tmdb_id': tmdb_id, 'type': 'tv', 'title': title})
             cm.append(('[B][COLOR cyan]Browse Seasons[/COLOR][/B]', f"RunPlugin({PLUGIN_URL}?{_swap_params})"))
-    # ------------------------------------------------------------------
-    # info_params = urlencode({'mode': 'show_info', 'type': content_type, 'tmdb_id': tmdb_id})
-    # cm.append(('[B][COLOR FFFDBD01]TMDb Info[/COLOR][/B]', f"RunPlugin({PLUGIN_URL}?{info_params})"))
+    # (TMDb Info entry built below.)
     
-    # --- ADAUGAT EXTENDED INFO (Metoda cu argumente explicite) ---
-    # Folosim calea speciala pentru a fi siguri ca gaseste scriptul
-    # Trimitem id si type ca argumente separate prin virgula
-    # import xbmcaddon
-    # my_addon_id = xbmcaddon.Addon().getAddonInfo('id')
-    # script_path = f"special://home/addons/{my_addon_id}/context_extended.py"
+    # Extended Info entry (explicit-args method).
     
-    # RunScript(script, arg1, arg2...)
-    # run_cmd = f"RunScript({script_path}, tmdb_id={tmdb_id}, type={content_type})"
+    # RunScript form documented here.
     
-    # cm.append(('[B][COLOR FF33CCFF]Extended Info[/COLOR][/B]', run_cmd))
-    # -------------------------------------------------------------
+    # Extended Info menu entry appended below.
 
     trakt_params_dict = {'mode': 'trakt_context_menu', 'tmdb_id': tmdb_id, 'type': content_type, 'title': title}
     if season: trakt_params_dict['season'] = season
@@ -1646,10 +1699,18 @@ def _get_full_context_menu(tmdb_id, content_type, title='', is_in_favorites_view
         if season: rem_params['season'] = str(season)
         if episode: rem_params['episode'] = str(episode)
         cm.append(('[B][COLOR FFFF4444]Delete Resume[/COLOR][/B]', f"RunPlugin({PLUGIN_URL}?{urlencode(rem_params)})"))
+    elif content_type in ('tv', 'show', 'tvshow') and not season and not episode:
+        # Show has resume if any episode does: wipe all episodes' progress.
+        try:
+            from resources.lib.providers.trakt_sync import has_local_show_progress
+            _has_resume = has_local_show_progress(tmdb_id)
+        except Exception:
+            _has_resume = False
+        if _has_resume:
+            rem_all = urlencode({'mode': 'remove_progress', 'tmdb_id': tmdb_id, 'type': 'tv'})
+            cm.append(('[B][COLOR FFFF4444]Delete Resume[/COLOR][/B]', f"RunPlugin({PLUGIN_URL}?{rem_all})"))
 
-    # --- PLAY WITH SOURCE SELECT: are rost doar cand auto-play este pornit
-    # (altfel selectul randului deschide deja fereastra surselor). Pozitionat
-    # chiar deasupra "Search Youtube". no_auto=1 ocoleste autoplay-ul. ---
+    # Play-with-source-select only with autoplay on; no_auto=1 bypasses it.
     if _cm_setting('auto_play') == 'true':
         if content_type == 'movie':
             _sel_auto = urlencode({'mode': 'sources', 'tmdb_id': tmdb_id, 'type': 'movie', 'title': title, 'year': year, 'no_auto': '1'})
@@ -1674,6 +1735,11 @@ def _get_full_context_menu(tmdb_id, content_type, title='', is_in_favorites_view
         det_params_dict = {'mode': 'detonate_search', 'query': title, 'tmdb_id': tmdb_id,
                            'title': title, 'year': year}
         cm.append(('[B][COLOR FFCCCCFF]Search Detonate[/COLOR][/B]', f"Container.Update({plugin_url(det_params_dict)})"))
+
+    # Same entries as the TV interface (identical menu everywhere).
+    cm.extend(extra_context_items(tmdb_id, content_type, title, year=year,
+                                  season=season, episode=episode,
+                                  imdb_id=imdb_id))
 
     return cm
 
@@ -1750,8 +1816,7 @@ def _process_movie_item(item, is_in_favorites_view=False, return_data=False, ski
                 except:
                     _mv_at = ''
             if release_date == today:
-                # Lansare AZI: nume + eticheta galben bold (la fel ca in
-                # Up Next, sezon si calendare). Rozul e pentru viitor.
+                # Aired today: name + label bold yellow (pink is future).
                 _dl = f"{calendar_localized_label(0, '')} • {_mv_at}" if _mv_at else calendar_localized_label(0, '')
                 date_label = f"[B][COLOR yellow]({_dl})[/COLOR][/B]"
                 display_title = f"[B][COLOR yellow]{display_title}[/COLOR][/B] {date_label}"
@@ -1793,7 +1858,7 @@ def _process_movie_item(item, is_in_favorites_view=False, return_data=False, ski
         'studio': studio, 'duration': duration, 'resume_percent': resume_percent,
         'genre': genres_str,
         'playcount': 1 if is_watched else 0,
-        'mpaa': full_details.get('mpaa', '')
+        'mpaa': _mpaa_from_details(full_details, 'movie')
     }
     
     # --- MODIFICARE: Trimitem imdb_id in context menu ---
@@ -1943,7 +2008,7 @@ def _process_tv_item(item, is_in_favorites_view=False, return_data=False, skip_d
         'rating': rating, 'votes': votes, 'premiered': premiered, 
         'studio': studio, 'duration': duration, 'genre': genres_str,
         'playcount': 1 if is_watched else 0,
-        'mpaa': full_details.get('mpaa', '')
+        'mpaa': _mpaa_from_details(full_details, 'movie')
     }
 
     # --- MODIFICARE: Trimitem parametrul year catre _get_full_context_menu ---
@@ -2030,18 +2095,11 @@ def get_watched_status_tvshow(tmdb_id, watched_count=None):
             except:
                 pass
 
-    # Providerul poate declara un serial "complet" chiar daca oglinda noastra
-    # de episoade o contrazice (MDBList trimite in sync/watched.shows orice
-    # serial cu activitate, nu doar pe cele complet vizionate). Nu credem
-    # declaratia cand avem episoade reale mai putine decat totalul - altfel
-    # 1 episod din 40 primea badge "Complet" in In Progress TV Shows.
+    # Provider "fully watched" flag vs our episode mirror: mirror wins.
     _contradicted = bool(watched_count and total_eps and watched_count < total_eps)
     if not (total_eps and watched_count >= total_eps) and not _contradicted:
         try:
-            # Setul vine citit O SINGURA DATA pe build (vezi
-            # watched_provider.get_fully_watched_set). Fara el, fiecare rand deschide
-            # propria conexiune SQLite prin is_fully_watched_show: pe Android,
-            # 164 de randuri inseamna ~3,4s pierdute aici.
+            # Set read once per build (per-row SQLite opens cost seconds).
             _fws = watched_provider.get_fully_watched_set()
             if _fws is not None:
                 _is_full = str_id in _fws
@@ -2119,10 +2177,7 @@ def tmdb_auth():
         except:
             url_display = url_full
         
-        # ----------------------------------------------------------------------------------------------------
-        # QR CODE AUTH (stil Umbrella) — dialog custom cu QR + cod
-        # doModal() pe MAIN THREAD (input garantat); polling in background
-        # ----------------------------------------------------------------------------------------------------
+        # QR auth dialog (main thread doModal, background polling).
         import threading
         from resources.lib.core.utils import make_qr
         from resources.lib.core.auth_dialog import QRProgressDialog, run_modal_main_thread
@@ -2160,8 +2215,7 @@ def tmdb_auth():
                 pdialog.update(percent, msg)
                 time.sleep(5)
                 try:
-                    # Inainte de aprobare raspunde cu 422/41 (nu invalideaza token-ul);
-                    # dupa Approve pe site, prima apelare cu succes schimba token-ul.
+                    # Pre-approval: 422/41 (token kept); success after Approve rotates it.
                     r2 = requests.post('https://api.themoviedb.org/4/auth/access_token',
                                        headers=headers,
                                        json={'request_token': request_token},
@@ -2210,9 +2264,7 @@ def tmdb_auth():
             ADDON.setSetting('tmdb_status', f"Connected: {username}")
             dialog.notification(provider_title('tmdb', name='TMDB'), f"Connected: [B][COLOR FFF70D1A]{username}[/COLOR][/B]", TMDB_ICON, 3000, False)
             
-            # ----------------------------------------------------------------------------------------------------
-            # ADAUGAT: Actualizare automata a listelor (inclusiv seriale v4)
-            # ----------------------------------------------------------------------------------------------------
+            # Auto list refresh (including v4 shows).
             t = threading.Thread(target=trakt_sync.sync_full_library, kwargs={'silent': False, 'force': True})
             t.daemon = True
             t.start()
@@ -2582,7 +2634,6 @@ def tmdb_my_lists():
         pass
     add_directory("[B][COLOR FFCCCCFF]Watchlist[/COLOR][/B] [B][COLOR FFFDBD01](%d)[/COLOR][/B]" % _wl_total, {'mode': 'tmdb_watchlist_menu'}, icon=TMDB_ICON, thumb=TMDB_ICON, folder=True)
     add_directory("[B][COLOR FFCCCCFF]Favorites[/COLOR][/B] [B][COLOR FFFDBD01](%d)[/COLOR][/B]" % _fav_total, {'mode': 'tmdb_favorites_menu'}, icon=TMDB_ICON, thumb=TMDB_ICON, folder=True)
-    add_directory("[B][COLOR FFCCCCFF]Recommendations[/COLOR][/B]", {'mode': 'tmdb_recommendations_menu'}, icon=TMDB_ICON, thumb=TMDB_ICON, folder=True)
     
     add_directory("[B][COLOR FF00CED1]--- My Lists ---[/COLOR][/B]", {'mode': 'noop'}, folder=False, icon='DefaultUser.png')
 
@@ -2884,6 +2935,28 @@ def _prefetch_tmdb_seasons(pairs):
     return results
 
 
+def tmdb_calendar_episode_images(tmdb_id, season, episode, poster, fanart):
+    """Still-ul episodului din cache-ul de sezon; fallback thumb/fanart."""
+    from resources.lib.core.config import IMG_BASE
+    still = ''
+    try:
+        details = get_smart_season_details(str(tmdb_id), int(season or 0)) or {}
+        ep_num = int(episode or 0)
+        for ep in details.get('episodes') or []:
+            try:
+                if int(ep.get('episode_number') or 0) == ep_num:
+                    still = ep.get('still_path') or ''
+                    break
+            except Exception:
+                continue
+    except Exception:
+        still = ''
+    still_url = f"{IMG_BASE}{still}" if still else ''
+    thumb = still_url or fanart or poster or ''
+    landscape = still_url or fanart or ''
+    return thumb, landscape
+
+
 def tmdb_calendar_my():
     """My Calendar: filme + episoade din watchlist-ul TMDb cu data in fereastra.
     Data filmelor din SQL (sync v4), serialele din next_episode_to_air (cache TMDb)."""
@@ -2944,11 +3017,7 @@ def tmdb_calendar_my():
                 'fanart': '',
             })
 
-    # --- Seriale: TOATE episoadele cu air_date in fereastra (paritate Trakt My Calendar,
-    # care ia fiecare episod din fereastra, nu doar next_episode_to_air) ---
-    # Sezoane candidate: sezonul lui next_episode_to_air + sezoane viitoare cu
-    # premiera in fereastra. Detaliile sezoanelor vin din get_smart_season_details
-    # (cache RAM + SQLite; prima vizita partiala, a 2-a instant).
+    # All episodes in the window (Trakt My Calendar parity), via season details.
     if shows:
         missing = []
         for r in shows:
@@ -2971,8 +3040,7 @@ def tmdb_calendar_my():
             cand = set()
             if cur_s > 0:
                 cand.add(cur_s)
-            # sezoane viitoare cu premiera in fereastra (acopera si serialele
-            # in hiatus la care next_episode_to_air e gol dar premiera e anuntata)
+            # Future seasons premiering in window (incl. hiatus shows).
             for s in (details.get('seasons') or []):
                 if not isinstance(s, dict): continue
                 sn = int(s.get('season_number', 0) or 0)
@@ -2991,8 +3059,7 @@ def tmdb_calendar_my():
         season_fetch = [(tid, sn) for tid, m in cand_map.items() for sn in m['seasons']]
         if season_fetch:
             season_data = _prefetch_tmdb_seasons(season_fetch)
-            # stamp-urile (data+ora din Trakt/Simkl) se citesc O SINGURA DATA pentru
-            # toate sezoanele, nu cate o interogare per episod
+            # Air-time stamps read once for all seasons, not per episode.
             try:
                 _stamps = get_episode_air_stamps(
                     [(tid, sn, ep.get('episode_number'))
@@ -3016,10 +3083,7 @@ def tmdb_calendar_my():
                             d = _dt.date.fromisoformat(air)
                         except Exception:
                             continue
-                        # TMDb poate avea data cu o zi in urma fata de sursa de difuzare
-                        # (ex. Lanterns S01E07: TMDb 27, Trakt/Simkl/MDBList 28). Fara asta
-                        # calendarul ar arata "ieri" iar Browse Season "azi" pentru acelasi
-                        # episod.
+                        # TMDb date can lag the broadcast source by a day; source wins.
                         try:
                             _st = (_stamps or {}).get((str(tid), int(sn), int(ep_num)))
                         except Exception:
@@ -3029,9 +3093,7 @@ def tmdb_calendar_my():
                         if d < wnd['start'] or d > wnd['end']:
                             continue
                         ep_name = str(ep.get('name', '') or '').strip()
-                        # Numele generice (Episodul N / Episode N etc.) se pastreaza
-                        # si se afiseaza (paritate cu calendarul Trakt, care afiseaza
-                        # 'Episode 1' asa cum vine din API — 2026-08-19)
+                        # Generic episode names shown as-is (Trakt parity).
                         entries.append({
                             'media_type': 'tv',
                             'tmdb_id': tid,
@@ -3039,6 +3101,7 @@ def tmdb_calendar_my():
                             'season': sn,
                             'episode': ep_num,
                             'ep_title': ep_name,
+                            'ep_type': str(ep.get('episode_type') or ''),
                             'ep_plot': str(ep.get('overview', '') or ''),
                             'air_date': air,
                             'diff': (d - wnd['today']).days,
@@ -3066,9 +3129,7 @@ def _render_tmdb_calendar_entries(entries, wnd):
 
     fake_items = [{'id': e['tmdb_id'], 'media_type': 'tv' if e['media_type'] == 'tv' else 'movie'} for e in entries]
 
-    # Prefetch doar itemii lipsa din cache — evita rate-limit TMDb.
-    # NON-BLOCKING (deadline 1.1s intern) + persist in background: prima vizita
-    # instant, a 2-a cu tot (SQLite) — paritate cu calendarul Trakt/MDBList/Simkl.
+    # Prefetch only cache misses (non-blocking, persisted in background).
     try:
         need = []
         for it in fake_items:
@@ -3079,8 +3140,7 @@ def _render_tmdb_calendar_entries(entries, wnd):
     except Exception:
         prefetch_metadata_parallel(fake_items, 'tv' if entries[0]['media_type'] == 'tv' else 'movie')
 
-    # Persist pool-ul prefetch in SQLite (background) — vizitele urmatoare au
-    # poster/plot/fanart din cache zero-HTTP.
+    # Persist the prefetch pool to SQLite (background, zero-HTTP revisits).
     try:
         import threading
 
@@ -3110,8 +3170,7 @@ def _render_tmdb_calendar_entries(entries, wnd):
         pass
 
     items_to_add = []
-    # Orele de difuzare: prefetch o data pentru toata fereastra, apoi o singura
-    # citire bulk. Doar episodele de azi / maine le folosesc in eticheta.
+    # Air times prefetched once for the whole window.
     _air_keys = [{'tmdb_id': e['tmdb_id'], 'season': e.get('season') or 0,
                   'episode': e.get('episode') or 0, 'air_date': e.get('air_date') or '',
                   'show_title': e.get('show_title') or ''}
@@ -3131,9 +3190,7 @@ def _render_tmdb_calendar_entries(entries, wnd):
         cached = _get_cached_details(tmdb_id, 'movie' if is_movie else 'tv') or {}
         title_key = 'title' if is_movie else 'name'
         cached_title = str(cached.get(title_key, '') or '')
-        # Titlul serialelor/filmelor in calendar: EN din DB (sync v4). Cached-ul
-        # (prefetch, poate fi RO/localizat) ramane doar fallback pt randuri vechi;
-        # daca e non-latin (CJK), nu-l folosim — ar ramane 'Unknown Show'.
+        # Calendar titles: EN from DB; non-Latin cached title would show Unknown.
         db_title = str(e.get('show_title') or '').strip()
         if db_title:
             show_title = db_title
@@ -3149,21 +3206,29 @@ def _render_tmdb_calendar_entries(entries, wnd):
         bd = cached.get('backdrop_path', '')
         if bd:
             fanart = f"{BACKDROP_BASE}{bd}"
+        if not poster and not fanart:
+            try:
+                _det = get_tmdb_item_details(
+                    tmdb_id, 'movie' if is_movie else 'tv',
+                    lightweight=True) or {}
+                if not poster and _det.get('poster_path'):
+                    poster = f"{IMG_BASE}{_det['poster_path']}"
+                if not fanart and _det.get('backdrop_path'):
+                    fanart = f"{BACKDROP_BASE}{_det['backdrop_path']}"
+            except Exception:
+                pass
         plot = cached.get('overview', '') or ''
         if not is_movie:
             plot = str(e.get('ep_plot') or '') or plot
+        plot = calendar_motto_plot(plot, cached)
 
         diff = e['diff']
-        try:
-            d = _dt.date.fromisoformat(str(e['air_date']))
-            date_label = calendar_localized_label(diff, d)
-        except Exception:
-            date_label = str(e['air_date'])
+        date_label = calendar_relative_label(diff)
         # Ora de difuzare (doar azi / maine) din cache-ul comun de ore.
-        if -1 <= diff <= 1 and not is_movie:
+        if diff >= 0 and not is_movie:
             try:
                 _at = _air_stamps.get((str(e['tmdb_id']), int(e.get('season') or 0), int(e.get('episode') or 0)))
-                if _at and _at[1]:
+                if _at and _at[1] and (diff > 0 or air_time_ahead(_at[1])):
                     date_label = f'{date_label} • {_at[1]}'
             except Exception:
                 pass
@@ -3174,8 +3239,7 @@ def _render_tmdb_calendar_entries(entries, wnd):
         else:
             date_color = 'yellow'
 
-        # Difuzat AZI: numele serialului/filmului + eticheta, galben bold.
-        # Numele episodului rmane lavanda FFCCCCFF (standardul din toate listele).
+        # Aired today: name + label bold yellow; episode name lavender.
         _today = (diff == 0)
         if is_movie:
             movie_year = str(e['air_date'])[:4] if e['air_date'] else ''
@@ -3188,22 +3252,43 @@ def _render_tmdb_calendar_entries(entries, wnd):
             display = f'[B][COLOR {_tclr}]{show_title}[/COLOR][/B]'
             if ep_label:
                 display += f' - [B][COLOR {date_color}]{ep_label}[/COLOR][/B]'
-            if e.get('ep_title'):
-                display += f' - [B][I][COLOR FFCCCCFF]{e["ep_title"]}[/I][/COLOR][/B]'
-        if date_label:
-            _dclr = 'yellow' if _today else date_color
-            display += f' [COLOR {_dclr}] • [B]{date_label}[/B][/COLOR]'
-
+            _ep_title = clean_episode_name(e.get('ep_title'))
+            if not _ep_title and e.get('episode'):
+                _ep_title = 'Episode %d' % int(e['episode'])
+            if _ep_title:
+                display += f' - [B][I][COLOR FFCCCCFF]{_ep_title}[/I][/COLOR][/B]'
+        # Data relativa nu se mai scrie in lista: PREMIERED (colorat) e sus.
         li = xbmcgui.ListItem(display)
-        _safe_set_prop(li, 'cal_diff', str(diff))
-        li.setArt({'icon': poster, 'thumb': poster, 'poster': poster, 'fanart': fanart})
+        set_calendar_props(
+            li, diff, note=date_label if diff > 0 else '',
+            season=e.get('season') or 0, episode=e.get('episode') or 0,
+            episode_title=_ep_title if not is_movie else '', tile=not is_movie)
+        try:
+            if e.get('ep_type'):
+                _safe_set_prop(li, 'episode_type', str(e['ep_type']))
+        except Exception:
+            pass
+        art = {'icon': poster, 'thumb': poster, 'poster': poster, 'fanart': fanart}
+        _logo = _logo_from_details(cached)
+        if _logo:
+            art['clearlogo'] = _logo
+            art['tvshow.clearlogo'] = _logo
+            art['logo'] = _logo
+        if not is_movie:
+            thumb, landscape = tmdb_calendar_episode_images(
+                tmdb_id, e['season'], e['episode'], poster, fanart)
+            # Fara still: fanart-ul serialului (nu poster) ca fallback.
+            art['thumb'] = thumb or landscape or fanart or poster
+            if landscape:
+                art['landscape'] = landscape
+        li.setArt(art)
         if is_movie:
             watched = _wp_is_mw(tmdb_id)
             info = {'mediatype': 'movie', 'title': show_title}
         else:
             watched = _wp_is_epw(tmdb_id, e['season'], e['episode'])
             ep_label = f'S{e["season"]:02d}E{e["episode"]:02d}' if e['season'] else ''
-            info = {'mediatype': 'episode', 'title': e['ep_title'] or ep_label, 'tvshowtitle': show_title,
+            info = {'mediatype': 'episode', 'title': _ep_title or ep_label, 'tvshowtitle': show_title,
                     'season': e['season'], 'episode': e['episode']}
         if plot:
             info['plot'] = plot
@@ -3502,8 +3587,7 @@ def add_to_tmdb_watchlist(content_type, tmdb_id, notify=True):
         xbmcgui.Dialog().notification(provider_title('tmdb', name='TMDB'), "Not connected", xbmcgui.NOTIFICATION_WARNING)
         return False
     m_type = 'tv' if content_type in ('tv', 'tvshow', 'episode', 'season', 'show') else 'movie'
-    # v4 NU are POST pentru watchlist (404). Endpoint-ul corect e v3:
-    # POST /3/account/{account_id}/watchlist — hex account_id v4 functioneaza cu Bearer (verificat live 201).
+    # v4 has no watchlist POST (404): use v3 with the v4 hex account id.
     result = tmdb_auth_request(f"/account/{session['account_id']}/watchlist", method='POST',
                                data={'media_type': m_type, 'media_id': int(tmdb_id), 'watchlist': True}, v4=False)
     if result and result.get('success', True):
@@ -3533,8 +3617,7 @@ def add_to_tmdb_watchlist(content_type, tmdb_id, notify=True):
         clear_all_fast_cache()
         xbmc.executebuiltin("Container.Refresh")
         
-        # 3. Up Next TMDB: serialul adaugat in watchlist → apare instant in lista
-        #    (S1E1 daca e neinceput, altfel urmatorul episod nevizionat)
+        # 3. Added to watchlist: appears in Up Next instantly.
         if m_type == 'tv':
             try:
                 from resources.lib.providers.trakt_sync import refresh_next_episode_tmdb
@@ -3574,9 +3657,7 @@ def remove_from_tmdb_watchlist(content_type, tmdb_id, notify=True):
         clear_all_fast_cache()
         xbmc.executebuiltin("Container.Refresh")
         
-        # 3. Up Next TMDB: serialul scos din watchlist → dispara instant din lista
-        #    (refresh_next_episode_tmdb sterge randul daca nu mai e nici in
-        #    watchlist, nici in pool-ul providerului activ)
+        # 3. Removed from watchlist: row refresh drops it from Up Next.
         if m_type == 'tv':
             try:
                 from resources.lib.providers.trakt_sync import refresh_next_episode_tmdb
@@ -3596,8 +3677,7 @@ def add_to_tmdb_favorites(content_type, tmdb_id, notify=True):
         return False
 
     m_type = 'tv' if content_type in ('tv', 'tvshow', 'episode', 'season', 'show') else 'movie'
-    # v4 NU are POST pentru favorites (404). Endpoint-ul corect e v3:
-    # POST /3/account/{account_id}/favorite — hex account_id v4 functioneaza cu Bearer (verificat live 201).
+    # v4 has no favorites POST (404): use v3 with the v4 hex account id.
     result = tmdb_auth_request(f"/account/{session['account_id']}/favorite", method='POST',
                                data={'media_type': m_type, 'media_id': int(tmdb_id), 'favorite': True}, v4=False)
 
@@ -3893,7 +3973,8 @@ def show_tmdb_context_menu(tmdb_id, content_type, title='', season=None, episode
 
     dialog = xbmcgui.Dialog()
     display_options = [opt[0] for opt in options]
-    ret = dialog.contextmenu(display_options)
+    from resources.lib.core.menu_ui import show as show_menu
+    ret = show_menu(display_options, provider_title('tmdb', name='TMDB'))
 
     if ret < 0:
         return
@@ -3945,9 +4026,7 @@ def show_mdblist_context_menu(tmdb_id, imdb_id, content_type, title='', season=N
         except:
             title = 'Title'
 
-    # Add/Remove din mirrorul local (paritate Simkl/TMDB): fara retea si fara busy
-    # dialog, meniul se randeaza instant. Mirrorul se actualizeaza la sync si la
-    # fiecare add/remove facut din addon; o modificare pe site apare la sync-ul urmator.
+    # Local mirror add/remove: instant menu, no network (site changes sync later).
     try:
         from resources.lib.providers.mdblist_sync import is_in_watchlist
         in_watchlist = is_in_watchlist(tmdb_id)
@@ -4003,7 +4082,8 @@ def show_mdblist_context_menu(tmdb_id, imdb_id, content_type, title='', season=N
         options.append(('[B][COLOR FF6AFB92]Mark Watched [COLOR lightskyblue](MDB)[/COLOR][/B]', 'mdblist_mark_watched'))
 
     dialog = xbmcgui.Dialog()
-    ret = dialog.contextmenu([opt[0] for opt in options])
+    from resources.lib.core.menu_ui import show as show_menu
+    ret = show_menu([opt[0] for opt in options], provider_title('mdblist'))
 
     if ret < 0:
         return
@@ -4156,7 +4236,8 @@ def show_simkl_context_menu(tmdb_id, imdb_id, content_type, title='', season=Non
         options.append(('[B][COLOR FF6AFB92]Mark Watched [COLOR mediumpurple](Simkl)[/COLOR][/B]', 'simkl_mark_watched'))
 
     dialog = xbmcgui.Dialog()
-    ret = dialog.contextmenu([opt[0] for opt in options])
+    from resources.lib.core.menu_ui import show as show_menu
+    ret = show_menu([opt[0] for opt in options], provider_title('simkl'))
 
     if ret < 0:
         return
@@ -4305,7 +4386,8 @@ def show_punchplay_context_menu(tmdb_id, imdb_id, content_type, title='', season
         options.append((f'[B][COLOR FF6AFB92]Mark Watched [COLOR {PUNCHPLAY_COLOR}](PunchPlay)[/COLOR][/B]', 'punchplay_mark_watched'))
 
     dialog = xbmcgui.Dialog()
-    ret = dialog.contextmenu([opt[0] for opt in options])
+    from resources.lib.core.menu_ui import show as show_menu
+    ret = show_menu([opt[0] for opt in options], provider_title('punchplay'))
 
     if ret < 0:
         return
@@ -4636,8 +4718,7 @@ def _trakt_rating_payload(tmdb_id, content_type, season, episode, rating=None):
     if content_type == 'season' and season is not None:
         return {'shows': [{'ids': {'tmdb': int(tmdb_id)},
                            'seasons': [_add_rating({'number': int(season)})]}]}
-    # 'tv' + season + episode = EPISOD: URL-urile de playback trimit type='tv'
-    # (nu 'episode'), deci fara normalizare asta ar rata SHOW-ul parinte pe Trakt.
+    # Playback URLs send type='tv' for episodes; normalize or Trakt misses the show.
     if content_type in ('tv', 'episode', 'show', 'shows', 'series') and season is not None and episode is not None:
         return {'shows': [{'ids': {'tmdb': int(tmdb_id)},
                            'seasons': [{'number': int(season),
@@ -4749,8 +4830,7 @@ def rate_on_providers(tmdb_id, content_type, season, episode, val, providers):
     except Exception:
         pass
     try:
-        # Guard TMDb: ratingul de SHOW scoate serialul din watchlist -> skip.
-        # 'tv' + season + episode = EPISOD (playback-ul trimite type='tv') -> permis.
+        # SHOW rating removes from watchlist: skip; episode ratings allowed.
         _ct = str(content_type).lower()
         if 'tmdb' in providers and not (_ct in ('tv', 'show', 'shows', 'series') and not (season and episode)):
             if val > 0:
@@ -4909,7 +4989,8 @@ def show_all_providers_context_menu(tmdb_id, imdb_id, content_type, title='', se
         options.append((f'[B]Remove {rmrate}[/B]', 'rate_remove'))
 
     dialog = xbmcgui.Dialog()
-    ret = dialog.contextmenu([opt[0] for opt in options])
+    from resources.lib.core.menu_ui import show as show_menu
+    ret = show_menu([opt[0] for opt in options], 'Rating')
     if ret < 0:
         return
     action = options[ret][1]
@@ -5338,8 +5419,7 @@ def list_favorites(content_type):
         xbmcplugin.endOfDirectory(HANDLE)
         return
 
-    # --- 1. FAST CACHE CHECK (RAM) ---
-    # Includem si numarul de elemente in cheie pentru a invalida cache-ul cand se adauga/sterge ceva
+    # 1. Fast RAM cache (key includes item count).
     cache_key = f"local_favs_{content_type}_{len(local_items)}"
     cached_data = get_fast_cache(cache_key)
     if cached_data:
@@ -5347,8 +5427,7 @@ def list_favorites(content_type):
         return
     # ---------------------------------
 
-    # 2. PREFETCHING PARALEL PENTRU VITEZA MAXIMA
-    # Construim o lista fake compatibila cu prefetcher-ul
+    # 2. Parallel prefetch (fake list for the prefetcher).
     fake_items_for_prefetch = [{'id': fav.get('tmdb_id'), 'media_type': content_type} for fav in local_items if fav.get('tmdb_id')]
     prefetch_metadata_parallel(fake_items_for_prefetch, content_type)
 
@@ -5429,7 +5508,7 @@ def show_details(tmdb_id, content_type):
     if data.get('networks'):
         studio = data['networks'][0].get('name', '')
         
-    show_mpaa = data.get('mpaa', '')
+    show_mpaa = _mpaa_from_details(data, 'tv')
     raw_logo = data.get('clearlogo', '')
     show_logo = f"{IMG_BASE}{raw_logo}" if raw_logo and not raw_logo.startswith('http') else raw_logo
     show_rating = float(data.get('vote_average', 0.0))
@@ -5595,9 +5674,7 @@ def get_episode_numbering_map(tmdb_id):
     except:
         return {}
 
-# Sezoane care NU exista pe TMDb (ex. sezon anuntat, dar fara episoade/metadata).
-# TMDb raspunde 404, iar fara cache negativ retinem la fiecare constructie de lista
-# - 15 warning-uri identice intr-o singura sesiune, pentru acelasi serial.
+# Seasons missing on TMDb: negative-cached so lists stop re-warning.
 _SEASON_404 = {}
 _SEASON_404_TTL = 3600
 
@@ -5628,8 +5705,7 @@ def get_smart_season_details(tmdb_id, season_num, db_only=False):
     from resources.lib.core.config import ADDON, SESSION, get_headers, BASE_URL, API_KEY, get_plot_language_code, get_plot_img_lang, LANG_TO_TMDB
     current_lang = get_plot_language_code()
 
-    # Memo per proces (cheia include versiunea cache-ului RAM, deci invalidarea
-    # e respectata): al doilea apel din aceeasi randare nu mai re-parseaza JSON-ul.
+    # Per-process memo (key includes RAM cache version).
     try:
         _mkey = (str(tmdb_id), int(season_num), current_lang,
                  xbmcgui.Window(10000).getProperty('tmdbmovies_ram_cache_version'))
@@ -5639,8 +5715,7 @@ def get_smart_season_details(tmdb_id, season_num, db_only=False):
     if _memo is not None:
         return _memo
 
-    # Check RAM cache first (instant) — validam limba: cache-ul EN (prefetch) nu poate
-    # umple lista cu nume englezesti cand plot_language e RO
+    # RAM cache first, language-validated (EN prefetch must not fill RO lists).
     ram_data = ram_cache_get_season(tmdb_id, season_num)
     if ram_data:
         if ram_data.get('_cached_lang') == current_lang:
@@ -5661,9 +5736,7 @@ def get_smart_season_details(tmdb_id, season_num, db_only=False):
         return None
 
     if db_only:
-        # Idem: fara retea in bucla de randare. Sezonul lipsa din RAM/SQLite
-        # lasa randul fara durata/rating/still pina la urmatoarea randare, dar
-        # NU mai tine lista in asteptare (warm-up-ul il aduce in cache intre timp).
+        # Missing season: row renders without extras until warm-up lands it.
         return None
 
     url_en = f"{BASE_URL}/tv/{tmdb_id}/season/{season_num}?api_key={API_KEY}&language=en-US"
@@ -5738,14 +5811,13 @@ def list_episodes(tmdb_id, season_num, tv_show_title):
 
     poster = f"{IMG_BASE}{data.get('poster_path', '')}" if data.get('poster_path') else ''
     
-    # --- MODIFICARE: Obtinem IMDb ID al SERIALULUI (Parent) ---
-    # Incercam sa luam detaliile serialului din DB sau API pentru a gasi IMDb ID
+    # Parent show IMDb ID from DB/API.
     show_imdb_id = ''
     show_details = trakt_sync.get_tmdb_item_details_from_db(tmdb_id, 'tv')
     if show_details:
         show_imdb_id = show_details.get('external_ids', {}).get('imdb_id', '')
     
-    show_mpaa = show_details.get('mpaa', '') if show_details else ''
+    show_mpaa = _mpaa_from_details(show_details, 'tv')
     show_logo = show_details.get('clearlogo', '') if show_details else ''
     
     if not show_imdb_id:
@@ -5772,9 +5844,7 @@ def list_episodes(tmdb_id, season_num, tv_show_title):
     # Batch fetch all progress for this season (1 query instead of per-episode)
     progress_map = trakt_sync.get_local_playback_progress_batch(tmdb_id, 'tv', season_num)
     try:
-        # Numai episoadele care pot AFISA o ora (azi sau viitoare, cu o zi de
-        # marja pentru un possible air_date gresit din TMDb). Cerutarea pentru
-        # episoadele deja difuzate era retea degeaba si incetinea sezonul.
+        # Only episodes that can show a time (today/future, 1-day margin).
         def _ask_air(ep):
             ad = ep.get('air_date') or ''
             try:
@@ -5791,7 +5861,8 @@ def list_episodes(tmdb_id, season_num, tv_show_title):
 
     for ep in data.get('episodes', []):
         ep_num = ep['episode_number']
-        original_ep_name = ep.get('name', '') or f'Episode {int(ep_num)}'
+        original_ep_name = (clean_episode_name(ep.get('name', ''))
+                            or f'Episode {int(ep_num)}')
         
         # --- LOGICA NATIVA PREMIERE / FINALE PENTRU SKIN (Fara text vizibil) ---
         api_ep_type = ep.get('episode_type', '')
@@ -5839,11 +5910,11 @@ def list_episodes(tmdb_id, season_num, tv_show_title):
                         _ep_day = calendar_localized_label(1, _ep_d.isoformat())
                     else:
                         _ep_day = _fmt_dmy(ep_air_date)
-                    _ep_when = f"{_ep_day} • {_ep_at}" if _ep_at else _ep_day
-                    # Rozul FFE238EC = "nu s-a difuzat inca", deci doar pentru
-                    # viitor. Azi: numele episodului rmane lavanda (FFCCCCFF,
-                    # standardul din toate listele), doar eticheta devine
-                    # galben bold.
+                    if _ep_at and (_ep_d > today or air_time_ahead(_ep_at)):
+                        _ep_when = f"{_ep_day} • {_ep_at}"
+                    else:
+                        _ep_when = _ep_day
+                    # Pink = unaired; today only the label goes bold yellow.
                     if _ep_d > today:
                         display_label = f"[B][COLOR FFE238EC]{season_num}x{int(ep_num):02d} {original_ep_name}[/COLOR] ({_ep_when})[/B]"
                     else:
@@ -5860,8 +5931,7 @@ def list_episodes(tmdb_id, season_num, tv_show_title):
         elif progress_value > 0 and progress_value < 90:
             resume_percent = progress_value
 
-# Imaginile si plotul sunt deja localizate automat de Dual-Fetch-ul de mai sus!
-        # --- LOGICA NOUA IMAGINI EPISOD (Standard Modern) ---
+# Images/plot already localized by the dual fetch above.
         ep_still = ep.get('still_path', '')
         
         # Poster-ul vertical
@@ -5878,9 +5948,7 @@ def list_episodes(tmdb_id, season_num, tv_show_title):
         except:
             art_pref = '0'
 
-        # 0 = Thumb + Fanart (Hibrid)
-        # 1 = Thumb + Thumb
-        # 2 = Poster + Fanart
+        # Image modes: 0 thumb+fanart, 1 thumb+thumb, 2 poster+fanart.
 
         has_still = bool(ep_still)
         
@@ -5958,8 +6026,7 @@ def list_episodes(tmdb_id, season_num, tv_show_title):
         try: skin_compat = ADDON.getSetting('skin_type')
         except: skin_compat = '0'
         
-        # AF3 ascunde thumb-ul daca e identic cu posterul → la modurile Poster (2/3)
-        # thumb/landscape devin still-ul episodului (thumb != poster)
+        # AF3 hides thumb==poster: at poster modes thumb is the episode still.
         if art_pref in ('2', '3'):
             thumb_art = f"{IMG_BASE}{ep_still}" if has_still else ''
             landscape_art = thumb_art or ep_icon
@@ -6102,9 +6169,7 @@ def show_info_dialog(params):
                         # Daca am gasit un video valid, ne oprim din cautat in alte regiuni
                         if found_video: break
                         
-                        # Daca e lista dar nu e trailer, luam primul ca backup (dar continuam cautarea poate gasim trailer in alta parte)
-                        # Daca vrei sa fii agresiv si sa te opresti la orice video, decomenteaza linia de mai jos:
-                        # if temp_res: found_video = temp_res[0]; break 
+                        # Non-trailer list: keep first as backup, keep searching.
 
             except Exception as e:
                 log(f"[TMDB-INFO] Error checking {locale}: {e}", xbmc.LOGWARNING)
@@ -6116,8 +6181,7 @@ def show_info_dialog(params):
                 found_video = v
                 break
 
-    # 4. Fallback Google YouTube API: daca TMDb nu are niciun trailer, cautam
-    #    pe YouTube direct (inclusiv upload-uri neoficiale), ca la Extended Info.
+    # 4. YouTube API fallback when TMDb has no trailer.
     if not found_video and title:
         try:
             from resources.lib.context.context_trailer import search_youtube_api
@@ -6136,18 +6200,11 @@ def show_info_dialog(params):
         _yr = (data.get('release_date') or data.get('first_air_date') or '')[:4]
         _tst = (data.get('production_companies') or []) or (data.get('networks') or [])
         _tst = _tst[0].get('name') if _tst and isinstance(_tst, list) and _tst[0].get('name') else ''
-        # Plotul merge FARA antet (motto+gen ajung prin tagline + genre), ca
-        # tmdbm.trailers sa nu afiseze motto-ul de doua ori in OSD. Nu trimitem
-        # plot=None: tmdbm.trailers si-ar lua singur overview-ul in ENGLEZA si
-        # am pierde traducerea RO obtinuta mai sus.
+        # Plot headerless (tagline+genre separate); never plot=None (EN fallback).
         _plot_clean = plot
         if show_motto and plot_header and plot.startswith(plot_header):
             _plot_clean = plot[len(plot_header):]
-        # Tagline pentru OSD: FARA [B]! Randul TagLine din OSD pierde [/B]-ul
-        # final (il afiseaza literal) cand stringul se termina cu [/COLOR][/B].
-        # Format simplu, doar culori - genul e inclus in string ca sa apara
-        # pe acelasi rand cu motto-ul (parametrul genre= alimenteaza doar
-        # linia de sub titlul clipului, nu randul din OSD).
+        # OSD tagline without [B] (trailing [/B] renders literally); colors only.
         _gnames = ", ".join([g['name'] for g in data.get('genres', []) if g.get('name')]) or None
         _tag_param = None
         if show_motto:
@@ -6172,9 +6229,7 @@ def show_info_dialog(params):
         tag = li.getVideoInfoTag()
         tag.setMediaType('movie' if content_type == 'movie' else 'tvshow')
         tag.setTitle(title)
-        # Motto+genuri stau in antetul din plot, echilibrat: acelasi string
-        # ajunge bold atit in subtitlul din TMDb Info, cit si in OSD-ul
-        # trailerului (care copiaza info tag-ul acestui dialog).
+        # Motto+genres in plot header: bold in both subtitle and trailer OSD.
         tag.setPlot(plot) # <--- AICI ERA BUG-UL (era data.get('overview'))
 
         if data.get('vote_average'):
@@ -6206,13 +6261,9 @@ def show_info_dialog(params):
         if content_type == 'movie':
             if colored_genres_list:
                 tag.setGenres(colored_genres_list)
-            # Fara TagLine la filme: Estuary il arata in subtitlu cu [I] (fara
-            # bold), iar OSD-ul il inveleste in [B]...[/B]; un singur string cu
-            # [B] nu poate fi curat in ambele. Antetul din plot le arata bold
-            # pe amindoua.
+            # No TagLine for films (Estuary/OSD bold clash); plot header instead.
         else:
-            # PACALIM KODI LA SERIALE! 
-            # Pentru ca ignora Tagline-ul, il unim cu Genul (pe care stim ca il afiseaza sub titlu)
+            # Merge tagline into genre (shown under title) for series.
             final_tv_string = ""
             if tagline and genres_str:
                 final_tv_string = f"[B][COLOR yellow]{tagline}[/COLOR]   |   {genres_str}"
@@ -6231,8 +6282,7 @@ def show_info_dialog(params):
             _dtl = ''
         log(f"[TMDB-INFO] dialog tags v2 tagline_B={'[B' in str(_dtl)}")
 
-        # --- FIX STATUS: Folosim "Studios" pentru a afisa Statusul in dreapta ---
-        # Estuary afiseaza lista de Studiouri (Networks) sub Rating/An.
+        # Status via Studios (Estuary shows networks under rating/year).
         studios_list = []
         
         # 1. Calculam Statusul si aplicam CULORI DINAMICE
@@ -6519,10 +6569,7 @@ def show_specific_info_dialog(tmdb_id, specific_type, season=1, episode=1):
 
     poster_path = data.get('poster_path') or data.get('still_path')
     
-    # Construim ListItem. Estuary (VideoInfoSubLabelVar) afiseaza sub titlul
-    # serialului: la SEZON -> ListItem.Label, la EPISOD -> "Sx: ListItem.Title".
-    # Culori: verde "TMDb Info" din CM (FF6AFB92) pentru sezon si pentru
-    # prefix-ul "1x01" al episodului; turcoaz (FF00CED1) pentru titlu.
+    # Estuary sublabel: season uses Label, episode uses own colored prefix.
     _acc = 'FF6AFB92'
     if specific_type == 'season':
         _disp = f"[B][COLOR {_acc}]{title}[/COLOR][/B]"
@@ -6545,10 +6592,7 @@ def show_specific_info_dialog(tmdb_id, specific_type, season=1, episode=1):
         except: pass
         
     if 'vote_average' in data: tag.setRating(float(data['vote_average']))
-    # La EPISOD NU setam Season/Episode pe tag: Estuary isi construieste
-    # propriul prefix "1x01:" simplu (alb) din ele si ar aparea DUBLU langa
-    # prefix-ul nostru colorat. Sezonul le pastreaza (afisarea lui foloseste
-    # ListItem.Label, nu aceste numere).
+    # Episodes: no Season/Episode tag (Estuary would double our prefix).
     if specific_type != 'episode':
         if 'season_number' in data: tag.setSeason(int(data['season_number']))
         if 'episode_number' in data: tag.setEpisode(int(data['episode_number']))
@@ -6563,17 +6607,14 @@ def show_specific_info_dialog(tmdb_id, specific_type, season=1, episode=1):
     _show_title = show_data.get('name') if show_data else title
     _dbtype = specific_type if specific_type in ('movie', 'tv', 'season', 'episode') else 'tv'
 
-    # 1. Cautam trailer in datele sezonului/episodului. Transmitem contextul de
-    #    sezon catre tmdbm.trailers, ca fallback-ul lui sa aleaga trailerul corect
-    #    al sezonului (nu al serialului) cand lista de aici nu-l are.
+    # Season context passed so the fallback picks the season trailer.
     videos = data.get('videos', {}).get('results', [])
     _tst2 = ((show_data.get('production_companies') or []) if show_data else []) or ((show_data.get('networks') or []) if show_data else [])
     _tst2 = _tst2[0].get('name') if _tst2 and isinstance(_tst2, list) and _tst2[0].get('name') else ''
     _sht = ((show_data.get('tagline') or '').strip() if show_data else '')
     _sht = f"[COLOR yellow]{_sht}[/COLOR]" if _sht else None
     _shg = ", ".join([g['name'] for g in ((show_data.get('genres') or []) if show_data else []) if g.get('name')]) or None
-    # Antet "motto | gen" inglobat in plot (acelasi tipar ca la filme/Extended Info).
-    # NU transmitem tagline separat: tmdbm.trailers l-ar afisa pe un rand propriu in OSD.
+    # Motto|genre header in plot; no separate tagline (own OSD row).
     _plot_hdr = ''
     if _sht and _shg:
         _plot_hdr = f"[B]{_sht}[/B] | [B][COLOR FF00CED1]{_shg}[/COLOR][/B]\n"
@@ -6713,8 +6754,7 @@ def perform_search_query(params):
 def get_tmdb_search_results(query, search_type, page, year=None):
     url = f"{BASE_URL}/search/{search_type}?api_key={API_KEY}&language={LANG}&query={quote(query)}&page={page}"
     if year:
-        # Filtru server-side: fara el, titluri generice ('Captain') nu au
-        # deloc filmul indian in primele 20 rezultate (doar Captain Marvel etc.)
+        # Server-side filter: generic titles never surface the Indian film.
         url += f"&year={year}"
     return requests.get(url, timeout=10)
 
@@ -7112,8 +7152,7 @@ def rate_tmdb_item_silent(tmdb_id, content_type, rating_value, season=None, epis
     if not session: return False
 
     if content_type == 'season' and not episode:
-        # TMDb NU are endpoint de rating pentru sezon (verificat live: 404).
-        # Aici s-ar rata SHOW-ul parinte -> TMDb il scoate din watchlist.
+        # No season rating endpoint (404); it would miss the parent show.
         xbmcgui.Dialog().notification(provider_title('tmdb'),
                                        'TMDb has no season rating - skipped (would rate the show and remove it from watchlist)',
                                        TMDB_ICON, 4000, False)
@@ -7131,8 +7170,7 @@ def rate_tmdb_item_silent(tmdb_id, content_type, rating_value, season=None, epis
 
     if result is not None:
         try:
-            # Mirror-ul local se sterge DOAR la movie/show (serverul scoate itemul
-            # din watchlist la rating de movie/show, dar pastreaza la episod — entry 104).
+            # Local mirror clears only at movie/show rating, not episode.
             if not (season and episode):
                 from resources.lib.providers import trakt_sync
                 conn = trakt_sync.get_connection()
@@ -7189,7 +7227,8 @@ def prompt_add_rating_picker(tmdb_id, content_type, season=None, episode=None, t
         return
 
     dialog = xbmcgui.Dialog()
-    ret = dialog.contextmenu([opt[0] for opt in options])
+    from resources.lib.core.menu_ui import show as show_menu
+    ret = show_menu([opt[0] for opt in options], 'Rating')
     if ret < 0:
         return
     action = options[ret][1]
@@ -7254,18 +7293,123 @@ def go_back():
     xbmc.executebuiltin("Action(Back)")
 
 
+def _logo_from_details(data):
+    """Clearlogo-ul unui item din cache-ul de detalii (cheia directa sau
+    primul PNG din images.logos)."""
+    logo = ''
+    try:
+        logo = str((data or {}).get('clearlogo') or '')
+        if not logo:
+            for img in (((data or {}).get('images') or {}).get('logos') or []):
+                path = img.get('file_path', '') if isinstance(img, dict) else ''
+                if path:
+                    logo = path
+                    break
+    except Exception:
+        logo = ''
+    if not logo:
+        return ''
+    if logo.startswith(('http', 'image://', 'special://', 'file://')):
+        return logo
+    return IMG_BASE + (logo if logo.startswith('/') else '/' + logo)
+
+
 def _ensure_clearlogo(data):
     """Normalizeaza clearlogo din images.logos daca lipseste cheia top-level
     (ex: date puse in RAM pool de prefetch_metadata_parallel, care nu extrag logo-ul)."""
-    if not data or data.get('clearlogo'):
+    if not data:
         return data
-    try:
-        for img in data.get('images', {}).get('logos', []):
-            if img.get('file_path', '').lower().endswith('.png'):
-                data['clearlogo'] = img['file_path']
-                break
-    except:
-        pass
+    logo = str(data.get('clearlogo') or '')
+    if not logo:
+        try:
+            for img in data.get('images', {}).get('logos', []):
+                if str(img.get('file_path', '')).lower().endswith('.png'):
+                    logo = img['file_path']
+                    break
+        except Exception:
+            logo = ''
+    if logo and not logo.startswith(('http', 'image://', 'special://', 'file://')):
+        # Cache holds relative paths; Kodi needs the host to load textures.
+        logo = IMG_BASE + (logo if logo.startswith('/') else '/' + logo)
+    if logo:
+        data['clearlogo'] = logo
+    return data
+
+
+def _img_lang(img):
+    return str((img or {}).get('iso_639_1') or '').strip().lower()
+
+
+def _backdrop_chain(current_lang, original_language):
+    """Lantul de limbi pentru imagini: localizat -> en -> limba filmului -> textless."""
+    chain = []
+    for code in (current_lang, 'en', original_language):
+        code = str(code or '').strip().lower()[:2]
+        if code and code not in chain:
+            chain.append(code)
+    chain.append('')
+    return chain
+
+
+def _pick_image(images, chain):
+    """Prima imagine din lant (TMDb le da ordonate dupa rating)."""
+    for code in chain:
+        for img in images or []:
+            lang = _img_lang(img)
+            if lang == code or (not code and lang == 'xx'):
+                path = (img or {}).get('file_path')
+                if path:
+                    return path
+    return ''
+
+
+def _merge_images(base, extra):
+    """Lipeste imaginile din al doilea raspuns peste cele din primul, fara duplicate."""
+    merged = list(base or [])
+    seen = {(img or {}).get('file_path') for img in merged}
+    for img in extra or []:
+        fp = (img or {}).get('file_path')
+        if fp and fp not in seen:
+            seen.add(fp)
+            merged.append(img)
+    return merged
+
+
+def _art_chain(data):
+    from resources.lib.core.config import get_art_lang_mode, get_plot_language_code
+    lang = get_plot_language_code() if get_art_lang_mode() == 'localized' else 'en'
+    return _backdrop_chain(lang, data.get('original_language'))
+
+
+def _ensure_art(data):
+    """Alege posterul si backdrop-ul din imaginile salvate, dupa setarea de limba."""
+    if not data:
+        return data
+    images = data.get('images') or {}
+    fresh = data.get('_img_v') == 2
+    chain = _art_chain(data)
+    prefer_en = chain[0] == 'en'
+    for key, imgs in (('backdrop_path', images.get('backdrops')),
+                      ('poster_path', images.get('posters'))):
+        imgs = imgs or []
+        if not imgs:
+            continue
+        if not fresh:
+            current = str(data.get(key) or '')
+            known = next((_img_lang(i) for i in imgs
+                          if (i or {}).get('file_path') == current), None)
+            # Old payload: localized images unsaved, language unknown.
+            if known is None:
+                if prefer_en:
+                    picked = _pick_image(imgs, ['en'])
+                    if picked:
+                        data[key] = picked
+                continue
+            if known not in ('', 'xx') and not prefer_en:
+                continue
+        picked = _pick_image(imgs, chain)
+        if picked:
+            data[key] = picked
     return data
 
 
@@ -7277,11 +7421,11 @@ def _get_cached_details(tmdb_id, content_type):
     from resources.lib.core.cache import ram_pool_get
     pool_data = ram_pool_get(str_id)
     if pool_data and pool_data.get('_cached_lang') == current_lang:
-        return _ensure_clearlogo(pool_data)
+        return _ensure_art(_ensure_clearlogo(pool_data))
     from resources.lib.providers import trakt_sync
     data = trakt_sync.get_tmdb_item_details_from_db(str_id, content_type)
     if data and data.get('_cached_lang') == current_lang:
-        return _ensure_clearlogo(data)
+        return _ensure_art(_ensure_clearlogo(data))
     return {}
 
 
@@ -7320,39 +7464,38 @@ def get_tmdb_item_details(tmdb_id, content_type, lightweight=False, skip_localiz
     from resources.lib.core.cache import ram_cache_get_tvshow, ram_cache_set_tvshow, ram_pool_get, ram_pool_set
     from resources.lib.core.config import ADDON, SESSION, get_headers, get_plot_img_lang, LANG_TO_TMDB
     from resources.lib.providers import trakt_sync
+
+    def _usable(cached):
+        # Old payloads lack localized images: reload when network is allowed.
+        return bool(cached) and (db_only or skip_localization or cached.get('_img_v') == 2)
+
     data = None
     if not force:
         # 1. Check global RAM pool — skip if language doesn't match
         pool_data = ram_pool_get(str_id)
         if pool_data and pool_data.get('_cached_lang') == current_lang:
-            if lightweight or not pool_data.get('_lightweight'):
-                return _ensure_clearlogo(pool_data)
+            if (lightweight or not pool_data.get('_lightweight')) and _usable(pool_data):
+                return _ensure_art(_ensure_clearlogo(pool_data))
 
         # 2. Check Window Properties RAM cache — skip if language doesn't match
         ram_data = ram_cache_get_tvshow(str_id)
         if ram_data and ram_data.get('_cached_lang') == current_lang:
-            if lightweight or not ram_data.get('_lightweight'):
+            if (lightweight or not ram_data.get('_lightweight')) and _usable(ram_data):
                 ram_pool_set(str_id, ram_data)
-                return _ensure_clearlogo(ram_data)
+                return _ensure_art(_ensure_clearlogo(ram_data))
 
         data = trakt_sync.get_tmdb_item_details_from_db(str_id, content_type)
 
         if data:
             cached_lang = data.get('_cached_lang', 'en')
             if cached_lang == current_lang:
-                if lightweight or not data.get('_lightweight'):
+                if (lightweight or not data.get('_lightweight')) and _usable(data):
                     ram_pool_set(str_id, data)
                     ram_cache_set_tvshow(str_id, data)
-                    return _ensure_clearlogo(data)
+                    return _ensure_art(_ensure_clearlogo(data))
 
     if db_only:
-        # Bucla de randare a listei NU are voie sa iasa in retea. Pe o cutie
-        # lenta, un singur serial necache-uit transforma build-ul de ~1.5s in
-        # 10-14s (cazul din logul de pe Android: `randuri=14012`), iar un build
-        # intins peste fereastra de refresh a generat cursele de la stop.
-        # Randul se construieste din ce avem; cache-urile se umplu deja in
-        # fundal (warm-up-ul cu 10 threaduri + pasul de la 85%), iar ele
-        # supravietuiesc marcarii, deci urmatoarea randare le are.
+        # Render loop never hits network; caches fill in background.
         return None
 
     append = "external_ids,images,content_ratings,release_dates" if lightweight else "credits,videos,external_ids,images,content_ratings,release_dates"
@@ -7379,10 +7522,19 @@ def get_tmdb_item_details(tmdb_id, content_type, lightweight=False, skip_localiz
         en_logos = [img for img in data.get('images', {}).get('logos', []) if img.get('file_path', '').lower().endswith('.png')]
         if en_logos:
             data['clearlogo'] = en_logos[0]['file_path']
-        
+
+        en_images = data.get('images', {}) or {}
+        en_backdrops = list(en_images.get('backdrops', []) or [])
+        en_posters = list(en_images.get('posters', []) or [])
+        data['_img_v'] = 2
+
         if not skip_localization and current_lang != 'en':
             tmdb_lang = LANG_TO_TMDB.get(current_lang, 'en-US')
-            url_target = f"{BASE_URL}/{endpoint}/{tmdb_id}?api_key={API_KEY}&language={tmdb_lang}&append_to_response=images&include_image_language={get_plot_img_lang()}"
+            img_langs = get_plot_img_lang()
+            orig_lang = str(data.get('original_language') or '').strip().lower()[:2]
+            if orig_lang and orig_lang not in img_langs.split(','):
+                img_langs = f"{img_langs},{orig_lang}"
+            url_target = f"{BASE_URL}/{endpoint}/{tmdb_id}?api_key={API_KEY}&language={tmdb_lang}&append_to_response=images&include_image_language={img_langs}"
             res_target = None
             for _attempt2 in range(3):
                 res_target = SESSION.get(url_target, headers=get_headers(), timeout=5)
@@ -7390,32 +7542,34 @@ def get_tmdb_item_details(tmdb_id, content_type, lightweight=False, skip_localiz
                     xbmc.sleep(1000 * (_attempt2 + 1))
                     continue
                 break
-            
+
             if res_target.status_code == 200:
                 data_target = res_target.json()
-                
+
                 if data_target.get('overview'):
                     data['overview'] = data_target['overview']
                 if data_target.get('tagline'):
                     data['tagline'] = data_target['tagline']
-                
+
                 target_imgs = data_target.get('images', {})
-                
-                target_logos = [l for l in target_imgs.get('logos', []) if l.get('file_path', '').lower().endswith('.png')]
-                if target_logos: 
+
+                # Logo stays on requested languages (first element must not change).
+                base_langs = {c.strip().lower() for c in get_plot_img_lang().split(',')}
+
+                target_logos = [l for l in target_imgs.get('logos', [])
+                                if l.get('file_path', '').lower().endswith('.png')
+                                and (_img_lang(l) or 'null') in base_langs]
+                if target_logos:
                     data['clearlogo'] = target_logos[0]['file_path']
-                
-                target_posters = target_imgs.get('posters', [])
-                if target_posters:
-                    data['poster_path'] = target_posters[0]['file_path']
-                    
-                target_backdrops = target_imgs.get('backdrops', [])
-                if target_backdrops:
-                    data['backdrop_path'] = target_backdrops[0]['file_path']
-                    
+
+                # Localized candidates saved so language switches need no request.
+                en_images['posters'] = _merge_images(en_posters, target_imgs.get('posters'))
+                en_images['backdrops'] = _merge_images(en_backdrops, target_imgs.get('backdrops'))
+                data['images'] = en_images
+
                 data['_cached_lang'] = current_lang
-        
-        _ensure_clearlogo(data)
+
+        _ensure_art(_ensure_clearlogo(data))
         ram_pool_set(str_id, data)
         ram_cache_set_tvshow(tmdb_id, data)
         try:
@@ -7428,11 +7582,7 @@ def get_tmdb_item_details(tmdb_id, content_type, lightweight=False, skip_localiz
                 if not lightweight and existing.get('_lightweight'):
                     should_store = True
                 elif lightweight and not existing.get('_lightweight'):
-                    # Randul existent e "full" (credits/videos) si NU are release_dates.
-                    # Nu il suprascriem cu payload-ul lightweight (am pierde titlurile
-                    # localizate si overview-ul din randul full), dar completam DOAR
-                    # campul lipsa - altfel datele de lansare traiesc doar in pool-ul
-                    # RAM si calendarul se goleste la restartul lui Kodi.
+                    # Full row lacks release_dates: fill only that field.
                     if not existing.get('release_dates') and data.get('release_dates'):
                         existing['release_dates'] = data['release_dates']
                         merge_release_dates = True
@@ -7567,9 +7717,7 @@ def test_api_connection():
 
     xbmcgui.Dialog().ok("API Test", "\n".join(results))
 
-# =============================================================================
-# FUNCTII IN PROGRESS (Corectate)
-# =============================================================================
+# In Progress functions.
 
 def in_progress_movies(params):
     """Afiseaza filmele cu resume point + PLOT + METADATA COMPLETE."""
@@ -7581,11 +7729,25 @@ def in_progress_movies(params):
     except: icon = 'DefaultIcon.png'
     
     page = int(params.get('page', '1'))
-    all_results = trakt_sync.get_in_progress_movies_from_db()
-    
+    # Source is the active watched provider, not always Trakt.
+    from resources.lib.providers.watched_provider import _get_provider_raw
+    _prov = _get_provider_raw()
+    if _prov == 'mdblist':
+        from resources.lib.providers.mdblist_sync import get_in_progress_movies_from_db as _ip_movies
+        all_results = _ip_movies()
+    elif _prov == 'simkl':
+        from resources.lib.providers.simkl_sync import get_in_progress_movies_from_db as _ip_movies
+        all_results = _ip_movies()
+    elif _prov == 'punchplay':
+        from resources.lib.providers.punchplay_sync import get_in_progress_movies_from_db as _ip_movies
+        all_results = _ip_movies()
+    elif _prov == 'local':
+        from resources.lib.providers.local_sync import get_in_progress_movies_from_db as _ip_movies
+        all_results = _ip_movies()
+    else:
+        all_results = trakt_sync.get_in_progress_movies_from_db()
+
     if not all_results:
-        from resources.lib.providers.watched_provider import _get_provider_raw
-        _prov = _get_provider_raw()
         if _prov == 'mdblist':
             add_directory("[COLOR cyan]No movies started. Sync MDBList.[/COLOR]", {'mode': 'mdblist_sync'}, folder=False, icon='DefaultIconInfo.png')
         elif _prov == 'simkl':
@@ -7637,6 +7799,7 @@ def in_progress_movies(params):
             tagline = details.get('tagline', '').strip()
             genres_str = ", ".join([g['name'] for g in details.get('genres',[])])
             poster_path_api = details.get('poster_path', '')
+            backdrop_path_api = details.get('backdrop_path', '') or ''
             rating = details.get('vote_average', 0.0)
             votes = details.get('vote_count', 0)
             premiered = details.get('release_date', '')
@@ -7723,7 +7886,7 @@ def in_progress_movies(params):
             art_dict['clearlogo'] = movie_logo
         li.setArt(art_dict)
         
-        set_metadata(li, info, unique_ids={'tmdb': tmdb_id, 'imdb': imdb_id}, watched_info=False)
+        set_metadata(li, info, unique_ids={'tmdb': tmdb_id, 'imdb': imdb_id}, watched_info=is_watched_this)
         
         set_resume_point(li, resume_seconds, duration)
         
@@ -7766,9 +7929,7 @@ def in_progress_tvshows(params):
 
     from resources.lib.core.utils import skip_ext_info_in_progress as _skip_ip
 
-    # === 1. FAST CACHE CHECK (RAM) ===
-    # Bump LABEL_VERSION cand se modifica formatul label-urilor (e.g. culoare TBA)
-    # 8: randurile difuzate azi primesc si ele eticheta (Astazi) + token
+    # 1. Fast RAM cache (bump LABEL_VERSION on label format changes).
     LABEL_VERSION = "8"
     try:
         _air_time_on = ADDON.getSetting('show_air_time') == 'true'
@@ -7877,13 +8038,24 @@ def in_progress_tvshows(params):
         xbmcplugin.endOfDirectory(HANDLE)
         return
 
+    def _yield_while_busy():
+        # Yield while TV searches/prepares (builds can wedge the player close).
+        while True:
+            try:
+                _bw = xbmcgui.Window(10000)
+                if (_bw.getProperty('tmdbmovies.searching') != '1'
+                        and _bw.getProperty('tmdbmovies.play_resolving') != '1'):
+                    return
+            except Exception:
+                return
+            time.sleep(0.3)
+
+    _yield_while_busy()
+
     # 3. PREFETCH METADATA
     _t_start = time.time()
     prefetch_metadata_parallel([{'id': str(i['tmdb_id']), 'media_type': 'tv'} for i in valid_shows], 'tv')
-    # Asteptare LIMITATA (150ms) pentru orele de difuzare: pe conexiuni rapide
-    # eticheta "Airing today at HH:MM" e gata si intra in randarea curenta; pe
-    # cele lente continuam fara ea, iar apply_air_times_to_cache_items o aplica la
-    # randare (list_render.py). Un prefetch plin costa ~440ms la 62 de seriale.
+    # Limited 150ms wait for air times; render applies them if late.
     try:
         import threading as _thr_air_b
         _air_b = _thr_air_b.Thread(target=prefetch_air_times, args=(valid_shows,), daemon=True)
@@ -7908,6 +8080,7 @@ def in_progress_tvshows(params):
 
     # 4. CONSTRUIRE LISTA UI
     for item in valid_shows:
+        _yield_while_busy()
         tmdb_id = str(item['tmdb_id'])
         
         details = get_tmdb_item_details(tmdb_id, 'tv', lightweight=True)
@@ -7924,9 +8097,7 @@ def in_progress_tvshows(params):
             if curr_total > 0:
                 trakt_sync.set_tv_meta_to_db(tmdb_id, curr_total)
 
-        # --- Extragem datele ---
-        # Numele serialului: NON-localizat (din DB Trakt/MDBList API), nu din TMDb.
-        # Doar numele episoadelor sunt localizate (via get_smart_season_details).
+        # Show name non-localized (provider DB); episode names localized.
         name       = item.get('show_title') or details.get('name', 'Unknown')
         year       = str(details.get('first_air_date', ''))[:4]
         plot       = details.get('overview', '')
@@ -8030,13 +8201,9 @@ def in_progress_tvshows(params):
                     _ip_when = calendar_localized_label(1, _ip_d.isoformat())
                 else:
                     _ip_when = _fmt_dmy(_ip_ad)
-                # Data se afiseaza mereu; ora doar cind o stim. In cache ramane
-                # tokenul, deci ora se completeaza la randare (live + fast cache)
-                # fara sa fie nevoie de re-prefetch sau de re-salvare a listei.
+                # Date always shown; time only when known (token filled at render).
                 if _ip_diff == 0 and _ip_name:
-                    # Azi: numele serialului + eticheta, galben bold. Rebuild
-                    # din nume (nu infasurarea labelului, care isi are deja
-                    # inchiderea /B si ar lasa un [/B] vizibil).
+                    # Today: rebuild bold from name (label already has [/B]).
                     _cnt = ' [B][COLOR FF6AFB92](%d/%s)[/COLOR][/B]' % (curr_watched, display_total)
                     if curr_total > 0 and curr_watched >= curr_total:
                         _cnt = ' [B][COLOR lime](Complet)[/COLOR][/B]'
@@ -8179,7 +8346,7 @@ def in_progress_episodes(params):
         studio = ''
         
         if show_details:
-            show_mpaa = show_details.get('mpaa', '')
+            show_mpaa = _mpaa_from_details(show_details, 'tv')
             raw_logo = show_details.get('clearlogo', '')
             show_logo = f"{IMG_BASE}{raw_logo}" if raw_logo and not raw_logo.startswith('http') else raw_logo
             if show_details.get('networks'): studio = [n['name'] for n in show_details['networks']]
@@ -8305,8 +8472,7 @@ def in_progress_episodes(params):
             ('[B]Scrape with Custom Values[/B]', f"RunPlugin({PLUGIN_URL}?mode=sources&tmdb_id={tmdb_id}&type=tv&title={quote_plus(show_name)}&season={season}&episode={episode}&custom_interactive=true)"),
             ('[B][COLOR FFFF4444]Delete Resume[/COLOR][/B]', f"RunPlugin({PLUGIN_URL}?mode=remove_progress&tmdb_id={tmdb_id}&type=episode&season={season}&episode={episode}&tv_show_title={quote_plus(show_name)})")
         ]
-        # Are rost doar cu auto-play pornit (altfel selectul randului deschide
-        # deja fereastra surselor); no_auto=1 ocoleste autoplay-ul.
+        # Only useful with autoplay on; no_auto=1 bypasses autoplay.
         if ADDON.getSetting('auto_play') == 'true':
             cm.append(('[B][COLOR cyan]Play with source select[/COLOR][/B]', f"RunPlugin({PLUGIN_URL}?mode=sources&tmdb_id={tmdb_id}&type=tv&season={season}&episode={episode}&title={quote_plus(ep_name)}&tv_show_title={quote_plus(show_name)}&no_auto=1)"))
         # --- SELECT ACTION: rindul e redirectionat catre Extended Info -> Play in CM ---
@@ -8333,8 +8499,7 @@ def in_progress_episodes(params):
         try: skin_compat = ADDON.getSetting('skin_type')
         except: skin_compat = '0'
         
-        # AF3 ascunde thumb-ul daca e identic cu posterul → la modurile Poster (2/3)
-        # thumb/landscape devin still-ul episodului (thumb != poster)
+        # AF3 hides thumb==poster: at poster modes thumb is the episode still.
         if art_pref in ('2', '3'):
             thumb_art = f"{IMG_BASE}{ep_still}" if has_still else ''
             landscape_art = thumb_art or ep_icon
@@ -8422,8 +8587,7 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
     from resources.lib.providers import trakt_sync
 
     if warm_only:
-        # Log la INTRARE, nu la final: daca functia se opreste mai jos (cache
-        # disponibil, lista goala, exceptie), vedem ca a pornit dar n-a terminat.
+        # Logged at entry so early exits still show the build started.
         log(f"[UP NEXT] warm-only: pornit (use_tmdb={bool(params and params.get('use_tmdb') == 'true')})")
 
     # 1. OBTINEREA DATELOR BRUTE DIN BAZA DE DATE LOCALA (sursa dinamica pe provider)
@@ -8437,20 +8601,9 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
     use_mdblist = not use_tmdb and _get_prov() == 'mdblist'
     use_simkl = not use_tmdb and _get_prov() == 'simkl'
     use_punchplay = not use_tmdb and _get_prov() == 'punchplay'
-    # Amintirea "ce lista Up Next e pe ecran" se scrie DOAR la o randare reala.
-    #
-    # threadul de avansare (la stop) nu poate citi Container.FolderPath (in
-    # timpul redarii e gol), deci are nevoie de amintirea ultimei liste randate.
-    #
-    # Dar build-urile de FUNDAL (cache_only / warm_only: pre-randarea de la stop,
-    # incalzirea de la 85%, ciclurile de dupa sync) nu randeaza nimic pe ecran si
-    # totusi rescriau amintirea cu varianta pe care o construiau ELE - iar
-    # ultimul build din ciclu e mereu "cealalta" varianta. Efectul, masurat pe
-    # log (19:34, mansh/MDBList): userul era in ?mode=mdblist_upnext (varianta
-    # provider), iar amintirea zicea "tmdb" pentru ca warm-up-ul de la 85%
-    # construise tmdb. Safety pass-ul din player a validat atunci stampul listei
-    # tmdb, a re-randat prea devreme si a servit cache-ul VECHI al listei
-    # vizibile, iar re-randarea care ar fi reparat-o a fost suprimate.
+    # TV UI explicitly excludes unstarted shows (see tvui/data._upnext_tab).
+    tvui_upnext = str((params or {}).get('tvui_upnext') or '') == '1'
+    # On-screen list memory written only by real renders (background builds clobbered it).
     if not cache_only and not warm_only:
         try:
             from resources.lib.core.list_render import remember_upnext_view
@@ -8458,10 +8611,7 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
         except Exception:
             pass
     show_color = 'FF00CED1' if use_tmdb else provider_color('local' if use_local else ('mdblist' if use_mdblist else ('simkl' if use_simkl else ('punchplay' if use_punchplay else 'trakt'))))
-    # Momentul CITIRII randurilor din DB. Stampul de "build terminat" scris la
-    # final trebuie sa fie acesta, nu momentul scrierii: un build pornit inainte
-    # de marcaj poate termina dupa el si ar scrie lista veche cu stamp proaspat
-    # (log real: build pornit 22:42:12.8, marcaj 22:42:21.4, scriere 22:42:28.6).
+    # DB-read moment: build stamp must not freshen a pre-mark read.
     _t_rows = time.time()
     if use_tmdb:
         raw_items = trakt_sync.get_tmdb_next_episodes_from_db()
@@ -8492,12 +8642,7 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
     else:
         raw_items = trakt_sync.get_next_episodes_from_db()
 
-    # 3. FILTRAREA SERIALELOR ABANDONATE (DROPPED/HIDDEN) - LOGICA NOUA
-    #    (mdblist exclude deja mdblist_dropped in interogarea sa; simkl_next_episodes
-    #    contine doar seriale cu status 'watching', deci dropped sunt excluse implicit)
-    #    TMDB Up Next: tabela de dropped a providerului ACTIV (trakt_hidden_shows /
-    #    mdblist_dropped / simkl_dropped) — sectiunea 1 se comporta ca Trakt,
-    #    iar serialele neincepute dropped nu apar la coada.
+    # 3. Dropped/hidden filtering via the active provider's table.
     if use_tmdb:
         try:
             from resources.lib.providers.watched_provider import _get_provider_raw as _get_prov_raw
@@ -8539,7 +8684,8 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
     unstarted_items = []
     if use_tmdb:
         try:
-            show_unstarted = ADDON.getSetting('tmdb_upnext_show_unstarted') == 'true'
+            show_unstarted = (not tvui_upnext
+                              and ADDON.getSetting('tmdb_upnext_show_unstarted') == 'true')
         except:
             show_unstarted = True
         if show_unstarted:
@@ -8549,7 +8695,8 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
             raw_items = [it for it in raw_items if int(it.get('watched_count') or 0) > 0]
     else:
         try:
-            show_unstarted = ADDON.getSetting('tmdb_upnext_show_unstarted') == 'true'
+            show_unstarted = (not tvui_upnext
+                              and ADDON.getSetting('tmdb_upnext_show_unstarted') == 'true')
         except:
             show_unstarted = True
         def _is_unstarted(it):
@@ -8606,8 +8753,7 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
             if show_future: 
                 later.append(item)
             
-    # 5. SORTAREA INTELIGENTA (REPARATA SI MAI ROBUSTA)
-    # Helper pentru a asigura un timestamp valid la sortare
+    # 5. Smart sort (valid timestamp helper).
     def get_last_watched_ts(x):
         lw = x.get('last_watched_at')
         if not lw: 
@@ -8645,8 +8791,7 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
         # Daca setarea e OFF, ignoram complet later si tba
         items = available_now + upcoming_soon
 
-    # D. Serialele neincepute (TMDB Up Next) la COADA listei, sortate dupa data
-    #    difuzarii primului episod (cele fara data la final)
+    # D. Unstarted shows last, by first-episode air date.
     if unstarted_items:
         unstarted_items.sort(key=lambda x: (x.get('air_date') or '9999'))
         items = items + unstarted_items
@@ -8674,14 +8819,7 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
     cache_key = next_episodes_cache_key(params, use_tmdb=use_tmdb, use_mdblist=use_mdblist,
                                         use_simkl=use_simkl, use_punchplay=use_punchplay,
                                         use_local=use_local)
-    # warm_only nu se opreste pe cache: daca exista o lista in cache, returnul
-    # timpuriu ar face warm-ul sa nu incalzeasca nimic (exact cand e nevoie).
-    #
-    # CARPE DE CORECTITUDINE: dupa un marcaj, lista e servita intentionat "veche"
-    # (stale-while-revalidate) ca sa nu ramana containerul negru. Dar daca
-    # pre-randarea nu reuseste sa o rescrie (thread pierdut, device lent, erroare),
-    # lista ar ramane veche la nesfarsit. Deci dupa UP_NEXT_STALE_MAX_S ignoram
-    # cache-ul si construim din DB - corect, cu build de ~8s in schimb.
+    # warm_only never stops on cache; stale lists expire after UP_NEXT_STALE_MAX_S.
     _stale = False
     try:
         from resources.lib.core.cache import upnext_stale_since as _read_ss
@@ -8694,30 +8832,22 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
             log(f"[UP NEXT] cache ignorat: lista e veche de {int(time.time() - _ss)}s, reconstruiesc")
         except Exception:
             pass
-        # Inchidem fereastra stale-while-revalidate: golirile de lista trebuie sa
-        # revina la normal, altfel clear_list_fast_cache() ar ramane blocat.
+        # Close the stale window so list clears work normally again.
         try:
             xbmcgui.Window(10000).clearProperty('tmdbmovies.upnext_stale_since')
         except Exception:
             pass
         cached_data = None
     else:
-        cached_data = None if (cache_only or warm_only) else get_fast_cache(cache_key)
+        cached_data = None if (cache_only or warm_only or tvui_upnext) else get_fast_cache(cache_key)
     if cached_data:
         render_from_fast_cache(cached_data, view_type='episode_lists')
         log(f"[UP NEXT] din fast cache: {len(cached_data)} randuri (instant, "
             f"varianta {'tmdb' if use_tmdb else 'provider'})")
         return
 
-    # Alt proces construieste deja ACEASTA lista (widget-ul din skin + containerul
-    # + refresh-urile pornesc in paralel si randeau 3-5s fiecare in acelasi timp
-    # -> pagina goala / crash). Asteptam putin cache-ul lui in loc sa re-construim.
-    #
-    # EXCEPTIE warm_only: incalzirea NU participa la lock. Daca aici ar astepta,
-    # s-ar bloca pana termina randarea in curs, deci nu ar incalzi nimic — chiar
-    # inversul scopului ei. Incalzirea e idempotenta si nu scrie lista in cache,
-    # deci poate rula linistit alaturi de o randare.
-    cached_data = None if warm_only else _list_build_wait(cache_key)
+    # Wait briefly for another process's build; warm_only never waits.
+    cached_data = None if (warm_only or tvui_upnext) else _list_build_wait(cache_key)
     if cached_data:
         render_from_fast_cache(cached_data, view_type='episode_lists')
         log(f"[UP NEXT] din fast cache: {len(cached_data)} randuri (build preluat "
@@ -8729,8 +8859,7 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
     prefetch_metadata_parallel(items, 'tv')
     _t_prefetch = time.time()
 
-    # Incalzire cache-uri show+season in paralel, cu deadline: prima intrare
-    # cu cache gol facea zeci de HTTP secventiale in bucla de mai jos (~15s).
+    # Parallel show+season cache warm-up with deadline.
     from concurrent.futures import ThreadPoolExecutor, as_completed
     def _warm_up_next_worker(it):
         try:
@@ -8745,12 +8874,7 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
             get_smart_season_details(str(it['tmdb_id']), it['season'])
         except:
             pass
-    # Bugetul de asteptare al warm-up-ului. 10s la `warm_only` (pasul de la 85%,
-    # in timpul redarii: nimeni nu asteapta lista acum, umplem cache-urile cit
-    # incap pentru randarea de dupa stop). 3s cind lista se construieste ACUM,
-    # pentru user sau pentru pre-randarea de la marcaj: dincolo de buget nu mai
-    # asteptam - cele 10 threaduri rup oricum in fundal si umplu cache-urile
-    # (supravietuiesc marcarii), iar bucla de mai jos nu mai iese in retea.
+    # Warm-up wait budget: 10s at warm_only, 3s for a live build.
     _warm_budget = 10.0 if warm_only else 3.0
     _warm_ex = ThreadPoolExecutor(max_workers=10)
     try:
@@ -8764,18 +8888,14 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
     except:
         pass
     try:
-        # Orele de difuzare vin din Trakt/Simkl (0.5-2s cu buget de retea) si NU
-        # sunt necesare ca lista sa fie afisata: apply_air_times_to_cache_items le
-        # aplica la randare, iar randarea de dupa stop nu o mai astepta. De aceea
-        # umplerea cache-ului merge in fundal, nu in calea critica a randarii.
+        # Air times fill in background; render does not wait for them.
         import threading as _thr_air
         _thr_air.Thread(target=prefetch_air_times, args=(list(items),), daemon=True).start()
     except:
         pass
     _t_warm = time.time()
 
-    # Pre-citiri BULK: o singura conexiune sqlite pentru toata lista (inainte se
-    # deschideau 4-5 conexiuni per rind, cu PRAGMA-uri de fiecare data).
+    # Bulk pre-reads: one sqlite connection for the whole list.
     _keys = []
     for _x in items:
         try:
@@ -8808,11 +8928,7 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
         except:
             pass
 
-    # Detaliile serialelor: BULK, o singura conexiune SQLite. Inainte fiecare
-    # rind deschidea propria conexiune (+ 4 PRAGMA) si isi decomprima propriul
-    # blob - la 48 de rinduri, citeva secunde doar in deschideri de conexiune.
-    # Pre-incalzim pool-ul RAM cu EXACT rindurile din DB; `get_tmdb_item_details`
-    # din bucla face apoi un dict-hit, cu aceeasi filtrare pe limba ca inainte.
+    # Show details bulk-loaded; the loop then hits the RAM pool.
     try:
         _det_bulk = trakt_sync.get_tmdb_item_details_bulk(
             [str(x['tmdb_id']) for x in items], 'tv') or {}
@@ -8828,9 +8944,7 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
         except Exception:
             pass
 
-    # Sezoanele lipsa din RAM/db se citesc acum BULK, cu o singura interogare
-    # pentru toata lista, in loc de cate una per rand (2,5s pe Android). Doar
-    # randurile care raman fara nimic in cache coboara pe calea cu retea.
+    # Missing seasons bulk-read in one query; leftovers use the network path.
     _season_bulk = {}
     try:
         _season_bulk = trakt_sync.get_tmdb_season_details_bulk(
@@ -8838,12 +8952,7 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
     except Exception:
         _season_bulk = {}
 
-    # WARM_ONLY: am incalzit cache-urile (metadate, sezoane, watched, total episoade)
-    # si ne oprim AICI, inainte de bucla de randare. Apelat la 85% din player, cu
-    # ~35s inainte de stop: pe Android bucla de randare costa ~16s pentru 164 de
-    # randuri, dar prefetch+warm doar ~4s, deci la intoarcere lista se construieste
-    # mult mai repede. Cache-urile supravietuiesc marcarii (clear_list_fast_cache
-    # atinge doar lista, nu metadatele).
+    # warm_only stops before rendering (called at 85% of playback).
     if warm_only:
         log(f"[UP NEXT] warm-only: {len(items)} randuri, cache-uri incalzite "
             f"({int((time.time() - _t_start) * 1000)}ms, fara randare)")
@@ -8856,10 +8965,7 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
     items_to_add = []
     cache_list = []
 
-    # Setari citite O SINGURA DATA per build. Inainte erau 4-6 citiri native pe
-    # rind (`skin_type` de doua ori, `episodes_art`, limba, skip_upnext,
-    # select_ext_info de doua ori) - ~300 de traversari JNI per build pe Android,
-    # pentru valori care nu se pot schimba in mijlocul construirii listei.
+    # Settings read once per build (values cannot change mid-build).
     try:
         art_pref = ADDON.getSetting('episodes_art')
     except Exception:
@@ -8881,18 +8987,14 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
         _skip_un_round = bool(_skip_un())
     except Exception:
         _skip_un_round = False
-    # Cheile deja vizionate: BULK, o singura conexiune. Meniul contextual al
-    # fiecarui rind intreba asta din DB (`is_episode_watched`) - pe Windows 18ms
-    # per rind, adica 88% din build (`faze=meniu=1135` din `randuri=1282`).
-    # None = citirea a esuat -> meniul cade pe citirea per rind, ca inainte.
+    # Watched keys bulk-loaded (per-row DB reads dominated the build).
     try:
         from resources.lib.providers.watched_provider import get_watched_episode_keys_bulk as _wk_bulk
         _watched_keys = _wk_bulk([(str(_x['tmdb_id']), int(_x.get('season') or 0), int(_x.get('episode') or 0))
                                   for _x in items])
     except Exception:
         _watched_keys = None
-    # Cronometre pe faze (dict-ul ajunge in logul `rebuild`): daca lista se simte
-    # iar lent, urmatorul log spune exact ce faza maninca timpul.
+    # Phase timers (land in the rebuild log).
     _ph = {}
 
     for it in items:
@@ -8935,7 +9037,7 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
         raw_logo = show_details.get('clearlogo', '') if show_details else ''
         show_logo = f"{IMG_BASE}{raw_logo}" if raw_logo and not raw_logo.startswith('http') else raw_logo
         
-        show_mpaa = show_details.get('mpaa', '') if show_details else ''
+        show_mpaa = _mpaa_from_details(show_details, 'tv')
         studio = ''
         if show_details and show_details.get('networks'):
             studio = show_details['networks'][0].get('name', '')
@@ -8949,8 +9051,7 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
         votes = 0
         duration = 0
         
-        # 4. Gasim episodul in baza noastra TMDb pentru a lua Durata, Stelutele (Rating) si Voturile!
-        #    Cache first (RAM → SQLite) + API fallback
+        # 4. Episode runtime/rating/votes from RAM -> SQLite -> API.
         season_data = _ram_season(tmdb_id, it['season']) if _ram_season else None
         if season_data:
             if season_data.get('_cached_lang') != _plot_lang:
@@ -8963,10 +9064,7 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
         if not season_data:
             season_data = get_smart_season_details(tmdb_id, it['season'], db_only=True)
         if not season_data and not it.get('overview'):
-            # Sezonul lipseste din cache, iar randul nu are overview de la provider:
-            # citim plotul de rezerva din baza locala AICI, pentru ca fallback-ul de
-            # mai jos sta sub `if season_data:` si nu s-ar mai executa (randul ar
-            # ramine fara descriere pina la urmatoarea randare). Doar SQLite, fara retea.
+            # Season missing: take the local plot here (fallback below is gated).
             try:
                 ep_plot = trakt_sync.get_tmdb_next_overview(tmdb_id, it['season'], it['episode']) or ep_plot
             except:
@@ -9059,8 +9157,7 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
             final_fanart = base_fanart
         # ----------------------------------
         
-        # Progresul si starea "vazut" sunt deja cunoscute (BULK): le dam meniului,
-        # ca sa nu mai deschida el 2 conexiuni SQLite per rind.
+        # Progress/watched already known (bulk): hand them to the menu.
         _prog_for_cm = None
         _watched_for_cm = None
         try:
@@ -9121,8 +9218,7 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
         if is_unstarted:
             label = f"[B][COLOR FFFF4444]{it['show_title']}[/COLOR] - [B][COLOR yellow]S{it['season']:02d}E{it['episode']:02d}[/COLOR][/B] - [B][COLOR FFCCCCFF][I]{it['ep_title']}{badge}[/I][/COLOR][/B]"
 
-        # Logica de afisare a datei pentru episoadele viitoare
-        # <<-- MODIFICARE AICI PENTRU CULOARE -->>
+        # Future-episode date display (color tweak point).
         is_upcoming = False
         _at = ''
         _akey = (str(tmdb_id), int(it['season'] or 0), int(it['episode'] or 0))
@@ -9152,12 +9248,7 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
                         zile_str = f"In {days_until} zile" if _plot_lang == 'ro' else f"In {days_until} days"
                     else:
                         zile_str = _fmt_dmy(it['air_date'])
-                    # In fast cache salvam TOKENUL, nu ora: lista se poate salva
-                    # imediat (deschiderile urmatoare = instant), iar orele apar la
-                    # randare pe masura ce cache-ul de ore se umple.
-                    # Rozul FFFF69B4 = "nu s-a difuzat inca", deci doar pentru
-                    # viitor. Pentru azi: numele si eticheta sunt galben bold
-                    # (semnalul "azi"), in toate listele.
+                    # Fast cache stores the token, not the time (filled at render).
                     if days_until == 0:
                         label = f"[B][COLOR yellow]{it['show_title']}[/COLOR][/B] - [B][COLOR FFCCCCCC]S{it['season']:02d}E{it['episode']:02d}[/COLOR][/B] - [B][COLOR FFCCCCFF][I]{it['ep_title']}{badge}[/I][/COLOR][/B]  [B][COLOR yellow]({zile_str}{AIR_TIME_TOKEN})[/COLOR][/B]"
                     else:
@@ -9205,8 +9296,7 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
         url = plugin_url(url_params)
         li = None if cache_only else xbmcgui.ListItem(label_live)
 
-        # AF3 ascunde thumb-ul daca e identic cu posterul → la modurile Poster (2/3)
-        # thumb/landscape devin still-ul episodului (thumb != poster)
+        # AF3 hides thumb==poster: at poster modes thumb is the episode still.
         if art_pref in ('2', '3'):
             thumb_art = f"{IMG_BASE}{ep_still}" if has_still else ''
             landscape_art = thumb_art or ep_icon
@@ -9220,6 +9310,7 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
             'landscape': landscape_art,
             'tvshow.landscape': landscape_art,
             'tvshow.poster': base_poster, 
+            'tvshow.fanart': base_fanart,
             'season.poster': base_poster, 
             'fanart': final_fanart
         }
@@ -9291,25 +9382,15 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
         xbmcplugin.endOfDirectory(HANDLE, cacheToDisc=True)
         _set_views_apply('episode_lists', 'episodes')
 
-    # Nu salva liste goale in fast cache: o randare din fereastra de sync/update
-    # (tabela in rebuild, DB locked, exceptie de citire) ar ramine servita din RAM
-    # pina la urmatorul clear — exact scenariul "Up Next gol dupa update".
-    if cache_list:
+    # Never cache empty lists (a sync-window render would stick).
+    if cache_list and not tvui_upnext:
         set_fast_cache(cache_key, cache_list)
-        # Stamp de "build terminat": safety pass-ul din player astepta pina acum
-        # doar terminarea threadului de pre-randare, care poate sa si renunte -
-        # deci putea stinge `upnext_stale_since` cu cache-ul inca vechi.
+        # Build-finished stamp for the player safety pass.
         try:
             mark_upnext_cache_built('tmdb' if use_tmdb else 'provider', _t_rows)
         except Exception:
             pass
-        # CANARY (doar log, zero schimbare de comportament): randul Up Next al
-        # providerului e scris de un daemon care porneste la marcaj. Daca el a
-        # rescris randul DUPA ce build-ul asta a citit din DB, cache-ul de fata
-        # e vechi, desi stampul de build e nou (la 19:34, mansh/MDBList, ambele
-        # asteptari min_ts au atins plafonul de 3.0s - semn ca randul nu fusese
-        # inca commit-uit). Daca linia apare pe device, urmatorul pas e o singura
-        # re-citire, nu suprimarea stampului (vezi AGENTS.md 209).
+        # Canary log only: provider row rewritten after our DB read = stale cache.
         try:
             from resources.lib.providers.watched_provider import _upnext_row_updated_stamp as _row_stamp
             _rs = _row_stamp()
@@ -9321,12 +9402,9 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
             pass
         if cache_only:
             log(f"[UP NEXT] pre-randare in cache: {len(cache_list)} randuri (fara GUI)")
-    # Lock-ul se elibereaza DUPA scrierea cache-ului: procesele care asteapta
-    # (widget/container) il gasesc gata si randeaza instant.
+    # Lock released after cache write (waiters render instantly).
     _list_build_clear(cache_key)
-    # Memo-ul setarilor a fost valabil doar pentru acest build: daca utilizatorul
-    # schimba un comutator de meniu contextual, urmatoarea constructie trebuie sa
-    # citeasca valoarea noua.
+    # Settings memo was build-scoped; clear it for the next build.
     _CM_SET_MEMO.clear()
     try:
         season_session.close()
@@ -9450,12 +9528,7 @@ def get_trakt_id(imdb_id, tmdb_id, media_type='movie'):
     return None
 
     
-# =============================================================================
-# MENU: MY PLAYS (Custom Player Launcher) - CU SUPORT SETARI
-# =============================================================================
-# =============================================================================
-# BACKGROUND WARM-UP & PREFETCH ENGINE (V7 - GHOST MODE)
-# =============================================================================
+# Background warm-up & prefetch engine.
 
 def process_single_list_warmup(action, content_type, page=1):
     """Proceseaza o lista in fundal cu intrerupere fortata (Zero Hang)."""
@@ -9566,19 +9639,14 @@ def run_background_warmup_sync(content_type):
             ]
             delay = 0.7
 
-        # Grace de start: userul ABIA a navigat (meniul care a declansat
-        # warmup-ul a setat tmdbmovies_last_nav_ts). Asteptam sa se aseze —
-        # daca navigheaza altundeva in cele 6s, warmup-ul moare inainte sa
-        # apuce sa ocupe slotul de script.
+        # Start grace: die if the user navigates within 6s.
         if monitor.waitForAbort(6.0): return
 
         for act in actions:
             if monitor.abortRequested() or window.getProperty('tmdbmovies_loading_active') == 'true':
                 log("[WARMUP] User activity detected. Killing background task for stability.")
                 break
-            # Userul a navigat intre timp? Warmup-ul ocupa slotul de script
-            # (RLI serializaeaza invocarile) si toate click-urile asteapta la
-            # coada pina termina — moare imediat la orice navigare noua.
+            # Navigated meanwhile: warm-up holds the script slot, die at once.
             try:
                 _last_nav = float(window.getProperty('tmdbmovies_last_nav_ts') or 0)
                 if _last_nav and (time.time() - _last_nav) < 4.0:

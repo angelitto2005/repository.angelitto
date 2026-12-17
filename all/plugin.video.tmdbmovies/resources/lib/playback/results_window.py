@@ -22,8 +22,7 @@ QUALITY_ICONS = {
     'SD':    'flagsd.png',
 }
 
-# Verdicts already known are shown for free; only this many saved NZBs without
-# one are checked per list, so a folder full of old NZBs cannot start a long pass.
+# Only this many saved NZBs without verdict are checked per list.
 LIST_HEALTH_CHECKS = 8
 
 # Listele din cache scrise inainte de maparea NZB.Info contin fallback-ul 'Nzb'.
@@ -323,8 +322,7 @@ class SourcesInfo(xbmcgui.WindowXMLDialog):
         self.meta = kwargs.get('meta', {})
 
     def onInit(self):
-        # Proprietati de baza
-        # Folosim numele complet al release-ului (torrent-ului)
+        # Basic properties (full release/torrent name).
         name = self.item.getProperty('tmdbmovies.name')
         self.setProperty('tmdbmovies.release_name', name)
         
@@ -403,6 +401,14 @@ class ResultsWindow(xbmcgui.WindowXMLDialog):
         self._dovi_streams = []
         self._refresh_lock = threading.Lock()
         self._last_refresh = 0.0
+
+    def onIdle(self):
+        # Heartbeat for the TV trailer guard while results are open.
+        try:
+            xbmcgui.Window(10000).setProperty(
+                'tmdbmovies.searching_until', str(time.time() + 6.0))
+        except Exception:
+            pass
 
     def onInit(self):
         self._set_window_properties()
@@ -919,9 +925,7 @@ class ResultsWindow(xbmcgui.WindowXMLDialog):
                 hl_unfocus = base_color
                 hl_dim = '15' + base_color[2:]
 
-# -------------------------------------------------------------
-            # LOGICA DEBRID (Coloana stanga sub Calitate)
-            # -------------------------------------------------------------
+            # Debrid logic (left column under Quality).
             debrid_label = 'HTTP'
 
             if provider_id == 'easynewspp':
@@ -951,9 +955,7 @@ class ResultsWindow(xbmcgui.WindowXMLDialog):
                     else:
                         debrid_label = base_name
 
-            # -------------------------------------------------------------
-            # CONSTRUIRE INFO LINE (Randul 2)
-            # -------------------------------------------------------------
+            # Info line (row 2) construction.
             parts =[]
             _source_tag_index = None
             
@@ -961,9 +963,7 @@ class ResultsWindow(xbmcgui.WindowXMLDialog):
                 parts.append(f"[COLOR lime][B]{size}[/B][/COLOR]")
 
             if is_nzb and _is_tv_meta:
-                # 'pack' singur nu inseamna pachet: engine-ul il pune si la
-                # release-urile cu nume generic, ca sa le poata refolosi la
-                # episodul urmator (open pack). Conteaza episoadele gasite.
+                # 'pack' alone is not a pack: episode count is what matters.
                 if len(_release.get('per_episode') or {}) > 1 or is_season_pack(raw_name):
                     parts.append("[COLOR FFFF8C00][B]SEASON PACK[/B][/COLOR]")
                 elif is_show_pack(raw_name):

@@ -68,8 +68,7 @@
                 <texture>white.png</texture><colordiffuse>2AFFFFFF</colordiffuse>
             </control>
 
-            <!-- ── QR CODE (dreapta) — direct pe card, fara panou (stil Umbrella);
-                 PNG-ul are deja marginea alba de quiet zone din segno -->
+            <!-- QR code (right, on the card; PNG has segno quiet-zone margin). -->
             <control type="image">
                 <left>640</left><top>105</top><width>250</width><height>250</height>
                 <texture>$INFO[Window.Property(tmdbmovies.auth_qr)]</texture>

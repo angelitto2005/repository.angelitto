@@ -37,9 +37,7 @@ def _abort_requested():
         _MONITOR = xbmc.Monitor()
     return _MONITOR.abortRequested()
 
-# ------------------------------------------------------------------
-# DB
-# ------------------------------------------------------------------
+# DB.
 def get_connection():
     try:
         conn = __import__('sqlite3', fromlist=['sqlite3']).connect(DB_PATH, timeout=60)
@@ -237,9 +235,7 @@ def init_database():
     conn.commit()
     conn.close()
 
-# ------------------------------------------------------------------
-# SYNC META HELPERS
-# ------------------------------------------------------------------
+# Sync meta helpers.
 def get_sync_meta(key, default=''):
     conn = get_connection()
     c = conn.cursor()
@@ -343,9 +339,7 @@ def clear_all_local_data():
     finally:
         conn.close()
 
-# ------------------------------------------------------------------
-# WATCHLIST LOCAL MIRROR
-# ------------------------------------------------------------------
+# Watchlist local mirror.
 def is_in_watchlist(tmdb_id):
     if not os.path.exists(DB_PATH):
         return False
@@ -451,9 +445,7 @@ def sync_watchlist_local(items):
     finally:
         conn.close()
 
-# ------------------------------------------------------------------
-# WATCHED CHECKERS
-# ------------------------------------------------------------------
+# Watched checkers.
 def is_movie_watched(tmdb_id):
     _ensure_db()
     if not os.path.exists(DB_PATH):
@@ -500,8 +492,7 @@ def _tmdb_next_unwatched(tid, fallback_season=0):
                 return (season, episode, nxt.get('name') or '', str(nxt.get('air_date') or '').split('T')[0])
         else:
             season = 0  # next_episode_to_air lipseste (sezon complet difuzat etc.)
-        # next_episode_to_air e watched sau lipseste — cautam primul episod
-        # NEVIZIONAT cu air_date in sezonul lui + sezonul fallback (din ntw stale)
+        # next_episode_to_air watched/missing: find first unwatched aired episode.
         search_seasons = []
         if season > 0:
             search_seasons.append(season)
@@ -602,9 +593,7 @@ def is_fully_watched_show(tmdb_id):
     conn.close()
     return found
 
-# ------------------------------------------------------------------
-# MARK WATCHED
-# ------------------------------------------------------------------
+# Mark watched.
 def mark_as_watched_internal(tmdb_id, content_type, season=None, episode=None, notify=True, sync_simkl=True, refresh_ui=True):
     from resources.lib.api import tmdb_api
     import threading
@@ -709,6 +698,11 @@ def mark_as_watched_internal(tmdb_id, content_type, season=None, episode=None, n
 
     if refresh_ui:
         xbmc.executebuiltin('Container.Refresh')
+        try:
+            from resources.lib.core.cache import notify_tvui_rows_changed
+            notify_tvui_rows_changed()
+        except Exception:
+            pass
 
 def _sync_single_watched(tmdb_id, content_type, season=None, episode=None):
     try:
@@ -732,9 +726,7 @@ def _mark_activities_seen_local():
             cached[key] = now
     set_sync_meta('last_activities', json.dumps(cached))
 
-# ------------------------------------------------------------------
-# MARK UNWATCHED
-# ------------------------------------------------------------------
+# Mark unwatched.
 def mark_as_unwatched_internal(tmdb_id, content_type, season=None, episode=None, notify=True, sync_simkl=True, refresh_ui=True):
     import threading
 
@@ -822,6 +814,11 @@ def mark_as_unwatched_internal(tmdb_id, content_type, season=None, episode=None,
 
     if refresh_ui:
         xbmc.executebuiltin('Container.Refresh')
+        try:
+            from resources.lib.core.cache import notify_tvui_rows_changed
+            notify_tvui_rows_changed()
+        except Exception:
+            pass
 
 def _sync_single_unwatched(tmdb_id, content_type, season=None, episode=None):
     try:
@@ -831,9 +828,7 @@ def _sync_single_unwatched(tmdb_id, content_type, season=None, episode=None):
     except Exception as e:
         xbmc.log(f'[SIMKL] Push unwatched error tmdb={tmdb_id} S{season}E{episode}: {e}', xbmc.LOGERROR)
 
-# ------------------------------------------------------------------
-# NEXT EPISODE REFRESH (single show)
-# ------------------------------------------------------------------
+# Next episode refresh (single show).
 def refresh_next_episode_simkl(tmdb_id, ignore_hidden=False):
     """Recalculeaza episodul Up Next local dupa mark watched/unwatched.
 
@@ -964,8 +959,7 @@ def refresh_next_episode_simkl(tmdb_id, ignore_hidden=False):
                         air_date = air_date_raw.split('T')[0]
                     break
 
-        # Episoadele viitoare raman in lista (paritate Trakt + hide_unreleased=False):
-        # filtrarea pe upnext_show_future se face la afisare, nu la stocare.
+        # Future episodes stay stored; upnext_show_future filters at display.
         now_str = datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S.000Z")
         _db_exec_retry(c,
             "INSERT OR REPLACE INTO simkl_next_episodes "
@@ -989,9 +983,7 @@ def _trigger_ui_refresh():
     except:
         pass
 
-# ------------------------------------------------------------------
-# FULL SYNC (Phase 1 / Phase 2)
-# ------------------------------------------------------------------
+# Full sync (Phase 1/2).
 SYNC_LOCK_KEY = 'simkl_sync_active'
 
 def sync_full_library(silent=False, force=False):
@@ -1101,16 +1093,11 @@ def _simkl_leg(api, is_active, silent=False, force=False, progress_cb=None, supp
                 # ---- Phase 2 delta ----
                 _sync_all_items_delta(api, last_date)
             else:
-                # ---- Phase 1 (initial sau force=True: full sync cu DELETE mirror) ----
-                # force trebuie sa faca full: delta nu sterge randurile locale
-                # care nu mai sunt pe server (ex. filme un-watched pe site).
+                # Phase 1 (force = full with mirror DELETE).
                 _sync_watched_phase1(api)
             set_sync_meta('last_sync_date', datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%S.000Z'))
 
-        # Gating pe activities (regula API Simkl): watchlist/upnext/ratings/
-        # playback/dropped sunt endpoint-uri user-specific — se apeleaza DOAR
-        # daca /sync/activities arata schimbari (sau force manual). Daca activitatile
-        # n-au miscat, zero apeluri API. Calendarul (CDN public) ramane pe TTL 24h.
+        # Activities gate: user endpoints only on changes (or force).
         if changed or force:
             try:
                 from resources.lib.providers.watched_provider import _get_provider_raw as _get_prov_raw
@@ -1405,9 +1392,7 @@ def _sync_up_next(api):
                 if not tmdb_id or tmdb_id == 'None':
                     continue
                 ntw = item.get('next_to_watch') or item.get('next_episode') or ''
-                # next_to_watch e STRING in formatul real ("S08E09"), nu dict —
-                # dict (season/episode) era presupus si crapa cu AttributeError
-                # -> _sync_up_next esua silentios -> tabela ramanea cu date vechi
+                # next_to_watch is a STRING ("S08E09"), not a dict.
                 season = 0
                 episode = 0
                 if isinstance(ntw, dict):
@@ -1424,12 +1409,7 @@ def _sync_up_next(api):
                 if air_date:
                     air_date = str(air_date).split('T')[0]
                 if season <= 0 or episode <= 0 or is_episode_watched(tmdb_id, season, episode):
-                    # Serial la zi cu difuzarea (next_to_watch gol) sau ntw STALE
-                    # (episodul deja vizionat — race dupa push: Simkl intarzie sa
-                    # actualizeze next_to_watch, ex. Ride or Die S1E4) — cautam
-                    # episodul VIITOR anuntat in TMDb (paritate Trakt/MDBList:
-                    # Tulsa King S4E1, Chad Powers S2E1 apar doar cu 'show future'
-                    # ON; Reacher S4E5 / Ride or Die S1E5 difuzate apar mereu).
+                    # Caught-up or stale next_to_watch: find the announced future episode.
                     found_next = _tmdb_next_unwatched(tmdb_id, fallback_season=season)
                     if not found_next:
                         continue
@@ -1605,9 +1585,31 @@ def get_in_progress_tvshows_from_db():
         for r in rows
     ]
 
-# ------------------------------------------------------------------
-# RATINGS
-# ------------------------------------------------------------------
+def get_in_progress_movies_from_db():
+    """Filme in curs din tabela de playback Simkl (procent 0-100)."""
+    if not os.path.exists(DB_PATH):
+        return []
+    conn = get_connection()
+    c = conn.cursor()
+    try:
+        c.execute("SELECT tmdb_id, progress, updated_at "
+                  "FROM simkl_playback_progress "
+                  "WHERE media_type='movie' "
+                  "AND (progress BETWEEN 1 AND 99 OR progress >= 1000000) "
+                  "ORDER BY updated_at DESC")
+        rows = c.fetchall()
+    except Exception as e:
+        xbmc.log(f'[SIMKL] get_in_progress_movies_from_db error: {e}', xbmc.LOGERROR)
+        rows = []
+    finally:
+        conn.close()
+    return [
+        {'id': str(r[0]), 'tmdb_id': str(r[0]), 'title': '', 'year': '',
+         'overview': '', 'progress': r[1] or 0, 'paused_at': r[2] or ''}
+        for r in rows if r[0]
+    ]
+
+# Ratings.
 def _sync_ratings(api):
     conn = get_connection()
     c = conn.cursor()
@@ -1655,10 +1657,7 @@ def _sync_ratings(api):
                         rows.append((tmdb_id, 'episode', int(season.get('number') or 0),
                                      int(ep.get('number') or 0), ep_rating, ep_rated_at, str(inner.get('title') or '')))
         if rows:
-            # Upsert din GET — NU stergem randurile care lipsesc din raspuns:
-            # filmele/serialele inexistente in baza Simkl (POST 201 dar lipsesc
-            # din GET — verificat live) raman ca marcaje de import in tabela
-            # locala; altfel re-importul le retrimite la fiecare rulare.
+            # Upsert only: rows missing from GET stay (import markers).
             c.executemany("INSERT OR REPLACE INTO simkl_ratings (tmdb_id, media_type, season, episode, rating, rated_at, title) VALUES (?,?,?,?,?,?,?)", rows)
             conn.commit()
             try:
@@ -1672,9 +1671,7 @@ def _sync_ratings(api):
     finally:
         conn.close()
 
-# ------------------------------------------------------------------
-# PLAYBACK
-# ------------------------------------------------------------------
+# Playback.
 def _sync_playback(api):
     """Importa sesiunile de playback din /sync/playback (format Simkl:
     dict cu cheile movies/shows + progress + paused_at)."""
@@ -1814,9 +1811,7 @@ def _sync_playback(api):
     except Exception as e:
         xbmc.log(f'[SIMKL] local playback merge error: {e}', xbmc.LOGERROR)
 
-# ------------------------------------------------------------------
-# DROPPED
-# ------------------------------------------------------------------
+# Dropped.
 def _sync_dropped(api):
     """Simkl: dropped = status 'dropped' din watchlist."""
     conn = get_connection()
@@ -1855,9 +1850,7 @@ def _sync_dropped(api):
     finally:
         conn.close()
 
-# ------------------------------------------------------------------
-# CALENDAR
-# ------------------------------------------------------------------
+# Calendar.
 def _sync_calendar(api):
     """Calendar CDN public (data.simkl.in) - salvat in cache TTL 24h."""
     try:
@@ -1869,9 +1862,7 @@ def _sync_calendar(api):
     except Exception as e:
         xbmc.log(f'[SIMKL] _sync_calendar error: {e}', xbmc.LOGERROR)
 
-# ------------------------------------------------------------------
-# DROPPED HELPERS (paritate cu mdblist_sync)
-# ------------------------------------------------------------------
+# Dropped helpers.
 def is_dropped(tmdb_id):
     _ensure_db()
     if not os.path.exists(DB_PATH):
@@ -1894,6 +1885,11 @@ def drop_add_local(tmdb_id, title=''):
               (str(tmdb_id), datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%S.000Z'), title or ''))
     conn.commit()
     conn.close()
+    try:
+        from resources.lib.core.cache import notify_tvui_rows_changed
+        notify_tvui_rows_changed()
+    except Exception:
+        pass
 
 def drop_remove_local(tmdb_id):
     _ensure_db()
@@ -1902,6 +1898,11 @@ def drop_remove_local(tmdb_id):
     c.execute("DELETE FROM simkl_dropped WHERE tmdb_id=?", (str(tmdb_id),))
     conn.commit()
     conn.close()
+    try:
+        from resources.lib.core.cache import notify_tvui_rows_changed
+        notify_tvui_rows_changed()
+    except Exception:
+        pass
 
 def drop_show(tmdb_id, title='', media_type='show'):
     """Drop pe Simkl (status 'dropped' in watchlist + local)."""
@@ -1961,9 +1962,7 @@ def get_dropped_local():
     conn.close()
     return [{'tmdb_id': r[0], 'title': r[1] or 'Unknown Show', 'dropped_at': r[2]} for r in rows]
 
-# ------------------------------------------------------------------
-# COUNTS
-# ------------------------------------------------------------------
+# Counts.
 def get_watched_movie_count():
     _ensure_db()
     if not os.path.exists(DB_PATH):

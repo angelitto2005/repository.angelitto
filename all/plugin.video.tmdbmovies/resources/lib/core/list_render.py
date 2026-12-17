@@ -20,8 +20,7 @@ _REL_CMD_RE = re.compile(r'(RunPlugin\(|Container\.Update\(|ActivateWindow\([^,]
 
 
 def _handle():
-    # HANDLE se citit dinamic: config.HANDLE e rescris de entry la fiecare
-    # invocare (RLI), iar o copie importata la modul ar ingeta.
+    # HANDLE read dynamically (rewritten per invocation; a copy would freeze).
     try:
         return _cfg.HANDLE
     except Exception:
@@ -361,9 +360,7 @@ def render_from_fast_cache(items, view_type=None):
 
     view_type: override Set Views pentru aceasta listare (ex. 'episode_lists').
     """
-    # Orele de difuzare nu sint "coapte" in label: tokenul din cache e inlocuit aici
-    # cu ora reala din sqlite (o singura conexiune pentru toata lista). Asa lista
-    # cache-uita se auto-vindeca fara re-prefetch la fiecare deschidere.
+    # Cached air-time token replaced with the real time from sqlite.
     items = apply_air_times_to_cache_items(items)
     try:
         _patch_watched_flags(items)
@@ -428,7 +425,12 @@ def render_from_fast_cache(items, view_type=None):
                     tag.setGenres(info['genre'])
                 elif isinstance(info['genre'], str):
                     tag.setGenres(info['genre'].split(', '))
-            if info.get('mpaa'): tag.setMpaa(str(info['mpaa']))
+            if info.get('mpaa'):
+                tag.setMpaa(str(info['mpaa']))
+                try:
+                    li.setProperty('mpaa', str(info['mpaa']))
+                except Exception:
+                    pass
             if info.get('season'):
                 try:
                     tag.setSeason(int(info['season']))
@@ -441,9 +443,7 @@ def render_from_fast_cache(items, view_type=None):
                     pass
             if info.get('tvshowtitle'):
                 tag.setTvShowTitle(str(info['tvshowtitle']))
-            # Metadata pe care randarea live (set_metadata) o aplica si care se
-            # pierdeau pe calea din cache: motto (VideoInfoPlotVar = Tagline+Plot),
-            # titlu original, regizori/scriitori si unique IDs.
+            # Live-render metadata lost on the cache path (motto, IDs, etc.).
             if info.get('tagline'):
                 tag.setTagLine(str(info['tagline']))
             if info.get('originaltitle'):
@@ -481,8 +481,7 @@ def render_from_fast_cache(items, view_type=None):
             if item.get('cm'):
                 li.addContextMenuItems(item['cm'])
 
-            # Restaurare proprietati (badge episode_type + watched counts AF3)
-            # Fara ele, randarea din fast cache pierde badge-urile si cercul cu episoade ramase
+            # Restored properties (episode_type badge, watched counts).
             _props = item.get('properties') or {}
             for _k, _v in _props.items():
                 if _v:
@@ -504,10 +503,7 @@ def render_from_fast_cache(items, view_type=None):
             _content = 'movies'
         xbmcplugin.setContent(handle, _content)
     xbmcplugin.endOfDirectory(handle, cacheToDisc=True)
-    # Set Views: DOAR override explicit de la apelant. Derivarea din content a fost
-    # eliminata intentionat: 'episodes' si 'episode_lists' au EXACT acelasi content,
-    # deci nicio derivare nu le poate distinge. Fara override -> nu aplicam nimic
-    # (fallback sigur) si logam, ca sa depistam call site-ul care uita view_type.
+    # View only from explicit override (content cannot distinguish the lists).
     if view_type:
         _set_views_apply(view_type, _content or None)
     else:
@@ -544,22 +540,22 @@ def next_episodes_cache_key(params=None, use_tmdb=None, use_mdblist=None,
         show_future = ADDON.getSetting('upnext_show_future') == 'true'
     except Exception:
         show_future = False
+    # TV Up Next excludes unstarted shows; cache key must differ from classic.
+    tvui = 1 if str((params or {}).get('tvui_upnext') or '') == '1' else 0
     try:
-        unstarted = 1 if ADDON.getSetting('tmdb_upnext_show_unstarted') == 'true' else 0
+        unstarted = 0 if tvui else (1 if ADDON.getSetting('tmdb_upnext_show_unstarted') == 'true' else 0)
     except Exception:
-        unstarted = 1
+        unstarted = 0 if tvui else 1
     try:
         air_time_on = 1 if ADDON.getSetting('show_air_time') == 'true' else 0
     except Exception:
         air_time_on = 0
-    return "next_episodes_all_future_%s_%s_%d_%s_%d" % (
-        prov, str(show_future), unstarted, NEXT_EPISODES_LABEL_VERSION, air_time_on)
+    return "next_episodes_all_future_%s_%s_%d_%s_%d_%d" % (
+        prov, str(show_future), unstarted, NEXT_EPISODES_LABEL_VERSION, air_time_on, tvui)
 
 
 _UPNEXT_TMDB_TOKEN = 'tmdb_up_next'
-# Lista providerului are TREI moduri de folder (nu doar 'next_episodes'):
-# mdblist_upnext / simkl_upnext / punchplay_upnext vin ca 'action=' din meniurile
-# providerilor, iar 'next_episodes' ca 'mode=' din meniul principal.
+# Three folder modes for the provider list (next_episodes + provider upnexts).
 _UPNEXT_PROVIDER_TOKENS = ('next_episodes', 'mdblist_upnext', 'simkl_upnext', 'punchplay_upnext')
 
 
@@ -707,6 +703,14 @@ def _prebuild_both_variants(min_ts=0.0):
     min_ts: asteapta ca randul nou sa fie scris (min_ts = momentul marcajului),
     ca pre-randarea sa nu construiasca lista cu randul vechi.
     """
+    try:
+        from resources.lib.core.utils import is_low_memory_device, log as _log_pb
+        from resources.lib.core.cache import _playback_active
+        if is_low_memory_device() and _playback_active():
+            _log_pb("[UP NEXT] pre-randare amanata: redare activa (low-memory)")
+            return
+    except Exception:
+        pass
     _variants = ['provider']
     try:
         from resources.lib.core.config import ADDON
@@ -714,9 +718,7 @@ def _prebuild_both_variants(min_ts=0.0):
             _variants.append('tmdb')
     except Exception:
         _variants.append('tmdb')
-    # Varianta VIZIBILA se construieste PRIMA. Fiecare build costa 10-13s pe
-    # un box Android; daca lista de pe ecran era a doua, safety pass-ul din
-    # player astepta degeaba ~10s si apoi randa cache-ul vechi (log 09:50).
+    # Visible variant builds first (each build costs 10-13s on Android boxes).
     _visible = ''
     try:
         import xbmcgui as _xgv
@@ -739,11 +741,7 @@ def _prebuild_both_variants(min_ts=0.0):
             _done[_v] = False
     try:
         from resources.lib.core.utils import log
-        # Log pe fiecare varianta, cu rezultatul real. Inainte se scria
-        # "ambele variante incalzite in cache" neconditionat, chiar si cind
-        # una (sau amindoua) iesise imediat pe usa din busy/lock - de aici
-        # logurile care contraziceau realitatea (log 09:50: 35.414 "ambele
-        # variante", desi build-ul real a terminat la 42.421).
+        # Log the real result per variant (the old line claimed both always).
         log("[UP NEXT] pre-randare variante: " + ', '.join(
             f"{_v}={'ok' if _ok else 'nu'}" for _v, _ok in _done.items()))
     except Exception:
@@ -778,6 +776,9 @@ def try_render_cached_next_episodes(params=None, view_type='episode_lists'):
     scurt: asa randarea prinde lista noua in loc sa o construiasca din nou.
     """
     try:
+        if str((params or {}).get('tvui_upnext') or '') == '1':
+            # TV always builds from DB; stale window would serve a watched episode.
+            return False
         from resources.lib.core.cache import get_fast_cache
         key = next_episodes_cache_key(params)
         cached = get_fast_cache(key)

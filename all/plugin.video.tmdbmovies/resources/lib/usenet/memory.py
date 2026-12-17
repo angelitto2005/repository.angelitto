@@ -58,6 +58,11 @@ def _tidy(full):
     if not released and not closed:
         return
     gc.collect()
+    try:
+        import ctypes
+        ctypes.CDLL('libc.so').malloc_trim(0)
+    except Exception:
+        pass
     parts = []
     if released:
         parts.append('%.0f MB of buffered articles dropped' % (released / 1048576.0))
@@ -73,6 +78,8 @@ def _loop(monitor):
     idle_since = 0.0
     buffers_done = False
     closed_done = False
+    busy_since = 0.0
+    last_mem_log = 0.0
     while not monitor.abortRequested():
         try:
             busy = xbmc.getCondVisibility('Player.HasMedia')
@@ -80,7 +87,18 @@ def _loop(monitor):
             busy = False
         if busy:
             idle_since, buffers_done, closed_done = 0.0, False, False
+            now = time.time()
+            if not busy_since:
+                busy_since = now
+            if (now - busy_since >= 60.0
+                    and now - last_mem_log >= 60.0):
+                last_mem_log = now
+                avail = available_mb()
+                if avail is not None:
+                    _log('playback: %d MB available' % avail)
         else:
+            busy_since = 0.0
+            last_mem_log = 0.0
             now = time.time()
             if not idle_since:
                 idle_since = now

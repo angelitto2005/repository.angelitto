@@ -14,10 +14,7 @@
 		<setting id="skip_intro.enable" type="bool" label="[B][COLOR FFCCCCFF]Show [COLOR FFFF4444]Skip Intro[COLOR FFCCCCFF] dialog[/COLOR][/B]" default="true"/>
 		<setting id="upnext_show_future" type="bool" label="[B][COLOR FF33CCFF]Up Next:[/COLOR][/B] Show future episodes (over 7 days / TBA)" default="false"/>
         <setting id="tmdb_upnext_show_unstarted" type="bool" label="[B][COLOR FFFF4444]UP NEXT:[/COLOR][/B] Show Unstarted Watchlist Shows" default="false"/>
-        <!-- Daca e oprit, lista "TMDb UP NEXT" nu se mai construieste in fundal
-             dupa sync (si nu apare in meniuri). Pentru userii care folosesc doar
-             Up Next-ul providerului activ - nu are rost sa construim si a doua
-             lista, cu 160 de randuri, la fiecare sync. -->
+        <!-- Off: no background TMDb UP NEXT build after sync. -->
         <setting id="tmdb_upnext_enabled" type="bool" label="[B][COLOR FF00CED1]TMDb[/COLOR][COLOR FFCCCCFF] UP NEXT[/COLOR][/B]: enabled" default="true"/>
         <setting id="hide_unaired_episodes" type="bool" label="[B][COLOR FF33CCFF]TV Shows:[/COLOR][/B] Hide unaired episodes" default="false"/>
 		<setting id="show_specials" type="bool" label="[B][COLOR FF33CCFF]TV Shows:[/COLOR][/B] Show Specials" default="false"/>
@@ -43,6 +40,38 @@
 		<setting id="color_1080p" type="action" label="  1080p Color" subsetting="true" visible="eq(-2,3)" action="RunPlugin(plugin://plugin.video.tmdbmovies/?mode=color_picker&amp;setting=color_1080p)"/>
 		<setting id="color_720p" type="action" label="  720p Color" subsetting="true" visible="eq(-3,3)" action="RunPlugin(plugin://plugin.video.tmdbmovies/?mode=color_picker&amp;setting=color_720p)"/>
 		<setting id="color_sd" type="action" label="  SD Color" subsetting="true" visible="eq(-4,3)" action="RunPlugin(plugin://plugin.video.tmdbmovies/?mode=color_picker&amp;setting=color_sd)"/>
+    </category>
+
+	<!-- 1b. TV INTERFACE -->
+    <category label="[B][COLOR FF6AFB92]TV Interface[/COLOR][/B]">
+        <setting type="lsep" label="Hero"/>
+        <setting id="tvui_hero_art" type="enum" label="TV hero artwork (right side)" values="Fanart|Thumb (poster/still)" default="0"/>
+        <setting id="tvui_art_lang" type="enum" label="Poster and fanart language" values="Localized (plot language)|English" default="0"/>
+        <setting id="tvui_art_quality" type="enum" label="TV hero artwork quality (TMDB fanart / thumb)" values="w780|w1280|Original" default="1"/>
+
+        <setting type="lsep" label="Hero Trailer Preview"/>
+        <setting id="tvui_trailer" type="bool" label="[B][COLOR FF00CED1]Autoplay trailer[/COLOR][/B] in the hero card (movies and TV shows)" default="true"/>
+        <setting id="tvui_trailer_sound" type="bool" label="      └─ Trailer sound" default="false" subsetting="true" visible="eq(-1,true)"/>
+        <setting id="tvui_trailer_delay" type="slider" label="      └─ Start after (seconds)" default="5" range="2,1,20" option="int" subsetting="true" visible="eq(-2,true)"/>
+        <setting id="tvui_trailer_bars" type="enum" label="      └─ Black bars in card" values="Off: no crop, bars stay|2.39:1 most films|2.35:1 almost the same|2.20:1 IMAX, Dune, Disney|2.00:1 slightly wide|1.85:1 dramas, comedies" default="0" subsetting="true" visible="eq(-3,true)"/>
+        <setting id="tvui_trailer_upnext" type="bool" label="      └─ Also autoplay [B][COLOR FF6AFB92]UP NEXT[/COLOR][/B] (show trailer)" default="true" subsetting="true" visible="eq(-4,true)"/>
+        <setting type="lsep" label="      Start with 2.39:1; if faces look cropped, step down to 2.20 or 1.85"/>
+        <setting type="lsep" label="      Card only: the full screen trailer always keeps the original frame"/>
+        <setting type="lsep" label="      Trailer uses the player chosen in Menu > Play trailers with"/>
+
+        <setting type="lsep" label="Focus"/>
+        <setting id="tvui_focus_color" type="enum" label="Focus colour (movies, shows, seasons, episodes)" values="[B]White[/B]|[B][COLOR FF00CED1]Cyan[/COLOR][/B]|[B][COLOR FF33CCFF]Sky blue[/COLOR][/B]|[B][COLOR FF6AFB92]Mint[/COLOR][/B]|[B][COLOR FFFFB300]Amber[/COLOR][/B]|[B][COLOR FFFF6E9C]Pink[/COLOR][/B]|[B][COLOR FFA46BFF]Lavender[/COLOR][/B]|[B][COLOR FFF70D1A]Red[/COLOR][/B]|[B][COLOR FF8C97AD]Steel[/COLOR][/B]" default="0"/>
+        <setting type="lsep" label="      Applies instantly: tile outline, focused category and the line under it"/>
+
+        <setting type="lsep" label="Home Rows: Source"/>
+        <setting id="tvui_upnext_source" type="enum" label="UP NEXT from" values="Active provider|TMDb (free)" default="0"/>
+        <setting id="tvui_watchlist_source" type="enum" label="Watchlist Movies / TV from" values="Active provider|TMDb (free)" default="0"/>
+        <setting id="tvui_calendar_source" type="enum" label="Calendar from" values="Active provider|TMDb watchlist (free)" default="0"/>
+        <setting type="lsep" label="      Use TMDb when the provider caps these lists (e.g. Trakt watchlist = 500 items)"/>
+        <setting type="lsep" label="      The TMDb calendar is built from the TMDb watchlist; Trakt Premium users can keep the provider"/>
+
+        <setting type="lsep" label="Performance"/>
+        <setting id="tvui_warm" type="bool" label="TV interface: preload Home categories in background" default="true"/>
     </category>
     
 	<!-- 2. MENU -->

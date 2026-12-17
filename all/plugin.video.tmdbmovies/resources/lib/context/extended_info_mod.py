@@ -37,12 +37,10 @@ except ImportError:
     # BACKDROP_BASE este w1280 (bun pentru fundal)
     BACKDROP_BASE = "https://image.tmdb.org/t/p/w1280"
 
-# --- OPTIMIZARE VITEZA ---
-# In loc de 'original' (care blocheaza Android-ul), folosim w1280 (HD)
+# w1280 instead of original (blocks Android).
 IMG_FULL = "https://image.tmdb.org/t/p/w1280" 
 
-# Definim o marime mica pentru listele lungi (Cast, Recomandari)
-# w185 sau w342 se incarca instant
+# Small size for long lists (instant load).
 IMG_THUMB_SMALL = "https://image.tmdb.org/t/p/w342"
 # -------------------------
 
@@ -96,10 +94,7 @@ def action_play_dialog(tmdb_id, media_type, season=None, episode=None, title='')
     # Determinam tipul corect pentru Cautare
     search_type_real = 'tv' if media_type in ['tv', 'season', 'episode'] else 'movie'
     
-    # --- DEFINIRE CULORI ---
-    # TMDb Movies -> FFFDBD01 (Gold)
-    # TMDb Helper -> FF00CED1 (Turquoise)
-    # Search Title -> FF6AFB92 (Light Green)
+    # Provider colors (TMDb Movies gold, Helper turquoise, Search green).
     
     c_movies = "[COLOR FF00CED1]TMDb[/COLOR] [COLOR FFCCCCFF]Movies[/COLOR]"
     c_helper = "[COLOR FF00CED1]TMDb Helper[/COLOR]"
@@ -469,11 +464,7 @@ def search_youtube_innertube(query, max_results=25):
         if len(out) >= max_results:
             return True
         if isinstance(node, dict):
-            # Gard la intrare: daca nodul e Short, sarim tot subarborele.
-            # Walk-ul recurseaza in profunzime (chiar si in interiorul
-            # videoRenderer), iar marcajul poate sta cu niveluri mai sus decat
-            # ramura pe care l-am prins - de aici, filtrul se aplica la
-            # fiecare nod, nu doar in handler-ele specifice.
+            # Guard at node entry: skip Short subtrees anywhere in the walk.
             if _yt_is_short(node):
                 return False
             vr = node.get('videoRenderer')
@@ -939,8 +930,7 @@ def calculate_age(birthday_str, deathday_str=None):
     import xbmc
 
     try:
-        # 1. Parsare manuala a datei nasterii (YYYY-MM-DD)
-        # Ocolim complet datetime.strptime care da eroare
+        # Manual YYYY-MM-DD parse (strptime errors on some values).
         parts = str(birthday_str).strip().split('-')
         if len(parts) != 3:
             return ''
@@ -1121,8 +1111,7 @@ def show_full_image(window, list_id):
         idx = ctl.getSelectedPosition()
         if idx < 0: idx = 0
         
-        # Lansam fereastra folosind XML-ul tau
-        # Asigura-te ca numele fisierului XML este corect!
+        # Launch with our XML (exact filename matters).
         ss = SlideShow('ext_SlideShow.xml', ADDON_PATH, 
                        images=images, index=idx)
         ss.doModal()
@@ -1197,9 +1186,7 @@ class SeasonInfo(xbmcgui.WindowXMLDialog):
         primary_list = []
         secondary_list = []
         
-        # =========================================================================
-        # PLAN A: TMDb API (precis, legat de tmdb_id)
-        # =========================================================================
+        # PLAN A: TMDb API (precise, tmdb_id-bound).
         log(f"[ExtendedInfo] Trying TMDb trailers for {self.title_text}.")
         
         # Pasul 1: Datele deja existente (din fetch_data)
@@ -1310,9 +1297,7 @@ class SeasonInfo(xbmcgui.WindowXMLDialog):
                 return 3
             primary_list.sort(key=smart_sort)
         
-        # =========================================================================
-        # PLAN B: Google YouTube API (in randul "YouTube Videos", mereu)
-        # =========================================================================
+        # PLAN B: Google YouTube API row.
         search_query = f"{self.title_text} {year} trailer"
         yt_results = get_youtube_search_results(search_query)
         
@@ -1342,9 +1327,7 @@ class SeasonInfo(xbmcgui.WindowXMLDialog):
                 })
             secondary_list.extend(yt_list)  # TOATE rezultatele YouTube in randul 2
         
-        # =========================================================================
-        # PLAN C: YouTube search direct cu yt-dlp
-        # =========================================================================
+        # PLAN C: direct YouTube search via yt-dlp.
         if not primary_list and not secondary_list:
             log("[ExtendedInfo] No videos found via API or TMDb. Trying YouTube search...")
             try:
@@ -1368,7 +1351,16 @@ class SeasonInfo(xbmcgui.WindowXMLDialog):
         
         _imdb_item = imdb_trailer_item(self, primary_list, secondary_list)
         if _imdb_item:
-            primary_list.insert(0, _imdb_item)
+            _prepend_imdb = True
+            try:
+                from resources.lib.playback.trailer_player import get_trailer_mode
+                _prepend_imdb = get_trailer_mode() == 'imdb'
+            except Exception:
+                pass
+            if _prepend_imdb:
+                primary_list.insert(0, _imdb_item)
+            else:
+                primary_list.append(_imdb_item)
         self.fill_video_list(1150, primary_list)
         self.fill_video_list(350, secondary_list)
 
@@ -1384,8 +1376,7 @@ class SeasonInfo(xbmcgui.WindowXMLDialog):
         poster = IMG_BASE + self.meta.get('poster_path', '') if self.meta.get('poster_path') else ''
         ep_count = len(self.episodes)
         
-        # --- NOU: TITLU COMPLET ---
-        # Format: "Fallout - Season 2"
+        # Full title, e.g. "Fallout - Season 2".
         if self.tv_name:
             full_title = f"{self.tv_name} - {season_name}"
         else:
@@ -1401,8 +1392,7 @@ class SeasonInfo(xbmcgui.WindowXMLDialog):
         self.setProperty('title', full_title)            # ERA: season_name
         self.setProperty('movie.originaltitle', season_name)  # ERA: self.tv_name
         
-        # --- DATA (SOLUTIE AGRESIVA) ---
-        # 1. Setam data formatata in toate proprietatile de data
+        # Set the formatted date on every date property.
         self.setProperty('movie.Premiered', air_date_formatted)
         self.setProperty('movie.release_date', air_date_formatted)
         self.setProperty('movie.ReleaseDate', air_date_formatted)
@@ -1415,8 +1405,7 @@ class SeasonInfo(xbmcgui.WindowXMLDialog):
         self.setProperty('movie.Year', year)
         self.setProperty('year', year)
         
-        # 3. TRUC: Setam Status-ul cu DATA -> MODIFICAT
-        # Lasam gol pentru ca XML-ul sa foloseasca fallback-ul si sa scrie "Release Date"
+        # Leave Status empty so XML falls back to Release Date.
         self.setProperty('Status', "")
         self.setProperty('movie.Status', "")
         
@@ -1436,8 +1425,7 @@ class SeasonInfo(xbmcgui.WindowXMLDialog):
         self.setProperty('movie.duration', "")
         self.setProperty('duration', "")
         
-        # --- TAGLINE ---
-        # Punem "8 Episodes" in tagline daca nu apare altundeva
+        # Tagline carries episode count when nothing else shows it.
         self.setProperty('Tagline', f"{ep_count} Episodes")
         self.setProperty('movie.Tagline', f"{ep_count} Episodes")
 
@@ -1452,8 +1440,7 @@ class SeasonInfo(xbmcgui.WindowXMLDialog):
             fanart = BACKDROP_BASE + self.episodes[0]['still_path']
             self.setProperty('movie.fanart', fanart)
             self.setProperty('fanart', fanart)
-            # COMENTAM linia veche ca sa nu puna imaginea episodului ca fundal
-            # self.setProperty('ImageFilter', fanart)
+            # Old line disabled: episode image must not become background.
 
         # --- MODIFICARE BACKGROUND SEZON ---
         texture_path = os.path.join(ADDON_PATH, 'resources', 'skins', 'Default', 'media', 'texture.png')
@@ -1506,8 +1493,7 @@ class SeasonInfo(xbmcgui.WindowXMLDialog):
                 still = f"https://image.tmdb.org/t/p/w500{ep['still_path']}" if ep.get('still_path') else 'DefaultVideo.png'
                 air_date = format_date_short(ep.get('air_date', ''))
                 
-                # --- MODIFICARE: Titlu BOLD ---
-                # XML-ul pune punctul automat, noi doar ingrosam textul
+                # Bold title (XML adds the dot).
                 li = xbmcgui.ListItem(f"[B]{ep_name}[/B]")
                 # ------------------------------
                 
@@ -1778,8 +1764,7 @@ class EpisodeInfo(xbmcgui.WindowXMLDialog):
                 self.setProperty('movie.rating', f"{rating:.1f}")
                 self.setProperty('movie.Rating', f"{rating:.1f}")
             
-            # --- DATE (SOLUTIA PENTRU AFISARE SUS) ---
-            # 1. Setam proprietatea 'release_date' (lowercase) exact cum ai facut la lista
+            # Set lowercase release_date property for the top area.
             self.setProperty('release_date', air_date_formatted)
             self.setProperty('movie.release_date', air_date_formatted)
             
@@ -1787,8 +1772,7 @@ class EpisodeInfo(xbmcgui.WindowXMLDialog):
             self.setProperty('movie.Premiered', air_date_formatted)
             self.setProperty('Premiered', air_date_formatted)
             
-            # 3. TRUC: Unele skin-uri afiseaza sus doar 'Year'. 
-            # Fortam data completa in campul Year ca sa fim siguri ca apare ceva.
+            # Force full date into Year (some skins show only Year).
             self.setProperty('year', air_date_formatted)
             self.setProperty('movie.year', air_date_formatted)
             self.setProperty('movie.Year', air_date_formatted)
@@ -1943,8 +1927,7 @@ class ExtendedInfo(xbmcgui.WindowXMLDialog):
         self.fetch_data()
         
     def fetch_data(self):
-        # 1. Cerem metadate + VIDEOS + Limbi Indiene
-        # Adaugam 'videos' si toate limbile regionale in apelul principal
+        # Metadata + VIDEOS + regional languages in the main call.
         append = "credits,recommendations,similar,images,external_ids,release_dates,content_ratings,videos"
         
         endpoint = f"{self.media_type}/{self.tmdb_id}"
@@ -2008,9 +1991,7 @@ class ExtendedInfo(xbmcgui.WindowXMLDialog):
         primary_list = []
         secondary_list = []
         
-        # =========================================================================
-        # PLAN A: TMDb API (precis, legat de tmdb_id)
-        # =========================================================================
+        # PLAN A: TMDb API (precise, tmdb_id-bound).
         log(f"[ExtendedInfo] Trying TMDb trailers for {self.title_text}.")
         
         tmdb_videos = self.meta.get('videos', {}).get('results', [])
@@ -2114,9 +2095,7 @@ class ExtendedInfo(xbmcgui.WindowXMLDialog):
                 return 3
             primary_list.sort(key=smart_sort)
         
-        # =========================================================================
-        # PLAN B: Google YouTube API (in randul "YouTube Videos", mereu)
-        # =========================================================================
+        # PLAN B: Google YouTube API row.
         search_query = f"{self.title_text} {year} trailer"
         yt_results = get_youtube_search_results(search_query)
         
@@ -2146,9 +2125,7 @@ class ExtendedInfo(xbmcgui.WindowXMLDialog):
                 })
             secondary_list.extend(yt_list)
         
-        # =========================================================================
-        # PLAN C: YouTube search direct cu yt-dlp
-        # =========================================================================
+        # PLAN C: direct YouTube search via yt-dlp.
         if not primary_list and not secondary_list:
             log("[ExtendedInfo] No videos found. Trying YouTube search...")
             try:
@@ -2171,7 +2148,16 @@ class ExtendedInfo(xbmcgui.WindowXMLDialog):
         
         _imdb_item = imdb_trailer_item(self, primary_list, secondary_list)
         if _imdb_item:
-            primary_list.insert(0, _imdb_item)
+            _prepend_imdb = True
+            try:
+                from resources.lib.playback.trailer_player import get_trailer_mode
+                _prepend_imdb = get_trailer_mode() == 'imdb'
+            except Exception:
+                pass
+            if _prepend_imdb:
+                primary_list.insert(0, _imdb_item)
+            else:
+                primary_list.append(_imdb_item)
         self.fill_video_list(1150, primary_list)
         self.fill_video_list(350, secondary_list)
 
@@ -2320,8 +2306,7 @@ class ExtendedInfo(xbmcgui.WindowXMLDialog):
         # Log DEBUG pentru a verifica daca Status se seteaza
         log(f"UPDATE_UI: Title={title}, Status={status}, Budget={budget}")
 
-        # --- OPTIMIZARE: POPULARE LISTE IN FUNDAL (THREADING) ---
-        # Asta face ca fereastra sa apara INSTANT, iar listele se incarca imediat dupa.
+        # Background threading: window appears instantly, lists fill after.
         def populate_lists_worker():
             # 1. Colectie / Sezoane
             if self.media_type == 'movie' and self.collection_items:
@@ -2617,9 +2602,7 @@ class ExtendedInfo(xbmcgui.WindowXMLDialog):
     def onClick(self, controlId):
         # PLAY
         if controlId == 8:
-            # --- MODIFICARE: AM SCOS self.close() ---
-            # Fereastra ramane deschisa in spate. 
-            # Se va inchide automat DOAR daca alegi o optiune din meniu (via action_play_dialog)
+            # Window stays open behind; closes only on a menu choice.
             action_play_dialog(self.tmdb_id, self.media_type, title=self.title_text)
             
         # SETTINGS
@@ -3017,8 +3000,7 @@ def run_extended_info(tmdb_id, media_type='movie', clear_stack=True, season=None
     if clear_stack:
         NAVIGATION_STACK.clear()
     
-    # --- LOGICA DE RUTARE (ROUTING) ---
-    # Decidem ce fereastra punem prima in stiva
+    # Routing: decide which window goes first on the stack.
     
     if media_type == 'tv' and season is not None and episode is not None:
         # 1. E EPISOD -> Deschidem direct EpisodeInfo
@@ -3132,8 +3114,7 @@ def run_extended_info(tmdb_id, media_type='movie', clear_stack=True, season=None
                 next_type, next_data = wd.next_info
                 if next_type == 'youtube_play':
                     meta = getattr(wd, 'meta', {}) or {}
-                    # Sezonul TMDb nu are tagline/genuri: le completam din
-                    # serial, altfel trailerul pleaca fara motto+gen in OSD.
+                    # Season has no tagline/genres: fill from the show.
                     _tg, _gn = _show_tagline_genres(current.get('tv_id'))
                     if _tg and not meta.get('tagline'):
                         meta['tagline'] = _tg
