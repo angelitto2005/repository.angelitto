@@ -1736,11 +1736,6 @@ def _get_full_context_menu(tmdb_id, content_type, title='', is_in_favorites_view
                            'title': title, 'year': year}
         cm.append(('[B][COLOR FFCCCCFF]Search Detonate[/COLOR][/B]', f"Container.Update({plugin_url(det_params_dict)})"))
 
-    # Same entries as the TV interface (identical menu everywhere).
-    cm.extend(extra_context_items(tmdb_id, content_type, title, year=year,
-                                  season=season, episode=episode,
-                                  imdb_id=imdb_id))
-
     return cm
 
 def _process_movie_item(item, is_in_favorites_view=False, return_data=False, skip_details=False):

@@ -2028,9 +2028,43 @@ class TMDbPlayer(xbmc.Player):
         self.rollover_args = None
         self.rollover_triggered = False
         self.source_type = None
+        self._playing_token = '{}:{}'.format(id(self), time.time())
+
+    def _mark_own_playing(self):
+        try:
+            win = xbmcgui.Window(10000)
+            win.setProperty('tmdbmovies.playing_token', self._playing_token)
+            path = self.getPlayingFile() or ''
+            if path:
+                win.setProperty('tmdbmovies.playing_file', path)
+        except Exception:
+            pass
+
+    def _clear_own_playing(self, force=False):
+        try:
+            if not force:
+                try:
+                    still_playing = bool(self.isPlaying())
+                except Exception:
+                    still_playing = False
+                if still_playing:
+                    return
+            win = xbmcgui.Window(10000)
+            if win.getProperty('tmdbmovies.playing_token') == self._playing_token:
+                win.clearProperty('tmdbmovies.playing_token')
+                try:
+                    path = self.getPlayingFile() or ''
+                except Exception:
+                    path = ''
+                if (not path or
+                        win.getProperty('tmdbmovies.playing_file') == path):
+                    win.clearProperty('tmdbmovies.playing_file')
+        except Exception:
+            pass
 
     def onAVStarted(self):
         _av_started_event.set()
+        self._mark_own_playing()
         log("[PLAYER-CLASS] onAVStarted: Stream is playing stable.")
         self.playback_started = True
         self.playback_start_time = time.time()
@@ -2052,6 +2086,7 @@ class TMDbPlayer(xbmc.Player):
 
     def onPlayBackError(self):
         log("[PLAYER-CLASS] onPlayBackError: Playback failed to start.")
+        self._clear_own_playing(force=True)
         # Inchidem imediat dialogul de eroare Kodi INAINTE de rollover
         xbmc.executebuiltin('Dialog.Close(okdialog,true)')
         xbmc.executebuiltin('Dialog.Close(yesnodialog,true)')
@@ -2145,10 +2180,12 @@ class TMDbPlayer(xbmc.Player):
 
     def onPlayBackStopped(self):
         log(f"[PLAYER-CLASS] onPlayBackStopped called")
+        self._clear_own_playing(force=True)
         self.user_stopped = True
 
     def onPlayBackEnded(self):
         log("[PLAYER-CLASS] onPlayBackEnded called")
+        self._clear_own_playing(force=True)
         self.watched_marked = True
         # Nu facem nimic aici - monitorul se ocupa
 
@@ -3063,6 +3100,8 @@ def start_playback_monitor(player_instance, dialog=None):
                 'tmdbmovies.count_720p', 'tmdbmovies.count_sd', 'tmdbmovies.has_ro_sub', 'tmdbmovies.sub_text_label',
             ]
             for prop in props_to_clear: win.clearProperty(prop)
+            if hasattr(player_instance, '_clear_own_playing'):
+                player_instance._clear_own_playing()
         except Exception as e:
             log(f"[PLAYER-MONITOR] Error clearing properties: {e}")
         try:
@@ -3724,6 +3763,11 @@ def start_playback_monitor(player_instance, dialog=None):
             try:
                 from resources.lib.core.cache import set_playback_active as _spa1
                 _spa1(False)
+            except Exception:
+                pass
+            try:
+                if hasattr(player_instance, '_clear_own_playing'):
+                    player_instance._clear_own_playing()
             except Exception:
                 pass
             _monitor_release(_claim_token)
@@ -5499,10 +5543,6 @@ def list_sources(params):
                 rows.append(fmt_row(label, color, d))
         return "[CR]".join(rows)
 
-    if dialog is None and cached_streams is not None and not providers_to_scan and not _pack_stream:
-        _open_scan_dialog()
-        _set_dialog_artwork()
-
     if cached_streams is None or providers_to_scan:
         ids = get_external_ids(c_type, tmdb_id)
         imdb_id = ids.get('imdb_id')
@@ -5517,9 +5557,8 @@ def list_sources(params):
         target_list = providers_to_scan if cached_streams is not None else None
         final_target = [p for p in target_list if p in active_providers] if target_list else active_providers
 
-        _open_scan_dialog()
-
-        # Fetch artwork for the dialog (devreme, ca Kodi sa aiba timp sa pre-cache-uiasca imaginile)
+        # Set artwork before opening the scan window so it starts with fanart,
+        # not black while the metadata is fetched.
         fanart_url = None
         poster_url = None
         clearlogo_url = None
@@ -5544,6 +5583,7 @@ def list_sources(params):
                     li = xbmcgui.ListItem(path=img, offscreen=True)
                     li.setArt({'fanart': img, 'thumb': img})
         except: pass
+        _open_scan_dialog()
         win.setProperty('tmdbmovies.scanning_mode', 'true')
         scan_canceled = threading.Event()
         scan_done = threading.Event()
@@ -5724,10 +5764,6 @@ def list_sources(params):
         try: xbmcplugin.setResolvedUrl(_current_handle(), False, xbmcgui.ListItem())
         except: pass
         return
-
-    if dialog is None:
-        _open_scan_dialog()
-        _set_dialog_artwork()
 
     # Display filter; re-sort only when the option changed.
     all_streams_count = len(streams)

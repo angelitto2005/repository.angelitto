@@ -859,14 +859,21 @@ def _open_tv_ui(handle):
         return
     if target == 'busy':
         return
-    try:
-        if handle and handle > 0:
-            xbmcplugin.endOfDirectory(handle, succeeded=True, cacheToDisc=False)
-    except Exception:
-        pass
-    if target == 'classic':
-        # Nothing to do: the 'closed' path handles the rerun.
+    if handle and handle > 0:
+        # TV was opened as a directory: draw the classic root in this handle.
+        try:
+            xbmcgui.Window(10000).clearProperty('tmdbmovies_tv_closed')
+        except Exception:
+            pass
+        try:
+            from resources.lib.lists import menus
+            build_fast_menu(menus.root_menu(), no_cache=True)
+        except Exception as e:
+            xbmc.log('[TMDb Movies] classic restore failed: %s' % e,
+                     xbmc.LOGERROR)
         return
+    # Generic call: the classic root is still behind the window, just reveal it.
+    return
 
 
 def run_plugin():

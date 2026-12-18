@@ -124,13 +124,18 @@ def build(entry, tab_url=''):
             return []
         tmdb_id = ''
 
-    from resources.lib.api.tmdb_api import _get_full_context_menu
+    from resources.lib.api.tmdb_api import (
+        _get_full_context_menu, extra_context_items)
     favorites_view = 'favorit' in (tab_url or '').lower()
-    # Same entries the classic lists show (built by _get_full_context_menu).
-    cm = _get_full_context_menu(
+    # Classic menu entries from _get_full_context_menu; the library/INFO/
+    # trailers entries are added here for the TV interface only.
+    cm = list(_get_full_context_menu(
         tmdb_id, content_type, title, favorites_view, year=year,
         season=season, episode=episode, imdb_id=imdb_id,
-        ep_name=ep_name, premiered=premiered)
+        ep_name=ep_name, premiered=premiered) or [])
+    cm.extend(extra_context_items(
+        tmdb_id, content_type, title, year=year,
+        season=season, episode=episode, imdb_id=imdb_id))
 
     items = [{'label': label, 'action': action} for label, action in cm]
     if content_type == 'episode' and season and episode and tmdb_id.isdigit():

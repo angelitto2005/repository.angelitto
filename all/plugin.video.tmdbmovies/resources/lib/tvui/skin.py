@@ -277,7 +277,7 @@ def _forcolors(text):
                   flags=re.S)
 
 
-def render(template, fonts, media, lang=None):
+def render(template, fonts, media, lang=None, icon=''):
     includes = {}
 
     def extract(match):
@@ -293,6 +293,8 @@ def render(template, fonts, media, lang=None):
     text = _forcolors(text)
     media = media.replace('\\', '/')
     text = text.replace('@media@', media)
+    if icon:
+        text = text.replace('@icon@', icon.replace('\\', '/'))
     hint = TRAILER_HINTS.get(lang or _interface_language(),
                              TRAILER_HINTS['en'])
     return text.replace('@trailer_hint@', hint)
@@ -349,7 +351,8 @@ def prepare():
         with open(template, 'r', encoding='utf-8') as handle:
             text = handle.read()
         with open(os.path.join(target, name), 'w', encoding='utf-8') as handle:
-            handle.write(render(text, fonts, MEDIA, lang))
+            handle.write(render(text, fonts, MEDIA, lang,
+                                os.path.join(ADDON_PATH, 'icon.png')))
     if any(value != FALLBACK for value in fonts.values()):
         try:
             with open(key_path, 'w', encoding='utf-8') as handle:

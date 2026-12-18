@@ -634,10 +634,14 @@ def tab_item(title, active):
     return li
 
 
-def rail_item(title, icon, current=False):
+def rail_item(title, icon, current=False, now_playing=False, entry_id=''):
     li = xbmcgui.ListItem(title)
     if icon:
         li.setArt({'icon': icon, 'thumb': icon})
     if current:
         li.setProperty('current', '1')
+    if now_playing:
+        li.setProperty('now_playing', '1')
+    if entry_id:
+        li.setProperty('id', str(entry_id))
     return li

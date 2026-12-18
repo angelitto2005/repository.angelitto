@@ -67,7 +67,6 @@ def open_window(tv_only=False, close_busy=False):
                 'Dialog.Close(busydialognocancel,true)', True)
         window.doModal()
         target = window.leave_target
-        window.close()
         del window
         return target
     except Exception:

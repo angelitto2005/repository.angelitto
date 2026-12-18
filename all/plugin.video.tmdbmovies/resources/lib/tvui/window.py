@@ -94,6 +94,10 @@ class TVWindow(xbmcgui.WindowXML):
         self._info_return_row = False
         self._return_to_row = False
         self._playing_now = False
+        self._now_playing = False
+        self._tv_play_own = False
+        self._tv_play_pending = False
+        self._tv_play_pending_until = 0.0
         self._trailer_play = False
         self._trailer_playing = False
         self._row_base = 0
@@ -165,6 +169,13 @@ class TVWindow(xbmcgui.WindowXML):
             self.setProperty('focus.color', key)
         except Exception:
             pass
+        try:
+            # The color itself, for controls that cannot be drawn once per
+            # colour (the now playing bars' tint).
+            self.setProperty('focus.colorhex',
+                             skin.FOCUS_COLORS.get(key, 'FFFFFFFF'))
+        except Exception:
+            pass
 
     def onInit(self):  # noqa: N802
         try:
@@ -177,6 +188,7 @@ class TVWindow(xbmcgui.WindowXML):
             log('oninit re-show, repaint')
             self._beat(True)
             try:
+                self._show_now_playing()
                 self._show_screen()
                 if ((self._prev_focus in (ROW, ROW_WIDE)
                      or self._preview_on)
@@ -206,6 +218,7 @@ class TVWindow(xbmcgui.WindowXML):
             self._restore_home_cache()
             self.stack = [self.home]
             self.entries = model.rail_entries()
+            self._show_now_playing(refill=False)
             self._fill_rail()
             self._show_screen()
             self._prev_focus = TABS
@@ -283,6 +296,9 @@ class TVWindow(xbmcgui.WindowXML):
                 pass
             self._abandon_url = ''
             self._abandon_until = 0.0
+        self._tv_play_own = False
+        self._tv_play_pending = False
+        self._now_playing = False
         self._alive = False
         self._stop.set()
 
@@ -314,18 +330,97 @@ class TVWindow(xbmcgui.WindowXML):
     def screen(self):
         return self.stack[-1] if self.stack else None
 
+    def _rail_entries(self):
+        if not self._now_playing:
+            return self.entries
+        now = {
+            'id': 'now_playing',
+            'title': 'Now Playing',
+            'icon': '',
+            'kind': 'now_playing',
+            'now_playing': True,
+        }
+        return [now] + list(self.entries)
+
+    def _remember_playing_file(self):
+        try:
+            path = xbmc.Player().getPlayingFile() or ''
+            if path:
+                xbmcgui.Window(10000).setProperty(
+                    'tmdbmovies.tv_playing_file', path)
+        except Exception:
+            pass
+
+    def _own_playback_active(self, playing=None):
+        try:
+            if playing is None:
+                playing = xbmc.Player().isPlaying()
+        except Exception:
+            playing = False
+        if not playing:
+            return False
+        if self._tv_play_own:
+            return True
+        try:
+            props = xbmcgui.Window(10000)
+            path = xbmc.Player().getPlayingFile() or ''
+            if path:
+                for key in ('tmdbmovies.tv_playing_file',
+                            'tmdbmovies.playing_file'):
+                    if props.getProperty(key) == path:
+                        return True
+                return False
+            return bool(props.getProperty('tmdbmovies.playing_token'))
+        except Exception:
+            return False
+
+    def _show_now_playing(self, refill=True):
+        playing = self._own_playback_active()
+        try:
+            self.setProperty('now.playing', '1' if playing else '')
+        except Exception:
+            pass
+        if playing == self._now_playing:
+            return
+        self._now_playing = playing
+        if refill and self._alive and self.entries:
+            try:
+                self._fill_rail()
+            except Exception:
+                log('now playing rail: ' + traceback.format_exc(),
+                    xbmc.LOGERROR)
+
     def _fill_rail(self):
+        entries = self._rail_entries()
+        keep_id = ''
+        try:
+            focus = self.getFocusId()
+        except Exception:
+            focus = 0
+        if focus in (RAIL, RAIL_OPEN):
+            try:
+                item = self.getControl(focus).getSelectedItem()
+                if item is not None:
+                    keep_id = item.getProperty('id') or ''
+            except Exception:
+                keep_id = ''
+        wanted = self.current_id
+        if keep_id and any(entry['id'] == keep_id for entry in entries):
+            wanted = keep_id
         selected = 0
-        for index, entry in enumerate(self.entries):
-            if entry['id'] == self.current_id:
+        for index, entry in enumerate(entries):
+            if entry['id'] == wanted:
                 selected = index
+                break
         for control_id in (RAIL, RAIL_OPEN):
             control = self.getControl(control_id)
             control.reset()
-            for entry in self.entries:
+            for entry in entries:
                 control.addItem(tiles.rail_item(
                     entry['title'], entry.get('icon'),
-                    entry['id'] == self.current_id))
+                    entry['id'] == self.current_id,
+                    bool(entry.get('now_playing')),
+                    entry['id']))
             spacer = xbmcgui.ListItem('')
             spacer.setProperty('spacer', '1')
             control.addItem(spacer)
@@ -2266,6 +2361,7 @@ class TVWindow(xbmcgui.WindowXML):
             except Exception:
                 pass
             self._tick_player()
+            self._show_now_playing()
             screen = self.screen
             try:
                 selected = self.getControl(TABS).getSelectedPosition()
@@ -2297,7 +2393,8 @@ class TVWindow(xbmcgui.WindowXML):
             if tab.stale:
                 self._reload_current()
             if (self._focus_row_pending
-                    and (not self._playing_now or self._preview_on)
+                    and (not self._playing_now or self._preview_on
+                         or self._now_playing)
                     and self._window_active()):
                 try:
                     if self.getControl(self._row_id).size() > 0:
@@ -2398,6 +2495,13 @@ class TVWindow(xbmcgui.WindowXML):
         except Exception:
             playing = False
         self._playing_now = playing
+        if playing and self._tv_play_pending:
+            self._tv_play_pending = False
+            self._tv_play_own = True
+            self._remember_playing_file()
+        if (self._tv_play_pending
+                and time.time() > self._tv_play_pending_until):
+            self._tv_play_pending = False
         if (playing and not self._preview_on and self._abandon_url
                 and time.time() < self._abandon_until):
             # Late-opening abandoned preview: cut it here.
@@ -2506,6 +2610,14 @@ class TVWindow(xbmcgui.WindowXML):
             self._trailer_play = False
         elif not playing and self._was_playing and not self._preview_on:
             if time.time() - self._playing_since > 3.0:
+                self._tv_play_own = False
+                try:
+                    win = xbmcgui.Window(10000)
+                    win.clearProperty('tmdbmovies.tv_playing_file')
+                    win.clearProperty('tmdbmovies.playing_file')
+                    win.clearProperty('tmdbmovies.playing_token')
+                except Exception:
+                    pass
                 if self._trailer_playing:
                     # Trailer stop: keep rows, only restore focus.
                     if (self._return_to_row
@@ -2565,10 +2677,14 @@ class TVWindow(xbmcgui.WindowXML):
             self._busy_state = None
 
     def _open_rail(self, index):
-        if not (0 <= index < len(self.entries)):
+        entries = self._rail_entries()
+        if not (0 <= index < len(entries)):
+            return
+        entry = entries[index]
+        if entry.get('kind') == 'now_playing':
+            self._resume_player()
             return
         with self._ui_lock:
-            entry = self.entries[index]
             if entry.get('kind') == 'home':
                 self.stack = [self.home]
                 self.current_id = 'home'
@@ -2727,6 +2843,10 @@ class TVWindow(xbmcgui.WindowXML):
             if tab is not None and tab.history:
                 self._page(-1)
                 return
+            if len(self.stack) <= 1:
+                # Root list: open the left rail menu first, as in tmdbm.trailers.
+                self.setFocusId(RAIL)
+                return
             if screen and len(screen.tabs) > 1:
                 self.setFocusId(TABS)
                 return
@@ -2743,12 +2863,23 @@ class TVWindow(xbmcgui.WindowXML):
                 self._focus_row_pending = True
                 self._show_screen()
                 return
+        if focus not in (RAIL, RAIL_OPEN):
+            # Anywhere else on the root screen: Back opens the rail next.
+            self.setFocusId(RAIL)
+            return
         self._leave()
 
     def _leave(self):
-        # Leaving returns to the classic menu, not Kodi Home.
-        self.leave_target = 'classic'
+        # Close only: the classic root stays on screen behind the TV window.
+        self.leave_target = None
         self.close()
+
+    def _resume_player(self):
+        try:
+            if xbmc.Player().isPlaying():
+                xbmc.executebuiltin('ActivateWindow(fullscreenvideo)')
+        except Exception:
+            pass
 
     def _play(self, url):
         # Clear any resolving preview so it cannot take over or mute this play.
@@ -2809,8 +2940,22 @@ class TVWindow(xbmcgui.WindowXML):
             wait = self._preview_quiet_until - time.time()
             if wait > 0:
                 time.sleep(min(wait, 2.0))
-            xbmc.executebuiltin(
-                'PlayMedia("{}")'.format(url.replace('"', '%22')))
+            self._tv_play_own = False
+            self._tv_play_pending = True
+            self._tv_play_pending_until = time.time() + 60.0
+            mode = ''
+            try:
+                mode = dict(parse_qsl(urlsplit(url).query)).get('mode') or ''
+            except Exception:
+                mode = ''
+            if mode in ('sources', 'tmdb_resolve'):
+                # RunPlugin opens the sources window directly, without Kodi's
+                # PlayMedia busy spinner (the classic list does the same).
+                xbmc.executebuiltin(
+                    'RunPlugin("{}")'.format(url.replace('"', '%22')))
+            else:
+                xbmc.executebuiltin(
+                    'PlayMedia("{}")'.format(url.replace('"', '%22')))
         finally:
             if locked:
                 self._preview_serial.release()

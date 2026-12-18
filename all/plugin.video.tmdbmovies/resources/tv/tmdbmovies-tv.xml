@@ -6,6 +6,11 @@
         <top>0</top>
     </coordinates>
     <controls>
+        <control type="videowindow">
+            <width>1920</width>
+            <height>1080</height>
+            <visible>String.IsEqual(Window.Property(now.playing),1) + !String.IsEqual(Window.Property(hero.trailer),1)</visible>
+        </control>
         <control type="image">
             <width>1920</width>
             <height>1080</height>
@@ -725,6 +730,13 @@
                        tween="cubic" easing="out">Visible</animation>
             <texture colordiffuse="FF0F1626">@media@/white.png</texture>
         </control>
+        <control type="image">
+            <left>20</left>
+            <top>34</top>
+            <width>56</width>
+            <height>56</height>
+            <texture diffuse="@media@/rounded.png">@icon@</texture>
+        </control>
         <control type="list" id="100">
             <left>0</left>
             <top>140</top>
@@ -742,7 +754,7 @@
                     <width>48</width>
                     <height>48</height>
                     <aspectratio>keep</aspectratio>
-                    <visible>!Control.HasFocus(100) + !Control.HasFocus(101)</visible>
+                    <visible>!Control.HasFocus(100) + !Control.HasFocus(101) + !String.IsEqual(ListItem.Property(now_playing),1)</visible>
                     <texture>$INFO[ListItem.Art(icon)]</texture>
                 </control>
                 <control type="image">
@@ -753,6 +765,7 @@
                     <visible>!Control.HasFocus(100) + !Control.HasFocus(101) + String.IsEqual(ListItem.Property(current),1)</visible>
                     <texture colordiffuse="FFE8EDF6">@media@/white.png</texture>
                 </control>
+                @include:rail_now_playing@
             </itemlayout>
             <focusedlayout width="440" height="84">
                 <control type="image">
@@ -761,7 +774,7 @@
                     <width>48</width>
                     <height>48</height>
                     <aspectratio>keep</aspectratio>
-                    <visible>!Control.HasFocus(100) + !Control.HasFocus(101)</visible>
+                    <visible>!Control.HasFocus(100) + !Control.HasFocus(101) + !String.IsEqual(ListItem.Property(now_playing),1)</visible>
                     <texture>$INFO[ListItem.Art(icon)]</texture>
                 </control>
                 <control type="image">
@@ -772,6 +785,7 @@
                     <visible>!Control.HasFocus(100) + !Control.HasFocus(101) + String.IsEqual(ListItem.Property(current),1)</visible>
                     <texture colordiffuse="FFE8EDF6">@media@/white.png</texture>
                 </control>
+                @include:rail_now_playing@
             </focusedlayout>
         </control>
 
@@ -787,6 +801,7 @@
             <visible>Control.HasFocus(100) | Control.HasFocus(101)</visible>
             <itemlayout width="440" height="84">
                 @include:rail_closed_layout@
+                @include:rail_now_playing@
                 <control type="label">
                     <left>100</left>
                     <top>0</top>
@@ -808,6 +823,7 @@
                     <texture border="16" colordiffuse="FF2A3A5C">@media@/rounded.png</texture>
                 </control>
                 @include:rail_closed_layout@
+                @include:rail_now_playing@
                 <control type="label">
                     <left>100</left>
                     <top>0</top>
@@ -1567,6 +1583,7 @@
             <width>48</width>
             <height>48</height>
             <aspectratio>keep</aspectratio>
+            <visible>!String.IsEqual(ListItem.Property(now_playing),1)</visible>
             <texture>$INFO[ListItem.Art(icon)]</texture>
         </control>
         <control type="image">
@@ -1576,6 +1593,52 @@
             <height>40</height>
             <visible>String.IsEqual(ListItem.Property(current),1)</visible>
             <texture colordiffuse="FFE8EDF6">@media@/white.png</texture>
+        </control>
+    </include>
+
+    <include name="rail_now_playing">
+        <control type="group">
+            <left>24</left>
+            <top>18</top>
+            <width>48</width>
+            <height>48</height>
+            <visible>String.IsEqual(ListItem.Property(now_playing),1)</visible>
+            <control type="image">
+                <left>1</left>
+                <top>7</top>
+                <width>7</width>
+                <height>34</height>
+                <texture colordiffuse="$INFO[Window.Property(focus.colorhex)]">@media@/np_bar_white.png</texture>
+                <animation effect="zoom" start="100,20" end="100,100" center="auto" time="520" delay="0" tween="sine"
+                           easing="inout" pulse="true" condition="true">Conditional</animation>
+            </control>
+            <control type="image">
+                <left>14</left>
+                <top>7</top>
+                <width>7</width>
+                <height>34</height>
+                <texture colordiffuse="$INFO[Window.Property(focus.colorhex)]">@media@/np_bar_white.png</texture>
+                <animation effect="zoom" start="100,20" end="100,100" center="auto" time="700" delay="120" tween="sine"
+                           easing="inout" pulse="true" condition="true">Conditional</animation>
+            </control>
+            <control type="image">
+                <left>27</left>
+                <top>7</top>
+                <width>7</width>
+                <height>34</height>
+                <texture colordiffuse="$INFO[Window.Property(focus.colorhex)]">@media@/np_bar_white.png</texture>
+                <animation effect="zoom" start="100,20" end="100,100" center="auto" time="580" delay="240" tween="sine"
+                           easing="inout" pulse="true" condition="true">Conditional</animation>
+            </control>
+            <control type="image">
+                <left>40</left>
+                <top>7</top>
+                <width>7</width>
+                <height>34</height>
+                <texture colordiffuse="$INFO[Window.Property(focus.colorhex)]">@media@/np_bar_white.png</texture>
+                <animation effect="zoom" start="100,20" end="100,100" center="auto" time="640" delay="60" tween="sine"
+                           easing="inout" pulse="true" condition="true">Conditional</animation>
+            </control>
         </control>
     </include>
 </window>

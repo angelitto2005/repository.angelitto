@@ -1,3 +1,6 @@
+1.1.386
+- Small Improvements to the TV Interface
+
 1.1.385
 - New optional TV Interface opened from the main menu (Home rows, provider tabs, seasons and episodes, search, context menu); the classic interface stays unchanged. It includes far more changes and fixes than can be listed here.
 - Drop Show now updates the local hidden list immediately, so a dropped show leaves Up Next right away instead of only after Smart Sync.
