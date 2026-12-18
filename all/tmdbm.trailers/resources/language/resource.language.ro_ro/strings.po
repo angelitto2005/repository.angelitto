@@ -1308,3 +1308,19 @@ msgstr "Cand audio-ul original al clipului este deja in limba preferata pentru s
 msgctxt "#32654"
 msgid "Now playing"
 msgstr "Se redă acum"
+
+msgctxt "#32655"
+msgid "%s likes"
+msgstr "%s aprecieri"
+
+msgctxt "#32656"
+msgid "%d replies"
+msgstr "%d răspunsuri"
+
+msgctxt "#32657"
+msgid "1 reply"
+msgstr "1 răspuns"
+
+msgctxt "#32659"
+msgid "No replies"
+msgstr "Niciun răspuns"

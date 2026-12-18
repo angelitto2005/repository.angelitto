@@ -1308,3 +1308,19 @@ msgstr "When the clip's original audio is already in the preferred subtitle lang
 msgctxt "#32654"
 msgid "Now playing"
 msgstr "Now playing"
+
+msgctxt "#32655"
+msgid "%s likes"
+msgstr "%s likes"
+
+msgctxt "#32656"
+msgid "%d replies"
+msgstr "%d replies"
+
+msgctxt "#32657"
+msgid "1 reply"
+msgstr "1 reply"
+
+msgctxt "#32659"
+msgid "No replies"
+msgstr "No replies"

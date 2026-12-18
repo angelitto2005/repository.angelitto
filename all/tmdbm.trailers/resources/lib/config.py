@@ -664,6 +664,20 @@ def _load_lang_pack(code):
     return pack
 
 
+def ui_language():
+    """Effective add-on UI language, like T() picks it ('auto' follows Kodi)."""
+    code = str(get_setting('ui_language', '') or '').strip().lower()
+    if code in _LANG_CODES:
+        return code
+    try:
+        code = str(xbmc.getLanguage(xbmc.ISO_639_1) or '').strip().lower()
+    except Exception:
+        code = ''
+    if code in _LANG_CODES:
+        return code
+    return 'en'
+
+
 def T(string_id):
     try:
         code = str(get_setting('ui_language', '') or '').strip().lower()

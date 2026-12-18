@@ -1259,21 +1259,54 @@ def _comments_order():
     return comments.NEWEST if value.strip() == '1' else comments.TOP
 
 
+def replies_label(count):
+    """'1 reply' or '5 replies', as the YouTube add-on says."""
+    try:
+        count = max(0, int(count or 0))
+    except (TypeError, ValueError):
+        count = 0
+    if count == 1:
+        return config.T(32657) or '1 reply'
+    return (config.T(32656) or '%d replies') % count
+
+
+def comment_details(comment):
+    """'149 likes • 3 days ago (edited) • 5 replies', leaving out
+    what a comment has not got, like the YouTube add-on."""
+    likes = str(comment.get('likes') or '').strip()
+    published = str(comment.get('published') or '').strip()
+    try:
+        replies = int(comment.get('replies') or 0)
+    except (TypeError, ValueError):
+        replies = 0
+    sep = '[COLOR FF8C97AD] • [/COLOR]'
+    parts = []
+    if likes:
+        parts.append('[COLOR FFFFD700]{}[/COLOR]'.format(
+            (config.T(32655) or '%s likes') % likes))
+    if published:
+        parts.append('[COLOR FF7ED6FF]{}[/COLOR]'.format(published))
+    if replies:
+        parts.append('[COLOR FF00CED1]{}[/COLOR]'.format(
+            replies_label(replies)))
+    return sep.join(parts)
+
+
 def _comment_item(comment, thumb=''):
     author = lists.clean_title(comment.get('author') or '')
     text = lists.clean_title(comment.get('text') or '', single_line=False)
-    head = [part for part in (author,
-                             comment.get('published') or '',
-                             comment.get('likes') or '') if part]
-    meta = ' • '.join(part for part in (comment.get('published') or '',
-                                       comment.get('likes') or '') if part)
+    details = comment_details(comment)
+    head = ' • '.join(part for part in (author, details) if part)
     return {
         'kind': 'comment',
         'title': author,
         'thumb': thumb,
-        'meta': meta,
+        'meta': details,
+        'meta_color': details,
         'plot': text,
-        'comment_head': ' • '.join(head),
+        'comment_author': author,
+        'comment_meta': details,
+        'comment_head': head,
         'comment_text': text,
         'comment_thumb': comment.get('thumb') or '',
         'payload': dict(comment),
@@ -1295,15 +1328,23 @@ def _sort_item(order, active, thumb=''):
 
 
 class CommentsScreen(Screen):
-    """A video's comments, four to a row, the next page loading near the end."""
+    """A video's comments (or one comment's replies), four to a row, the
+    next page loading near the end. A replies page starts with the comment
+    replied to on a row of its own."""
 
-    def __init__(self, title, video_id, thumb=''):
+    def __init__(self, title, video_id, thumb='', token=None, parent_id=''):
         super().__init__(title)
         self.video_id = video_id
         self.thumb = thumb
         self.order = _comments_order()
+        self._root_token = token
+        self.parent_id = parent_id
         self._token = None
         self._more = True
+
+    @property
+    def is_replies(self):
+        return bool(self._root_token)
 
     def set_order(self, order):
         """Switch Top / Newest from the buttons, and keep it for next time."""
@@ -1316,19 +1357,48 @@ class CommentsScreen(Screen):
             pass
         self.open()
 
+    def refresh(self):
+        """Coming back from a comment's replies keeps the loaded comments."""
+        return self
+
+    def _heading_item(self, found):
+        if not self.is_replies or not found:
+            return None
+        if self.parent_id and found[0].get('id') != self.parent_id:
+            return None
+        parent = _comment_item(found.pop(0), self.thumb)
+        parent['heading'] = True
+        return parent
+
     def open(self):
         self.rows = []
         self.message = ''
         self._token = None
         self._more = True
         try:
-            found, token = comments.comments_page(self.video_id, self.order)
+            if self.is_replies:
+                found, token = comments.comments_page(
+                    self.video_id, token=self._root_token)
+            else:
+                found, token = comments.comments_page(
+                    self.video_id, self.order)
         except Exception as exc:
             config.log('TV UI comments failed: {}'.format(exc))
             found, token = [], None
         self._token = token
         self._more = bool(token)
+        heading = self._heading_item(found)
         items = [_comment_item(comment, self.thumb) for comment in found]
+        if self.is_replies:
+            rows = []
+            if heading:
+                rows.append(Row('', [heading]))
+            if items:
+                rows.extend(grid_rows('', items))
+            self.rows = rows
+            if not items and not heading:
+                self.message = config.T(32659) or 'No replies'
+            return self
         if items:
             first = Row('', [_sort_item('top', self.order, self.thumb),
                              _sort_item('newest', self.order, self.thumb)])
@@ -1353,6 +1423,9 @@ class CommentsScreen(Screen):
             return
         self._token = token
         self._more = bool(token)
+        if self.is_replies and self.parent_id:
+            found = [comment for comment in found
+                     if comment.get('id') != self.parent_id]
         items = [_comment_item(comment, self.thumb) for comment in found]
         if items:
             self.rows.extend(grid_rows('', items))

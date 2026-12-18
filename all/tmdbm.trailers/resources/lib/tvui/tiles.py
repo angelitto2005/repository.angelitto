@@ -82,6 +82,7 @@ def season_tile(item):
 
 def rail_item(entry):
     li = xbmcgui.ListItem(lists.clean_title(entry['title']))
+    li.setProperty('rail_id', str(entry.get('id') or ''))
     if entry.get('now_playing'):
         li.setProperty('now_playing', '1')
     if entry.get('avatar'):
@@ -97,7 +98,10 @@ def comment_tile(item):
     li = xbmcgui.ListItem(item.get('title') or '')
     li.setLabel2(item.get('meta') or '')
     li.setProperty('comment_tile', '1')
+    li.setProperty('meta_color', item.get('meta_color') or item.get('comment_meta') or '')
     li.setProperty('comment_head', item.get('comment_head') or '')
+    li.setProperty('comment_author', item.get('comment_author') or '')
+    li.setProperty('comment_meta', item.get('comment_meta') or '')
     li.setProperty('comment_text', item.get('comment_text') or '')
     li.setProperty('comment_thumb', item.get('comment_thumb') or '')
     li.setProperty('plot', item.get('plot') or '')

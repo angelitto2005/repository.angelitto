@@ -28,6 +28,7 @@ ROLES = {
     'row_title': (33, True),
     'tile_title': (25, False),
     'tile_meta': (25, False),
+    'tile_meta_bold': (25, True),
     'rail': (30, False),
     'badge': (20, True),
 }

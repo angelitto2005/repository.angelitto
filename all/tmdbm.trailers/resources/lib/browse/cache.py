@@ -278,7 +278,7 @@ class FunctionCache:
         return wrap
 
     def cache_function(self, limit, limit_mode=MINUTES, stale=False,
-                       stale_max_hours=6):
+                       stale_max_hours=72):
 
         """
         Uses pickle to cache a function's returned result. Limit is in seconds, limit_mode is the multiplier
@@ -288,6 +288,8 @@ class FunctionCache:
         on disk right away and refresh it behind the listing, so opening a
         listing never waits on YouTube once it has been seen
         :param stale_max_hours: int - never serve a copy older than this
+        (three days by default: category pages open at once while the refresh
+        runs behind them, even days after they were last visited)
         :return: bytes
         """
 

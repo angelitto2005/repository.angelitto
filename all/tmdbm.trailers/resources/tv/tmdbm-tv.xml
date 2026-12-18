@@ -147,7 +147,7 @@
                 <control type="group">
                     <animation effect="zoom" start="100" end="103" center="204,119"
                                time="150" tween="cubic" easing="out"
-                               condition="Control.HasFocus(200)">Conditional</animation>
+                               condition="Control.HasFocus(200) + !String.IsEqual(ListItem.Property(comment_tile),1)">Conditional</animation>
                     @include:tile_layout@
                     @forcolors@
                     <control type="image">
@@ -197,7 +197,7 @@
                     <top>279</top>
                     <width>368</width>
                     <height>32</height>
-                    <font>@font:tile_meta@</font>
+                    <font>@font:tile_meta_bold@</font>
                     <visible>Control.HasFocus(200)</visible>
                     <textcolor>FF8C97AD</textcolor>
                     <scroll>true</scroll>
@@ -208,7 +208,7 @@
                     <top>279</top>
                     <width>368</width>
                     <height>32</height>
-                    <font>@font:tile_meta@</font>
+                    <font>@font:tile_meta_bold@</font>
                     <visible>!Control.HasFocus(200)</visible>
                     <textcolor>FF8C97AD</textcolor>
                     <scroll>false</scroll>
@@ -344,7 +344,7 @@
                     <top>22</top>
                     <width>6</width>
                     <height>40</height>
-                    <visible>!Control.HasFocus(100) + !Control.HasFocus(101) + String.IsEqual(ListItem.Property(current),1)</visible>
+                    <visible>!Control.HasFocus(100) + !Control.HasFocus(101) + String.IsEqual(ListItem.Property(rail_id),Window.Property(rail.current))</visible>
                     <texture colordiffuse="FF3D8BFF">@media@/white.png</texture>
                 </control>
                 @include:rail_now_playing@
@@ -372,7 +372,7 @@
                     <top>22</top>
                     <width>6</width>
                     <height>40</height>
-                    <visible>!Control.HasFocus(100) + !Control.HasFocus(101) + String.IsEqual(ListItem.Property(current),1)</visible>
+                    <visible>!Control.HasFocus(100) + !Control.HasFocus(101) + String.IsEqual(ListItem.Property(rail_id),Window.Property(rail.current))</visible>
                     <texture colordiffuse="FF3D8BFF">@media@/white.png</texture>
                 </control>
                 @include:rail_now_playing@
@@ -427,14 +427,14 @@
             <visible>!String.IsEmpty(Window.Property(busy))</visible>
             <animation effect="fade" start="0" end="100" time="200" delay="250">Visible</animation>
             <control type="image">
-                <left>1786</left>
+                <left>1726</left>
                 <top>28</top>
-                <width>110</width>
+                <width>170</width>
                 <height>44</height>
                 <texture border="16" colordiffuse="E6101626">@media@/rounded.png</texture>
             </control>
             <control type="image">
-                <left>1800</left>
+                <left>1740</left>
                 <top>39</top>
                 <width>22</width>
                 <height>22</height>
@@ -443,9 +443,9 @@
                 <animation effect="rotate" end="360" center="auto" time="1000" loop="true" reversible="false" condition="true">Conditional</animation>
             </control>
             <control type="label">
-                <left>1832</left>
+                <left>1772</left>
                 <top>28</top>
-                <width>50</width>
+                <width>110</width>
                 <height>44</height>
                 <font>@font:tile_meta@</font>
                 <align>left</align>
@@ -560,19 +560,29 @@
             </control>
             <control type="label">
                 <left>96</left>
-                <top>32</top>
+                <top>24</top>
                 <width>276</width>
-                <height>48</height>
+                <height>30</height>
                 <font>@font:tile_meta@</font>
                 <aligny>center</aligny>
                 <textcolor>FF00CED1</textcolor>
-                <label>$INFO[ListItem.Property(comment_head)]</label>
+                <label>$INFO[ListItem.Property(comment_author)]</label>
+            </control>
+            <control type="label">
+                <left>96</left>
+                <top>54</top>
+                <width>276</width>
+                <height>44</height>
+                <font>@font:tile_meta@</font>
+                <textcolor>FFFFFFFF</textcolor>
+                <wrapmultiline>true</wrapmultiline>
+                <label>$INFO[ListItem.Property(comment_meta)]</label>
             </control>
             <control type="textbox">
                 <left>36</left>
-                <top>92</top>
+                <top>104</top>
                 <width>336</width>
-                <height>116</height>
+                <height>104</height>
                 <font>@font:tile_title@</font>
                 <textcolor>FFE6EAF2</textcolor>
                 <label>$INFO[ListItem.Property(comment_text)]</label>
@@ -602,7 +612,7 @@
             <top>22</top>
             <width>6</width>
             <height>40</height>
-            <visible>String.IsEqual(ListItem.Property(current),1)</visible>
+            <visible>String.IsEqual(ListItem.Property(rail_id),Window.Property(rail.current))</visible>
             <texture colordiffuse="FF3D8BFF">@media@/white.png</texture>
         </control>
     </include>

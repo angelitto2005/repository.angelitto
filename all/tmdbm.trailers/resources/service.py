@@ -898,6 +898,22 @@ def _native_active():
 _PLAYLIST_INITIAL = 8
 
 
+def _pending_ready(now=None):
+    """A clicked clip is waiting for its native playlist to start."""
+    try:
+        from music import queue
+        state = queue.active()
+        if state.get('mode') != 'pending':
+            return False
+        try:
+            due = float(state.get('launch_at', 0))
+        except (TypeError, ValueError):
+            due = 0.0
+        return (time.time() if now is None else now) >= due
+    except Exception:
+        return False
+
+
 def _start_pending_playlist():
     from music import queue
     if _kodi_busy():
@@ -1972,7 +1988,22 @@ def run():
                 _maybe_periodic_sync(syncing)
         except Exception as exc:
             config.log('periodic sync check failed: {}'.format(str(exc)[:120]))
-        if monitor.waitForAbort(wait):
+        # A list click leaves a pending clip for this loop to launch. Wait in
+        # short slices so it starts in ~50 ms instead of the next 500 ms poll;
+        # Next from the OSD does not pay that poll and opened faster.
+        if wait > 0.05:
+            deadline = time.time() + wait
+            while not monitor.abortRequested():
+                if _pending_ready():
+                    break
+                left = deadline - time.time()
+                if left <= 0:
+                    break
+                if monitor.waitForAbort(min(0.05, left)):
+                    break
+        elif monitor.waitForAbort(wait):
+            break
+        if monitor.abortRequested():
             break
     try:
         # Wake every background worker now: Kodi's five second window starts

@@ -3121,6 +3121,17 @@ def _build_mpd(data, proxy_base='', video_id='', subs_base=None, captions=None):
     cap_height = int(picked.get('height') or 0) if picked else _max_res_height()
     target_height = cap_height
 
+    _all_formats = data.get('formats', []) or []
+
+    def _mp4_at_height(height):
+        """True when an H.264 or AV1 mp4 stream exists at this height."""
+        return any(
+            o.get('container') == 'mp4_dash'
+            and str(o.get('vcodec') or '').startswith(('avc', 'h264', 'av01'))
+            and o.get('height') == height
+            and (allow_hdr or not o.get('hdr'))
+            for o in _all_formats)
+
     def _is_video_codec(fmt):
         vc = fmt.get('vcodec', 'none')
         if vc == 'none':
@@ -3132,14 +3143,25 @@ def _build_mpd(data, proxy_base='', video_id='', subs_base=None, captions=None):
             return False
         if codec_pref == 'h264':
             return vc.startswith(('avc', 'h264'))
-        if codec_pref == 'vp9':
-            return vc.startswith('vp')
         if codec_pref == 'av1':
             return vc.startswith('av01')
+        if codec_pref == 'vp9':
+            if vc.startswith('vp'):
+                # VP9 is the heavy codec and stays last: at 4K, when the
+                # same height also has an mp4 (H.264/AV1) stream, use
+                # that and leave VP9 out.
+                if (fmt.get('height', 0) >= 2160
+                        and _mp4_at_height(fmt.get('height', 0))):
+                    return False
+                return True
+            # A chosen VP9 still yields to H.264/AV1 at 4K.
+            return (fmt.get('height', 0) >= 2160
+                    and vc.startswith(('avc', 'h264', 'av01')))
+        # Auto: H.264 first, then AV1, then VP9 last. AV1 is offered only
+        # above 1080p, where H.264 does not exist; at 4K it is preferred
+        # over VP9.
         if vc.startswith('av01'):
-            # Auto never picks AV1 (software decode on Windows is too slow);
-            # it is available through the codec setting or a manual pick.
-            return False
+            return fmt.get('height', 0) > 1080
         if not allow_vp9 and vc.startswith('vp') and not fmt.get('hdr'):
             return False
         return True
@@ -3271,22 +3293,22 @@ def _build_mpd(data, proxy_base='', video_id='', subs_base=None, captions=None):
     # already covers, is a trap. The stream adapter takes the representation
     # with the lowest bandwidth, so a box that reports a VP9 decoder silently
     # switches to VP9 - and software VP9 on a weak 32 bit ARM box needs
-    # seconds for the first frame (measured: 8.8s instead of 0.25s). The
-    # webm group only earns its place above 1080p, where YouTube offers no
-    # H.264 at all.
+    # seconds for the first frame (measured: 8.8s instead of 0.25s). VP9 is
+    # the last choice: the mp4 group (H.264, then AV1) keeps the heights it
+    # covers, and at 4K AV1 beats VP9.
     mp4_video_heights = set()
     for fmt in groups.get('video/mp4', []):
         if (fmt.get('indexRange') and fmt.get('initRange')) \
                 or disc_results.get(id(fmt)):
             mp4_video_heights.add(fmt.get('height', 0))
-    if (codec_pref == 'auto' and not picked and mp4_video_heights
+    if (codec_pref in ('auto', 'vp9') and not picked and mp4_video_heights
             and groups.get('video/webm')):
         kept = [fmt for fmt in groups['video/webm']
                 if fmt.get('height', 0) not in mp4_video_heights]
         if len(kept) != len(groups['video/webm']):
             dropped = sorted({fmt.get('height', 0) for fmt in groups['video/webm']
                               if fmt.get('height', 0) in mp4_video_heights})
-            _log('VP9 dropped at {} - H.264 covers it'.format(dropped), always=True)
+            _log('VP9 dropped at {} - H.264/AV1 covers it'.format(dropped), always=True)
             groups['video/webm'] = kept
     _log('MPD video groups: {}'.format(', '.join(
         '{}={}'.format(g, sorted({f.get('height', 0) for f in fs}))

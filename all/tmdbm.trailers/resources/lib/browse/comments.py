@@ -14,6 +14,8 @@ import re
 
 import requests
 
+import config
+
 from .scrapetube import scrapetube as st
 
 SECTION = 'comment-item-section'
@@ -21,9 +23,23 @@ TOP, NEWEST = 'top', 'newest'
 _API_KEY = re.compile(r'"INNERTUBE_API_KEY":"([^"]+)"')
 _UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
        '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36')
-_HEADERS = {'User-Agent': _UA, 'Accept-Language': 'en-US,en;q=0.9',
-            'Content-Type': 'application/json'}
+_HEADERS = {'User-Agent': _UA, 'Content-Type': 'application/json'}
 _CACHE = {}
+_HL = {'pt-br': 'pt-BR', 'pt-pt': 'pt-PT'}
+
+
+def _hl():
+    """YouTube UI language, so relative dates come back like the add-on UI."""
+    try:
+        code = config.ui_language()
+    except Exception:
+        code = 'en'
+    return _HL.get(code, code)
+
+
+def _accept_language(hl):
+    base = str(hl or 'en').split('-', 1)[0]
+    return '{0},{1};q=0.9,en;q=0.5'.format(hl or 'en', base)
 
 
 def _text(node):
@@ -34,6 +50,10 @@ def _text(node):
     return ''.join(str(run.get('text') or '')
                    for run in node.get('runs') or []
                    if isinstance(run, dict))
+
+
+def _clean(value):
+    return str(value or '').strip()
 
 
 def _thumb(node):
@@ -58,12 +78,13 @@ def _json(response):
 
 def _watch(video_id):
     """(initial data, api key, innertube context) from the watch page."""
-    cached = _CACHE.get(video_id)
+    hl = _hl()
+    cached = _CACHE.get((video_id, hl))
     if cached:
         return cached
     response = requests.get(
-        'https://www.youtube.com/watch?v={}'.format(video_id),
-        headers={'User-Agent': _UA, 'Accept-Language': 'en-US,en;q=0.9'},
+        'https://www.youtube.com/watch', params={'v': video_id, 'hl': hl},
+        headers={'User-Agent': _UA, 'Accept-Language': _accept_language(hl)},
         cookies={'CONSENT': 'YES+cb'}, timeout=20)
     if response.status_code != 200:
         raise ValueError('watch page HTTP {}'.format(response.status_code))
@@ -72,8 +93,12 @@ def _watch(video_id):
     if not isinstance(data, dict):
         raise ValueError('no initial data in the watch page')
     key = _API_KEY.search(html)
-    found = (data, key.group(1) if key else '', st._extract_innertube_context(html) or {})
-    _CACHE[video_id] = found
+    context = st._extract_innertube_context(html) or {}
+    client = context.get('client')
+    if isinstance(client, dict):
+        client['hl'] = hl
+    found = (data, key.group(1) if key else '', context)
+    _CACHE[(video_id, hl)] = found
     return found
 
 
@@ -133,11 +158,14 @@ def order_tokens(data):
 
 
 def _next(context, api_key, token):
+    hl = ((context or {}).get('client') or {}).get('hl') or 'en'
+    headers = dict(_HEADERS)
+    headers['Accept-Language'] = _accept_language(hl)
     response = requests.post(
         'https://www.youtube.com/youtubei/v1/next',
         params={'key': api_key, 'prettyPrint': 'false'} if api_key else None,
         json={'context': context, 'continuation': token},
-        headers=_HEADERS, timeout=20)
+        headers=headers, timeout=20)
     if response.status_code != 200:
         raise ValueError('comments HTTP {}'.format(response.status_code))
     return _json(response)
@@ -166,8 +194,13 @@ def _items(payload):
 
 
 def _token_of(node):
-    return ((((node or {}).get('continuationEndpoint') or {}).get(
+    token = ((((node or {}).get('continuationEndpoint') or {}).get(
         'continuationCommand') or {}).get('token'))
+    if token:
+        return token
+    command = ((((node or {}).get('button') or {}).get(
+        'buttonRenderer') or {}).get('command') or {})
+    return (command.get('continuationCommand') or {}).get('token')
 
 
 def _entity_comment(view, entities):
@@ -185,13 +218,15 @@ def _entity_comment(view, entities):
     likes = toolbar.get('likeCountLiked') if (
         toolbar_state.get('likeState') == 'TOOLBAR_LIKE_STATE_LIKED') else \
         toolbar.get('likeCountNotliked')
+    published = _clean(properties.get('publishedTime'))
     return {
         'id': properties.get('commentId') or '',
-        'author': author.get('displayName') or '',
+        'author': _clean(author.get('displayName')),
         'thumb': author.get('avatarThumbnailUrl') or '',
         'text': ((properties.get('content') or {}).get('content') or '').replace('\r', ''),
-        'likes': str(likes or ''),
-        'published': properties.get('publishedTime') or '',
+        'likes': _clean(likes),
+        'published': published,
+        'edited': '(edited)' in published.casefold(),
         'replies': int(toolbar.get('replyCount') or 0),
         'replies_token': None,
     }
@@ -211,13 +246,15 @@ def parse_renderer(renderer):
                 section.get('itemSectionRenderer') or {})
             if replies_token:
                 break
+    published = _clean(_text(renderer.get('publishedTimeText')))
     return {
         'id': renderer.get('commentId', ''),
-        'author': _text(renderer.get('authorText')),
+        'author': _clean(_text(renderer.get('authorText'))),
         'thumb': _thumb(renderer.get('authorThumbnail')),
         'text': _text(renderer.get('contentText')).replace('\r', ''),
-        'likes': _text(renderer.get('voteCount')),
-        'published': _text(renderer.get('publishedTimeText')),
+        'likes': _clean(_text(renderer.get('voteCount'))),
+        'published': published,
+        'edited': '(edited)' in published.casefold(),
         'replies': int(renderer.get('replyCount') or 0),
         'replies_token': replies_token,
     }
@@ -234,6 +271,31 @@ def _replies_token(thread):
     return None
 
 
+def _thread_comment(thread, entities):
+    view = (thread.get('commentViewModel') or {}).get(
+        'commentViewModel') or {}
+    comment = _entity_comment(view, entities)
+    if comment is None:
+        renderer = ((thread.get('comment') or {}).get('commentRenderer'))
+        comment = parse_renderer(renderer) if renderer else None
+    return comment
+
+
+def _collect_thread(thread, entities, found):
+    """Add a comment thread and the replies nested inside its subThreads."""
+    comment = _thread_comment(thread, entities)
+    if comment is not None:
+        if comment.get('replies'):
+            comment['replies_token'] = _replies_token(thread)
+        found.append(comment)
+    replies = thread.get('replies') or {}
+    for sub in ((replies.get('commentRepliesRenderer') or {}).get(
+            'subThreads') or []):
+        nested = sub.get('commentThreadRenderer')
+        if nested:
+            _collect_thread(nested, entities, found)
+
+
 def parse_page(payload):
     """A page of comments: ([comment, ...], next page token or None)."""
     entities = _entities(payload)
@@ -242,16 +304,7 @@ def parse_page(payload):
     for item in items:
         thread = item.get('commentThreadRenderer')
         if thread:
-            view = (thread.get('commentViewModel') or {}).get(
-                'commentViewModel') or {}
-            comment = _entity_comment(view, entities)
-            if comment is None:
-                renderer = (((thread.get('comment') or {}).get(
-                    'commentRenderer')))
-                comment = parse_renderer(renderer) if renderer else None
-            if comment is not None:
-                comment['replies_token'] = _replies_token(thread)
-                found.append(comment)
+            _collect_thread(thread, entities, found)
             continue
         renderer = item.get('commentRenderer')
         if renderer:

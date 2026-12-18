@@ -436,6 +436,24 @@ class TVWindow(xbmcgui.WindowXML):
         except Exception:
             pass
 
+    def _sync_rail_soon(self):
+        # Kodi moves the focused rail only after onAction returns; copy it a
+        # moment later instead of waiting for the 200 ms tick, which made the
+        # visible open rail lag and skip entries on held keys.
+        def run():
+            try:
+                if not self._alive:
+                    return
+                focus = self.getFocusId()
+                if focus in (RAIL, RAIL_OPEN):
+                    self._sync_rail(focus)
+            except Exception:
+                pass
+
+        timer = threading.Timer(0.015, run)
+        timer.daemon = True
+        timer.start()
+
     def _fill_tabs(self):
         screen = self.screen
         control = self.getControl(TABS)
@@ -3134,6 +3152,12 @@ class TVWindow(xbmcgui.WindowXML):
 
     def _on_action(self, action):
         self._last_action = time.time()
+        try:
+            focus = self.getFocusId()
+        except Exception:
+            focus = 0
+        if focus in (RAIL, RAIL_OPEN):
+            self._sync_rail_soon()
         if self._full_win is not None and action.getId() in ACTION_BACK:
             # Back closes the view only; the stream keeps running in the card.
             if self._preview_on and self.getProperty('hero.trailer') != '1':
