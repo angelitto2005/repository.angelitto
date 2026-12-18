@@ -31,7 +31,7 @@
             <control type="image">
                 <left>858</left>
                 <top>0</top>
-                <width>640</width>
+                <width>260</width>
                 <height>596</height>
                 <texture colordiffuse="FF0B0F1A">@media@/fade_h.png</texture>
             </control>
@@ -68,7 +68,7 @@
             </control>
             <control type="label">
                 <left>180</left>
-                <top>228</top>
+                <top>196</top>
                 <width>820</width>
                 <height>32</height>
                 <font>@font:hero_meta@</font>
@@ -79,9 +79,9 @@
             <control type="textbox">
                 <autoscroll delay="5000" time="3000" repeat="10000">Control.HasFocus(200) + !String.IsEmpty(Window.Property(plot.scroll))</autoscroll>
                 <left>180</left>
-                <top>266</top>
+                <top>232</top>
                 <width>820</width>
-                <height>196</height>
+                <height>220</height>
                 <font>@font:hero_plot@</font>
                 <textcolor>FFB4BED2</textcolor>
                 <label>$INFO[Container(200).ListItem.Property(plot)]</label>
@@ -179,7 +179,7 @@
                     <visible>Control.HasFocus(200) + !String.IsEqual(ListItem.Property(text_tile),1)</visible>
                     <textcolor>FFFFFFFF</textcolor>
                     <scroll>true</scroll>
-                    <label>$INFO[ListItem.Label]</label>
+                    <label>[B]$INFO[ListItem.Label][/B]</label>
                 </control>
                 <control type="label">
                     <left>20</left>
@@ -190,7 +190,7 @@
                     <visible>!Control.HasFocus(200) + !String.IsEqual(ListItem.Property(text_tile),1)</visible>
                     <textcolor>FFFFFFFF</textcolor>
                     <scroll>false</scroll>
-                    <label>$INFO[ListItem.Label]</label>
+                    <label>[B]$INFO[ListItem.Label][/B]</label>
                 </control>
                 <control type="label">
                     <left>20</left>
@@ -327,7 +327,7 @@
                     <top>18</top>
                     <width>48</width>
                     <height>48</height>
-                    <visible>!Control.HasFocus(100) + !Control.HasFocus(101) + !String.IsEqual(ListItem.Property(round),1) + !String.IsEqual(ListItem.Property(comment_tile),1)</visible>
+                    <visible>!Control.HasFocus(100) + !Control.HasFocus(101) + !String.IsEqual(ListItem.Property(round),1) + !String.IsEqual(ListItem.Property(comment_tile),1) + !String.IsEqual(ListItem.Property(now_playing),1)</visible>
                     <texture colordiffuse="$INFO[ListItem.Property(tint)]">$INFO[ListItem.Art(icon)]</texture>
                 </control>
                 <control type="image">
@@ -336,7 +336,7 @@
                     <width>48</width>
                     <height>48</height>
                     <aspectratio>scale</aspectratio>
-                    <visible>!Control.HasFocus(100) + !Control.HasFocus(101) + String.IsEqual(ListItem.Property(round),1) + !String.IsEqual(ListItem.Property(comment_tile),1)</visible>
+                    <visible>!Control.HasFocus(100) + !Control.HasFocus(101) + String.IsEqual(ListItem.Property(round),1) + !String.IsEqual(ListItem.Property(comment_tile),1) + !String.IsEqual(ListItem.Property(now_playing),1)</visible>
                     <texture background="true" diffuse="@media@/circle_mask.png">$INFO[ListItem.Art(icon)]</texture>
                 </control>
                 <control type="image">
@@ -347,6 +347,7 @@
                     <visible>!Control.HasFocus(100) + !Control.HasFocus(101) + String.IsEqual(ListItem.Property(current),1)</visible>
                     <texture colordiffuse="FF3D8BFF">@media@/white.png</texture>
                 </control>
+                @include:rail_now_playing@
             </itemlayout>
             <focusedlayout width="440" height="84">
                 <control type="image">
@@ -354,7 +355,7 @@
                     <top>18</top>
                     <width>48</width>
                     <height>48</height>
-                    <visible>!Control.HasFocus(100) + !Control.HasFocus(101) + !String.IsEqual(ListItem.Property(round),1) + !String.IsEqual(ListItem.Property(comment_tile),1)</visible>
+                    <visible>!Control.HasFocus(100) + !Control.HasFocus(101) + !String.IsEqual(ListItem.Property(round),1) + !String.IsEqual(ListItem.Property(comment_tile),1) + !String.IsEqual(ListItem.Property(now_playing),1)</visible>
                     <texture colordiffuse="$INFO[ListItem.Property(tint)]">$INFO[ListItem.Art(icon)]</texture>
                 </control>
                 <control type="image">
@@ -363,7 +364,7 @@
                     <width>48</width>
                     <height>48</height>
                     <aspectratio>scale</aspectratio>
-                    <visible>!Control.HasFocus(100) + !Control.HasFocus(101) + String.IsEqual(ListItem.Property(round),1) + !String.IsEqual(ListItem.Property(comment_tile),1)</visible>
+                    <visible>!Control.HasFocus(100) + !Control.HasFocus(101) + String.IsEqual(ListItem.Property(round),1) + !String.IsEqual(ListItem.Property(comment_tile),1) + !String.IsEqual(ListItem.Property(now_playing),1)</visible>
                     <texture background="true" diffuse="@media@/circle_mask.png">$INFO[ListItem.Art(icon)]</texture>
                 </control>
                 <control type="image">
@@ -374,6 +375,7 @@
                     <visible>!Control.HasFocus(100) + !Control.HasFocus(101) + String.IsEqual(ListItem.Property(current),1)</visible>
                     <texture colordiffuse="FF3D8BFF">@media@/white.png</texture>
                 </control>
+                @include:rail_now_playing@
             </focusedlayout>
         </control>
         <control type="list" id="101">
@@ -397,6 +399,7 @@
                     <textcolor>FFB4BED2</textcolor>
                     <label>$INFO[ListItem.Label]</label>
                 </control>
+                @include:rail_now_playing@
             </itemlayout>
             <focusedlayout width="440" height="84">
                 <control type="image">
@@ -416,6 +419,7 @@
                     <textcolor>FFFFFFFF</textcolor>
                     <label>$INFO[ListItem.Label]</label>
                 </control>
+                @include:rail_now_playing@
             </focusedlayout>
         </control>
 
@@ -581,7 +585,7 @@
             <top>18</top>
             <width>48</width>
             <height>48</height>
-            <visible>!String.IsEqual(ListItem.Property(round),1) + !String.IsEqual(ListItem.Property(comment_tile),1)</visible>
+            <visible>!String.IsEqual(ListItem.Property(round),1) + !String.IsEqual(ListItem.Property(comment_tile),1) + !String.IsEqual(ListItem.Property(now_playing),1)</visible>
             <texture colordiffuse="$INFO[ListItem.Property(tint)]">$INFO[ListItem.Art(icon)]</texture>
         </control>
         <control type="image">
@@ -590,7 +594,7 @@
             <width>48</width>
             <height>48</height>
             <aspectratio>scale</aspectratio>
-            <visible>String.IsEqual(ListItem.Property(round),1) + !String.IsEqual(ListItem.Property(comment_tile),1)</visible>
+            <visible>String.IsEqual(ListItem.Property(round),1) + !String.IsEqual(ListItem.Property(comment_tile),1) + !String.IsEqual(ListItem.Property(now_playing),1)</visible>
             <texture background="true" diffuse="@media@/circle_mask.png">$INFO[ListItem.Art(icon)]</texture>
         </control>
         <control type="image">
@@ -600,6 +604,55 @@
             <height>40</height>
             <visible>String.IsEqual(ListItem.Property(current),1)</visible>
             <texture colordiffuse="FF3D8BFF">@media@/white.png</texture>
+        </control>
+    </include>
+    <!-- Now playing: four blue bars (light blue to blue) that stretch from
+         their middle, up and down at the same time, with the YouTube
+         plugin's own pulse speeds, so a clip playing in the background is
+         easy to spot on the rail. -->
+    <include name="rail_now_playing">
+        <control type="group">
+            <left>41</left>
+            <top>18</top>
+            <width>48</width>
+            <height>48</height>
+            <visible>String.IsEqual(ListItem.Property(now_playing),1)</visible>
+            <control type="image">
+                <left>1</left>
+                <top>7</top>
+                <width>7</width>
+                <height>34</height>
+                <texture colordiffuse="$INFO[Window.Property(focus.hex)]">@media@/np_bar.png</texture>
+                <animation effect="zoom" start="100,20" end="100,100" center="auto" time="520" delay="0" tween="sine"
+                           easing="inout" pulse="true" condition="true">Conditional</animation>
+            </control>
+            <control type="image">
+                <left>14</left>
+                <top>7</top>
+                <width>7</width>
+                <height>34</height>
+                <texture colordiffuse="$INFO[Window.Property(focus.hex)]">@media@/np_bar.png</texture>
+                <animation effect="zoom" start="100,20" end="100,100" center="auto" time="700" delay="120" tween="sine"
+                           easing="inout" pulse="true" condition="true">Conditional</animation>
+            </control>
+            <control type="image">
+                <left>27</left>
+                <top>7</top>
+                <width>7</width>
+                <height>34</height>
+                <texture colordiffuse="$INFO[Window.Property(focus.hex)]">@media@/np_bar.png</texture>
+                <animation effect="zoom" start="100,20" end="100,100" center="auto" time="580" delay="240" tween="sine"
+                           easing="inout" pulse="true" condition="true">Conditional</animation>
+            </control>
+            <control type="image">
+                <left>40</left>
+                <top>7</top>
+                <width>7</width>
+                <height>34</height>
+                <texture colordiffuse="$INFO[Window.Property(focus.hex)]">@media@/np_bar.png</texture>
+                <animation effect="zoom" start="100,20" end="100,100" center="auto" time="640" delay="60" tween="sine"
+                           easing="inout" pulse="true" condition="true">Conditional</animation>
+            </control>
         </control>
     </include>
 </window>

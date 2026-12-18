@@ -82,6 +82,8 @@ def season_tile(item):
 
 def rail_item(entry):
     li = xbmcgui.ListItem(lists.clean_title(entry['title']))
+    if entry.get('now_playing'):
+        li.setProperty('now_playing', '1')
     if entry.get('avatar'):
         _art(li, entry.get('thumb') or icon('account'))
         li.setProperty('round', '1')

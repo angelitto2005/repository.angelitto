@@ -1304,3 +1304,7 @@ msgstr "Ocultar subtítulos en vídeos ya en el idioma seleccionado"
 msgctxt "#32653"
 msgid "When the clip's original audio is already in the preferred subtitle language, no subtitle tracks are offered (neither the original/uploaded or auto-generated ones, nor an automatic translation). Clips in other languages still get subtitles in the preferred language."
 msgstr "Cuando el audio original del vídeo ya está en el idioma de subtítulos preferido, no se ofrecen pistas de subtítulos (ni las originales/subidas o generadas automáticamente, ni una traducción automática). Los vídeos en otros idiomas siguen recibiendo subtítulos en el idioma preferido."
+
+msgctxt "#32654"
+msgid "Now playing"
+msgstr "Reproduciendo"

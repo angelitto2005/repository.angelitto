@@ -1304,3 +1304,7 @@ msgstr "Feliratok elrejtése a már a kiválasztott nyelvű videóknál"
 msgctxt "#32653"
 msgid "When the clip's original audio is already in the preferred subtitle language, no subtitle tracks are offered (neither the original/uploaded or auto-generated ones, nor an automatic translation). Clips in other languages still get subtitles in the preferred language."
 msgstr "Ha a videó eredeti hangja már az előnyben részesített feliratnyelven van, nem ajánlunk fel feliratsávot (sem az eredeti/feltöltött vagy automatikusan generált, sem automatikus fordítást). A más nyelvű videók továbbra is az előnyben részesített nyelven kapnak feliratot."
+
+msgctxt "#32654"
+msgid "Now playing"
+msgstr "Most játszik"

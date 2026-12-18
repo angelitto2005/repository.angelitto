@@ -237,7 +237,7 @@ def _meta(entry, kind):
 
 def _meta_color(entry, kind):
     """The same line with the channel and date coloured like the classic UI."""
-    parts = ['[COLOR {}]{}[/COLOR]'.format(color, text)
+    parts = ['[B][COLOR {}]{}[/COLOR][/B]'.format(color, text)
              for text, color in _meta_parts(entry, kind) if text]
     return ' • '.join(parts) if parts else _meta(entry, kind)
 
@@ -252,17 +252,17 @@ def _info(entry, kind):
         date = ''
     parts = []
     if channel:
-        parts.append('[COLOR FF00CED1]{}[/COLOR]'.format(channel))
+        parts.append('[B][COLOR FF00CED1]{}[/COLOR][/B]'.format(channel))
     if views:
-        parts.append('[COLOR FFFFD700]{}[/COLOR]'.format(views))
+        parts.append('[B][COLOR FFFFD700]{}[/COLOR][/B]'.format(views))
     if date:
-        parts.append('[COLOR FFFF69B4]{}[/COLOR]'.format(date))
+        parts.append('[B][COLOR FFFF69B4]{}[/COLOR][/B]'.format(date))
     if kind == 'video' and entry.get('duration'):
         label = lists.duration_label(entry.get('duration'))
         if label:
-            parts.append('[COLOR FF87CEEB]{}[/COLOR]'.format(label))
+            parts.append('[B][COLOR FF87CEEB]{}[/COLOR][/B]'.format(label))
     if kind != 'video' and entry.get('count'):
-        parts.append('[COLOR FFFFD700]{}[/COLOR]'.format(entry['count']))
+        parts.append('[B][COLOR FFFFD700]{}[/COLOR][/B]'.format(entry['count']))
     return ' • '.join(parts)
 
 
@@ -1424,6 +1424,16 @@ def _enabled(name):
         return config.menu_enabled(name)
     except Exception:
         return True
+
+
+def now_playing_entry():
+    return {
+        'id': 'now_playing',
+        'title': config.T(32654) or 'Now playing',
+        'icon': icon('live'),
+        'now_playing': True,
+        'target': {'type': 'now_playing'},
+    }
 
 
 def rail_entries():

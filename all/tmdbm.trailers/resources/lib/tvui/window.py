@@ -42,6 +42,26 @@ def _channel_of(item):
     return ''
 
 
+class PlayerWatcher(xbmc.Player):
+    """Tells the window when playback starts or stops, so the rail's Now playing entry follows it."""
+
+    def __init__(self, changed):
+        xbmc.Player.__init__(self)
+        self.changed = changed
+
+    def onAVStarted(self):  # noqa: N802 (Kodi API)
+        self.changed()
+
+    def onPlayBackStopped(self):  # noqa: N802
+        self.changed()
+
+    def onPlayBackEnded(self):  # noqa: N802
+        self.changed()
+
+    def onPlayBackError(self):  # noqa: N802
+        self.changed()
+
+
 class TVWindow(xbmcgui.WindowXML):
     def __init__(self, *args, **kwargs):
         self.tv_only = bool(kwargs.pop('tv_only', False))
@@ -61,6 +81,10 @@ class TVWindow(xbmcgui.WindowXML):
         self._focus_key = None
         self._plot_timer = None
         self._owners = set()
+        self.now_playing = False
+        self._rail_ids = []
+        self._watching = False
+        self.watcher = PlayerWatcher(self._show_now_playing)
 
     def onInit(self):  # noqa: N802
         self._alive = True
@@ -70,8 +94,10 @@ class TVWindow(xbmcgui.WindowXML):
             config.log('TV UI failed to open: ' + traceback.format_exc(),
                        xbmc.LOGERROR)
             raise
-        threading.Thread(target=self._watch_hero,
-                         name='tmdbm-tv-hero-watch', daemon=True).start()
+        if not self._watching:
+            self._watching = True
+            threading.Thread(target=self._watch_hero,
+                             name='tmdbm-tv-hero-watch', daemon=True).start()
 
     def close(self):
         # Threads still in flight (metadata, hero, progress) must not touch
@@ -121,7 +147,12 @@ class TVWindow(xbmcgui.WindowXML):
 
     def _init(self):
         self._apply_focus_color()
+        self._show_now_playing()
         if self.stack:
+            try:
+                focus = self.getFocusId()
+            except Exception:
+                focus = 0
             for screen in self.stack:
                 for row in screen.rows:
                     row.listitems = None
@@ -129,6 +160,10 @@ class TVWindow(xbmcgui.WindowXML):
             self._show_rows()
             if not self.screen.rows:
                 self.setFocusId(RAIL)
+            elif focus in (RAIL, RAIL_OPEN):
+                self.setFocusId(RAIL)
+            elif focus in (0, ROWS[0], ROWS[1]):
+                self.setFocusId(ROWS[0])
             return
         self._guarded(self._load_rail)
         first = self._first_entry()
@@ -141,10 +176,6 @@ class TVWindow(xbmcgui.WindowXML):
         action_id = action.getId()
         focus = self.getFocusId()
         if action_id in ACTION_RESUME_PLAYER and self._playing():
-            self._resume_player()
-            return
-        if action_id in ACTION_BACK and len(self.stack) <= 1 and \
-                self._playing():
             self._resume_player()
             return
         if action_id in ACTION_BACK:
@@ -164,8 +195,9 @@ class TVWindow(xbmcgui.WindowXML):
     def onClick(self, control_id):  # noqa: N802
         if control_id in (RAIL, RAIL_OPEN):
             position = self.getControl(control_id).getSelectedPosition()
-            if 0 <= position < len(self.entries):
-                self._guarded(self._open_entry, self.entries[position])
+            entries = self._rail_entries()
+            if 0 <= position < len(entries):
+                self._guarded(self._open_entry, entries[position])
         elif control_id == ROWS[0]:
             row = self._row(0)
             position = self.getControl(ROWS[0]).getSelectedPosition()
@@ -178,20 +210,35 @@ class TVWindow(xbmcgui.WindowXML):
         self._fill_rail()
 
     def _fill_rail(self):
+        entries = self._rail_entries()
+        keep = None
+        if self._rail_ids:
+            try:
+                focus = self.getFocusId()
+            except Exception:
+                focus = 0
+            if focus in (RAIL, RAIL_OPEN):
+                pos = self.getControl(focus).getSelectedPosition()
+                if 0 <= pos < len(self._rail_ids):
+                    keep = self._rail_ids[pos]
         current = 0
-        for index, entry in enumerate(self.entries):
-            if self.current_entry and entry['id'] == self.current_entry:
+        for index, entry in enumerate(entries):
+            if keep is not None:
+                if entry['id'] == keep:
+                    current = index
+            elif self.current_entry and entry['id'] == self.current_entry:
                 current = index
                 break
         for control_id in (RAIL, RAIL_OPEN):
             control = self.getControl(control_id)
             control.reset()
-            for entry in self.entries:
+            for entry in entries:
                 item = tiles.rail_item(entry)
                 if self.current_entry and entry['id'] == self.current_entry:
                     item.setProperty('current', '1')
                 control.addItem(item)
             control.selectItem(current)
+        self._rail_ids = [entry['id'] for entry in entries]
 
     def _sync_rail(self):
         """Keep the two rail lists on the same entry: they are one menu."""
@@ -209,11 +256,17 @@ class TVWindow(xbmcgui.WindowXML):
     def _apply_focus_color(self):
         # The tile frame is drawn once per colour and the matching one is
         # shown through this property, so the setting applies without a
-        # re-render of the TV window XML.
+        # re-render of the TV window XML. The same colour also tints the
+        # Now playing bars through focus.hex.
         try:
             key = skin.focus_color_key()
         except Exception:
             key = 'white'
+        try:
+            self.setProperty('focus.hex',
+                             skin.FOCUS_COLORS.get(key, 'FFFFFFFF'))
+        except Exception:
+            pass
         if key == self._focus_key:
             return
         self._focus_key = key
@@ -266,6 +319,9 @@ class TVWindow(xbmcgui.WindowXML):
 
     def _open_entry(self, entry):
         target = entry.get('target') or {}
+        if target.get('type') == 'now_playing':
+            self._resume_player()
+            return
         if target.get('type') == 'settings':
             was_tv_only = self.tv_only
             config.ADDON.openSettings()
@@ -697,8 +753,32 @@ class TVWindow(xbmcgui.WindowXML):
         except RuntimeError:
             return False
 
+    def _rail_entries(self):
+        return ([model.now_playing_entry()] if self.now_playing
+                else []) + self.entries
+
+    def _show_now_playing(self):
+        """Put Now playing first in the rail while one of the add-on's clips
+        plays, in the background too, and take it off when playback stops."""
+        try:
+            playing = self._playing()
+        except Exception:
+            playing = False
+        if playing == self.now_playing:
+            return
+        self.now_playing = playing
+        if self.entries and self._alive:
+            try:
+                self._fill_rail()
+            except RuntimeError:
+                pass
+
     def _resume_player(self):
-        xbmc.executebuiltin('ActivateWindow(FullscreenVideo)')
+        try:
+            if self._playing():
+                xbmc.executebuiltin('ActivateWindow(fullscreenvideo)')
+        except Exception:
+            pass
 
     def _play(self, item, audio_only=None, choose=False):
         payload = dict(item.get('payload') or {})
