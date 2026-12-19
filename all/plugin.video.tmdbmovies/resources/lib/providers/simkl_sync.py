@@ -829,7 +829,7 @@ def _sync_single_unwatched(tmdb_id, content_type, season=None, episode=None):
         xbmc.log(f'[SIMKL] Push unwatched error tmdb={tmdb_id} S{season}E{episode}: {e}', xbmc.LOGERROR)
 
 # Next episode refresh (single show).
-def refresh_next_episode_simkl(tmdb_id, ignore_hidden=False):
+def refresh_next_episode_simkl(tmdb_id, ignore_hidden=False, refresh_ui=True):
     """Recalculeaza episodul Up Next local dupa mark watched/unwatched.
 
     Paritate completa cu Trakt (trakt_sync.refresh_next_episode) si MDBList
@@ -844,6 +844,8 @@ def refresh_next_episode_simkl(tmdb_id, ignore_hidden=False):
     import datetime
 
     def _trigger_ui_refresh():
+        if not refresh_ui:
+            return
         try:
             try:
                 # Up Next s-a schimbat local -> doar listele se invalideaza.

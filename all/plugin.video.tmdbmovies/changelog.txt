@@ -1,3 +1,10 @@
+1.1.388
+- Short episodes: Lowered dummy detection threshold from 15 to 5 minutes, preventing short anime episodes from losing their watched status.
+- MDBList scrobbling: Migrated to API v2 with improved start, pause, stop and resume handling. Episodes are marked watched only on stop at 80%+; duplicate events are handled safely.
+- MDBList playback recovery: Automatically recovers orphaned MDBList sessions past the watched threshold, clearing stale resume points and cache without affecting other apps.
+- History import: Automatically refreshes Up Next rows across MDBList, Trakt, Simkl and PunchPlay after watched history imports, removing stale or completed entries.
+- SpeedApp authentication: Persisted login tokens across Kodi restarts and added server-aware, persistent rate-limit cooldowns to prevent repeated login attempts.
+
 1.1.387
 - Small Improvements to the TV Interface
 

@@ -1446,7 +1446,7 @@ def dispatch_scrobble(action, tmdb_id, content_type, season, episode, progress, 
         api = MDBListAPI()
         if action == 'stop' and (progress or 0) <= 0:
             api.scrobble_clear(content_type, tmdb_id, season, episode, silent_404=True)
-        elif action == 'start' or action == 'scrobble':
+        elif action in ('start', 'scrobble', 'resume'):
             api.scrobble_start(content_type, tmdb_id, progress, season, episode)
         elif action == 'pause':
             api.scrobble_pause(content_type, tmdb_id, progress, season, episode)

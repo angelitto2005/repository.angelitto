@@ -70,6 +70,10 @@ def _current_handle():
         return -1
 
 
+# Sub aceasta durata (secunde) un video e tratat ca sample/DUMMY: nu se marcheaza ca vazut.
+MIN_REAL_VIDEO_SECONDS = 300
+
+
 def _duration_seconds(tmdb_id, c_type):
     """Durata in secunde (filme: runtime, seriale: episode_run_time)."""
     duration_secs = 0
@@ -3141,7 +3145,7 @@ def start_playback_monitor(player_instance, dialog=None):
         log(f"[PLAYER-MONITOR] ✓ Final position: {mins}m {secs}s ({last_known_progress:.2f}%)")
         
         # Remove Kodi's wrongly-set watched tick.
-        if last_known_total > 0 and last_known_total < 900:
+        if last_known_total > 0 and last_known_total < MIN_REAL_VIDEO_SECONDS:
             log(f"[PLAYER-MONITOR] Video scurt detectat ({last_known_total}s). Este un video DUMMY! Anulam marcarea automata Kodi.")
             try:
                 import json
@@ -3193,7 +3197,7 @@ def start_playback_monitor(player_instance, dialog=None):
         try:
             from resources.lib.providers import trakt_sync
 
-            if (player_instance.watched_marked or last_known_progress >= 90) and last_known_total >= 900:
+            if (player_instance.watched_marked or last_known_progress >= 90) and last_known_total >= MIN_REAL_VIDEO_SECONDS:
                 log(f"[PLAYER-MONITOR] Marking as WATCHED ({last_known_progress:.2f}%)")
                 try:
                     xbmcgui.Window(10000).setProperty('tmdbmovies.stop_change', 'watched')
@@ -3392,7 +3396,7 @@ def start_playback_monitor(player_instance, dialog=None):
                 except Exception:
                     pass
 
-            if (player_instance.watched_marked or last_known_progress >= 90) and last_known_total >= 900:
+            if (player_instance.watched_marked or last_known_progress >= 90) and last_known_total >= MIN_REAL_VIDEO_SECONDS:
                 try:
                     from resources.lib.providers.trakt_sync import update_kodi_library_watchstatus as _update_lib_watch
                     _lib_title = player_instance.title

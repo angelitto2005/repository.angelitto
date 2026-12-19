@@ -392,6 +392,86 @@ def _mirror_to_punchplay_db(movies, episodes):
         [(tid, s, e, d) for tid, s, e, _t, d in episodes])
 
 
+def _refresh_dst_upnext_after_import(dst, episodes):
+    # Dupa mirror-ul de istoric, avanseaza randurile Up Next ale destinatiei care aratau episoade acum vizionate.
+    if not episodes:
+        return False
+    spec = {
+        'trakt': ('trakt_sync', 'trakt_next_episodes', 'trakt_watched_episodes', 'refresh_next_episode'),
+        'mdblist': ('mdblist_sync', 'mdblist_next_episodes', 'mdblist_watched_episodes', 'refresh_next_episode_mdblist'),
+        'simkl': ('simkl_sync', 'simkl_next_episodes', 'simkl_watched_episodes', 'refresh_next_episode_simkl'),
+        'punchplay': ('punchplay_sync', 'punchplay_next_episodes', 'punchplay_watched_episodes', 'refresh_next_episode_punchplay'),
+    }.get(dst)
+    if not spec:
+        return False
+    mod_name, next_tbl, watched_tbl, refresh_name = spec
+    show_ids = []
+    seen = set()
+    for ep in episodes:
+        tid = str(ep[0])
+        if tid and tid not in seen:
+            seen.add(tid)
+            show_ids.append(tid)
+    try:
+        import importlib
+        mod = importlib.import_module('resources.lib.providers.' + mod_name)
+        refresh_fn = getattr(mod, refresh_name)
+        conn = mod.get_connection()
+        try:
+            c = conn.cursor()
+            stale = []
+            for tid in show_ids:
+                c.execute("SELECT season, episode FROM %s WHERE tmdb_id=?" % next_tbl, (tid,))
+                row = c.fetchone()
+                if not row:
+                    continue
+                try:
+                    c.execute("SELECT 1 FROM %s WHERE tmdb_id=? AND season=? AND episode=?" % watched_tbl,
+                              (tid, int(row[0]), int(row[1])))
+                except Exception:
+                    continue
+                if c.fetchone():
+                    stale.append(tid)
+        finally:
+            conn.close()
+        if not stale:
+            return False
+
+        def _one(tid):
+            try:
+                refresh_fn(tid, refresh_ui=False)
+                return tid
+            except TypeError:
+                try:
+                    refresh_fn(tid)
+                    return tid
+                except Exception:
+                    return None
+            except Exception:
+                return None
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        changed = []
+        ex = ThreadPoolExecutor(max_workers=4)
+        try:
+            futs = [ex.submit(_one, tid) for tid in stale]
+            for f in as_completed(futs):
+                r = f.result()
+                if r:
+                    changed.append(r)
+        finally:
+            try:
+                ex.shutdown(wait=True, cancel_futures=True)
+            except TypeError:
+                ex.shutdown(wait=True)
+        if changed:
+            xbmc.log("[HISTORY IMPORT] Up Next rows refreshed after import for %d shows: %s"
+                     % (len(changed), ','.join(changed[:20])), xbmc.LOGINFO)
+        return bool(changed)
+    except Exception as e:
+        xbmc.log("[HISTORY IMPORT] Up Next refresh after import error: %s" % e, xbmc.LOGWARNING)
+        return False
+
+
 # Entry point.
 
 def import_history(direction):
@@ -510,10 +590,21 @@ def import_history(direction):
         added_m, added_e = push[dst](None, movies, episodes, cb)
         update(92, "Updating local database...")
         mirror[dst](movies, episodes)
+        _next_changed = False
+        try:
+            _next_changed = _refresh_dst_upnext_after_import(dst, episodes)
+        except Exception:
+            _next_changed = False
 
         update(98, "Clearing cache...")
         from resources.lib.providers.watched_provider import _invalidate_fast_cache
         _invalidate_fast_cache()
+        if _next_changed:
+            try:
+                from resources.lib.providers.watched_provider import _upnext_refresh_now
+                _upnext_refresh_now()
+            except Exception:
+                pass
 
         if prog:
             try:

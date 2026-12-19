@@ -21,6 +21,7 @@ MDBLIST_ICON = os.path.join(ADDON_PATH, 'resources', 'media', 'mdblist.png')
 
 _API_LOCK = threading.Lock()
 _SESSION = None
+MDBLIST_APP_NAME = 'TMDb Movies'
 
 def _get_session():
     global _SESSION
@@ -169,6 +170,13 @@ class MDBListAPI:
         except requests.HTTPError as e:
             if silent_404 and e.response.status_code == 404:
                 xbmc.log(f'[MDBList] HTTP 404 on {method} /{path}: {e.response.text[:300]}', xbmc.LOGDEBUG)
+            elif e.response.status_code == 409 and (path.startswith('v2/scrobble/') or path.startswith('sync/playback/')):
+                # 409 = duplicate/already recorded, nothing to record; treat as done.
+                xbmc.log(f'[MDBList] HTTP 409 on {method} /{path}: already recorded / nothing to mark', xbmc.LOGINFO)
+                try:
+                    return e.response.json()
+                except Exception:
+                    return {'status': 'duplicate'}
             else:
                 xbmc.log(f'[MDBList] HTTP {e.response.status_code} on {method} /{path}: {e.response.text[:300]}', xbmc.LOGERROR)
             return None
@@ -394,12 +402,24 @@ class MDBListAPI:
         return self._post('sync/dropped/remove', data=data)
 
     # Scrobble.
+    def _app_info(self):
+        name = MDBLIST_APP_NAME
+        version = ''
+        try:
+            version = str(ADDON.getAddonInfo('version') or '')
+        except Exception:
+            pass
+        return name, version
+
     def _scrobble_body(self, media_type, tmdb_id, progress, season=None, episode=None):
         try:
             p = min(max(float(progress), 0.0), 100.0)
         except:
             p = 0.0
-        body = {'progress': round(p, 2)}
+        app_name, app_version = self._app_info()
+        body = {'progress': round(p, 2), 'app_name': app_name}
+        if app_version:
+            body['app_version'] = app_version
         ids = {'tmdb': int(tmdb_id)}
         if media_type == 'movie':
             body['movie'] = {'ids': ids}
@@ -410,13 +430,13 @@ class MDBListAPI:
         return body
 
     def scrobble_start(self, media_type, tmdb_id, progress=0, season=None, episode=None):
-        return self._post('scrobble/start', data=self._scrobble_body(media_type, tmdb_id, progress, season, episode))
+        return self._post('v2/scrobble/start', data=self._scrobble_body(media_type, tmdb_id, progress, season, episode))
 
     def scrobble_pause(self, media_type, tmdb_id, progress, season=None, episode=None):
-        return self._post('scrobble/pause', data=self._scrobble_body(media_type, tmdb_id, progress, season, episode))
+        return self._post('v2/scrobble/pause', data=self._scrobble_body(media_type, tmdb_id, progress, season, episode))
 
     def scrobble_stop(self, media_type, tmdb_id, progress, season=None, episode=None):
-        return self._post('scrobble/stop', data=self._scrobble_body(media_type, tmdb_id, progress, season, episode))
+        return self._post('v2/scrobble/stop', data=self._scrobble_body(media_type, tmdb_id, progress, season, episode))
 
     def scrobble_clear(self, media_type=None, tmdb_id=None, season=None, episode=None, silent_404=False):
         if tmdb_id is None:
@@ -425,6 +445,9 @@ class MDBListAPI:
         if media_type != 'movie' and season is not None and episode is not None:
             data['show']['season'] = {'number': int(season), 'episode': {'number': int(episode)}}
         return self._post('scrobble/clear', data=data, silent_404=silent_404)
+
+    def mark_playback_session_watched(self, session_id):
+        return self._post(f'sync/playback/{int(session_id)}/watched', silent_404=True)
 
     # Checkin.
     def checkin_get(self):

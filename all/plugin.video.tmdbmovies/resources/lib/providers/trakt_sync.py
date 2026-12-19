@@ -3728,7 +3728,7 @@ def mark_as_unwatched_internal(tmdb_id, content_type, season=None, episode=None,
             pass
 
 
-def refresh_next_episode(tmdb_id, ignore_hidden=False):
+def refresh_next_episode(tmdb_id, ignore_hidden=False, refresh_ui=True):
     from resources.lib.api import tmdb_api
     import datetime
     
@@ -3736,6 +3736,8 @@ def refresh_next_episode(tmdb_id, ignore_hidden=False):
     log(f"[UP NEXT] Calculating next LOCAL episode for TMDb {tmdb_id}...")
     
     def _trigger_ui_refresh():
+        if not refresh_ui:
+            return
         try:
             from resources.lib.providers.watched_provider import _upnext_refresh_now
             _upnext_refresh_now()

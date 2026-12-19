@@ -1,3 +1,4 @@
+import os
 import requests
 import xbmc
 import xbmcvfs
@@ -7337,39 +7338,151 @@ def scrape_seedpool(imdb_id, content_type, season=None, episode=None, title_quer
 _speedapp_channel_lock = threading.Lock()
 _speedapp_channel_ids = None
 
-# /api/login are rate-limit agresiv (429 cu zeci de minute) -> cache JWT + backoff la esec
+# /api/login are rate-limit agresiv (429) -> token persistent pe disc + backoff dupa retry-ul serverului
 _speedapp_auth_lock = threading.Lock()
 _speedapp_token = None
 _speedapp_token_ts = 0
-_speedapp_auth_fail = 0
+_speedapp_token_user = ''
+_speedapp_auth_retry_at = 0
+_speedapp_token_file = None
+
+def _speedapp_token_path():
+    global _speedapp_token_file
+    if not _speedapp_token_file:
+        from resources.lib.core.config import ADDON_DATA_DIR
+        _speedapp_token_file = os.path.join(ADDON_DATA_DIR, 'speedapp_token.json')
+    return _speedapp_token_file
+
+def _speedapp_user_hash(username):
+    return hashlib.sha256((username or '').encode('utf-8')).hexdigest()[:16]
+
+def _speedapp_token_expired(token, saved_at):
+    now = time.time()
+    try:
+        payload = token.split('.')[1]
+        payload += '=' * (-len(payload) % 4)
+        exp = json.loads(base64.urlsafe_b64decode(payload)).get('exp')
+        if exp:
+            return now >= float(exp) - 60
+    except Exception:
+        pass
+    try:
+        return not saved_at or (now - float(saved_at)) >= 12 * 86400
+    except Exception:
+        return True
+
+def _speedapp_load_state(user_hash):
+    try:
+        with open(_speedapp_token_path(), 'r', encoding='utf-8') as f:
+            st = json.load(f)
+        if isinstance(st, dict) and st.get('user') == user_hash:
+            return st
+    except Exception:
+        pass
+    return {}
+
+def _speedapp_save_state(state):
+    try:
+        path = _speedapp_token_path()
+        folder = os.path.dirname(path)
+        if folder and not os.path.isdir(folder):
+            os.makedirs(folder)
+        tmp = path + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(state, f)
+        try:
+            os.chmod(tmp, 0o600)
+        except Exception:
+            pass
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+def _speedapp_retry_seconds(r):
+    try:
+        ra = str(r.headers.get('Retry-After') or '').strip()
+        if ra.isdigit():
+            return max(3, int(ra))
+    except Exception:
+        pass
+    try:
+        detail = str((r.json() or {}).get('detail') or '')
+        m = re.search(r'retry in (\d+)', detail, re.I)
+        if m:
+            return max(3, int(m.group(1)))
+    except Exception:
+        pass
+    return 600
+
+def _speedapp_clear_token(auth_header=None):
+    global _speedapp_token, _speedapp_token_ts, _speedapp_auth_retry_at
+    with _speedapp_auth_lock:
+        if auth_header and _speedapp_token and auth_header != 'Bearer ' + _speedapp_token:
+            return
+        _speedapp_token = None
+        _speedapp_token_ts = 0
+        _speedapp_auth_retry_at = 0
+        try:
+            path = _speedapp_token_path()
+            if os.path.exists(path):
+                os.remove(path)
+        except Exception:
+            pass
 
 def _speedapp_auth(session, ua, username, password, base_url, force=False):
-    global _speedapp_token, _speedapp_token_ts, _speedapp_auth_fail
+    global _speedapp_token, _speedapp_token_ts, _speedapp_token_user, _speedapp_auth_retry_at
     with _speedapp_auth_lock:
-        if _speedapp_auth_fail and (time.time() - _speedapp_auth_fail) < 600:
+        user_hash = _speedapp_user_hash(username)
+        now = time.time()
+        if _speedapp_token_user != user_hash:
+            _speedapp_token = None
+            _speedapp_token_ts = 0
+            _speedapp_token_user = user_hash
+            _speedapp_auth_retry_at = 0
+        if not _speedapp_token:
+            st = _speedapp_load_state(user_hash)
+            if st:
+                tok = str(st.get('token') or '')
+                try:
+                    saved = float(st.get('saved_at') or 0)
+                except Exception:
+                    saved = 0
+                if tok and not _speedapp_token_expired(tok, saved):
+                    _speedapp_token = tok
+                    _speedapp_token_ts = saved or now
+                try:
+                    _speedapp_auth_retry_at = float(st.get('retry_at') or 0)
+                except Exception:
+                    _speedapp_auth_retry_at = 0
+        if not force and _speedapp_token and not _speedapp_token_expired(_speedapp_token, _speedapp_token_ts):
             return _speedapp_token
-        if not force and _speedapp_token and (time.time() - _speedapp_token_ts) < 12 * 86400:
-            return _speedapp_token
+        if _speedapp_auth_retry_at and now < _speedapp_auth_retry_at:
+            return None
         try:
             r = session.post(base_url + '/api/login',
                 json={'username': username, 'password': password},
                 headers={"User-Agent": ua, "Content-Type": "application/json"}, timeout=15)
         except Exception as e:
-            _speedapp_auth_fail = time.time()
+            _speedapp_auth_retry_at = now + 600
+            _speedapp_save_state({'user': user_hash, 'token': '', 'saved_at': 0, 'retry_at': _speedapp_auth_retry_at})
             xbmc.log("[TMDb Movies] [SpeedApp] login error: %s" % str(e), xbmc.LOGERROR)
-            return _speedapp_token
+            return None
         if r.status_code != 201:
-            _speedapp_auth_fail = time.time()
-            xbmc.log("[TMDb Movies] [SpeedApp] login HTTP %d (pauza 10 min): %s" % (r.status_code, r.text[:110]), xbmc.LOGERROR)
-            return _speedapp_token
+            wait = _speedapp_retry_seconds(r) if r.status_code == 429 else 600
+            _speedapp_auth_retry_at = now + wait + 1
+            _speedapp_save_state({'user': user_hash, 'token': '', 'saved_at': 0, 'retry_at': _speedapp_auth_retry_at})
+            xbmc.log("[TMDb Movies] [SpeedApp] login HTTP %d (retry in %ds)" % (r.status_code, wait), xbmc.LOGERROR)
+            return None
         tok = None
         try:
             tok = r.json().get('token')
         except Exception:
             pass
         if tok:
-            _speedapp_token = tok
+            _speedapp_token = str(tok)
             _speedapp_token_ts = time.time()
+            _speedapp_auth_retry_at = 0
+            _speedapp_save_state({'user': user_hash, 'token': _speedapp_token, 'saved_at': _speedapp_token_ts, 'retry_at': 0})
         return _speedapp_token
 
 def _speedapp_get_channel_ids(session, auth_headers):
@@ -7551,6 +7664,8 @@ def _speedapp_new_api_search(session, auth_headers, base_url, imdb_id, passkey, 
                 except Exception:
                     pass
             if r.status_code != 200:
+                if r.status_code == 401:
+                    _speedapp_clear_token(auth_headers.get('Authorization'))
                 xbmc.log("[TMDb Movies] [SpeedApp] noul API %s -> HTTP %s: %s" % (
                     scope or 'browse', r.status_code, r.text[:110]), xbmc.LOGERROR)
                 continue
@@ -7620,6 +7735,8 @@ def _speedapp_api_search(session, auth_headers, base_url, imdb_id, passkey, fall
                     if all_streams:
                         break
                 else:
+                    if r.status_code == 401:
+                        _speedapp_clear_token(auth_headers.get('Authorization'))
                     xbmc.log("[TMDb Movies] [SpeedApp] API search HTTP %d with channels %s" % (r.status_code, attempt_channels), xbmc.LOGERROR)
             except Exception as e:
                 xbmc.log("[TMDb Movies] [SpeedApp] API search error: %s" % str(e), xbmc.LOGERROR)
@@ -7651,6 +7768,8 @@ def _speedapp_api_search(session, auth_headers, base_url, imdb_id, passkey, fall
                         if kept:
                             break
                     else:
+                        if r.status_code == 401:
+                            _speedapp_clear_token(auth_headers.get('Authorization'))
                         xbmc.log("[TMDb Movies] [SpeedApp] API name search %r HTTP %d with channels %s" % (search_term, r.status_code, attempt_channels), xbmc.LOGERROR)
                 except Exception as e:
                     xbmc.log("[TMDb Movies] [SpeedApp] API name search error: %s" % str(e), xbmc.LOGERROR)

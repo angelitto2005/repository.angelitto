@@ -688,7 +688,7 @@ def _sync_single_unwatched(tmdb_id, content_type, season=None, episode=None):
         pass
 
 # Up Next recompute.
-def refresh_next_episode_mdblist(tmdb_id, ignore_hidden=False):
+def refresh_next_episode_mdblist(tmdb_id, ignore_hidden=False, refresh_ui=True):
     """Recalculeaza episodul Up Next local dupa mark watched/unwatched.
 
     Rescrie randul din mdblist_next_episodes (fara server snapshot) si da
@@ -697,6 +697,8 @@ def refresh_next_episode_mdblist(tmdb_id, ignore_hidden=False):
     from resources.lib.api import tmdb_api
 
     def _trigger_ui_refresh():
+        if not refresh_ui:
+            return
         try:
             try:
                 # Up Next s-a schimbat local -> doar listele se invalideaza.
@@ -1626,6 +1628,8 @@ def _sync_playback(api):
     conn = get_connection()
     c = conn.cursor()
     _sync_ok = False
+    marked_keys = set()
+    marked_any = False
     try:
         data = api.get_playback_sessions()
         sessions = data if isinstance(data, list) else (data or {}).get('items', [])
@@ -1633,6 +1637,54 @@ def _sync_playback(api):
             c.execute("DELETE FROM mdblist_playback_progress")
             conn.commit()
             return
+        try:
+            from resources.lib.providers.mdblist_api import MDBLIST_APP_NAME
+        except Exception:
+            MDBLIST_APP_NAME = 'TMDb Movies'
+        kept = []
+        for item in sessions:
+            if not isinstance(item, dict):
+                continue
+            if not (item.get('past_watched_mark') and item.get('app_name') == MDBLIST_APP_NAME and item.get('id') is not None):
+                kept.append(item)
+                continue
+            try:
+                res = api.mark_playback_session_watched(item['id'])
+            except Exception:
+                res = None
+            if not (isinstance(res, dict) and res.get('action') == 'watched'):
+                kept.append(item)
+                continue
+            type_ = item.get('type', '') or item.get('media_type', 'movie')
+            mtype = 'movie' if type_ == 'movie' else 'episode'
+            watched_at = res.get('watched_at') or item.get('paused_at') or item.get('updated_at') or ''
+            s, e = 0, 0
+            if mtype == 'movie':
+                inner = item.get('movie') or {}
+                tid = str(inner.get('ids', {}).get('tmdb', '') or item.get('tmdb', '') or item.get('tmdb_id', ''))
+                if tid:
+                    c.execute("INSERT OR REPLACE INTO mdblist_watched_movies (tmdb_id, title, year, last_watched_at) VALUES (?,?,?,?)",
+                              (tid, inner.get('title', 'Unknown'), str(inner.get('year', '') or ''), watched_at))
+            else:
+                show = item.get('show') or {}
+                tid = str(show.get('ids', {}).get('tmdb', '') or item.get('tmdb', '') or item.get('tmdb_id', ''))
+                ep_obj = item.get('episode') or {}
+                try:
+                    s = int(ep_obj.get('season', item.get('season', 0)) or 0)
+                except Exception:
+                    s = 0
+                try:
+                    e = int(ep_obj.get('number', item.get('episode', 0)) or 0)
+                except Exception:
+                    e = 0
+                if tid:
+                    c.execute("INSERT OR REPLACE INTO mdblist_watched_episodes (tmdb_id, season, episode, title, last_watched_at) VALUES (?,?,?,?,?)",
+                              (tid, s, e, show.get('title', 'Unknown Show'), watched_at))
+            if tid:
+                marked_keys.add(f"{tid}_{mtype}_{s}_{e}")
+            marked_any = True
+            xbmc.log(f"[MDBList] Auto-marked orphan session {item.get('id')} watched ({mtype} tmdb={tid} S{s}E{e})", xbmc.LOGINFO)
+        sessions = kept
         rows = []
         for item in sessions:
             if not isinstance(item, dict):
@@ -1674,6 +1726,12 @@ def _sync_playback(api):
 
     if not _sync_ok:
         return
+    if marked_any:
+        try:
+            from resources.lib.core.cache import clear_all_fast_cache
+            clear_all_fast_cache()
+        except Exception:
+            pass
 
     # Resume import (MDBList provider only; magic >1e6 local seconds kept).
     try:
@@ -1738,6 +1796,8 @@ def _sync_playback(api):
             lrows.append((tid, type_, s, e, progress, paused_at, title, year, ''))
         now = _dt.datetime.utcnow()
         for key, loc in local_progress.items():
+            if key in marked_keys:
+                continue
             if not any(r[0] == loc['tmdb_id'] and r[1] == loc['media_type'] and r[2] == loc['season'] and r[3] == loc['episode'] for r in lrows):
                 try:
                     clean_date = str(loc['paused_at']).replace('.000Z', '').replace('Z', '')

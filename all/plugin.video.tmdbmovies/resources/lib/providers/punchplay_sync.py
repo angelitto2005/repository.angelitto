@@ -765,11 +765,13 @@ def _trigger_ui_refresh():
     except:
         pass
 
-def refresh_next_episode_punchplay(tmdb_id, ignore_hidden=False):
+def refresh_next_episode_punchplay(tmdb_id, ignore_hidden=False, refresh_ui=True):
     from resources.lib.api import tmdb_api
     import datetime
 
     def _local_trigger():
+        if not refresh_ui:
+            return
         try:
             try:
                 # Up Next s-a schimbat local -> doar listele se invalideaza.
