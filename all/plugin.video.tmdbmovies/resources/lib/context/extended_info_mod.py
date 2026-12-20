@@ -3245,7 +3245,7 @@ def play_youtube_and_return(yt_id, title=None, genre=None, tmdb_id=None, dbtype=
 
 
 def play_imdb_and_return(url, title=None, genre=None, plot=None, studio=None, fallback_video_id='', art=None):
-    """Trailerul de pe IMDb (MP4 direct); daca URL-ul a expirat, clipul YouTube."""
+    """Trailerul de pe IMDb (HLS, MP4 fallback); daca URL-ul a expirat, clipul YouTube."""
     if url:
         li = xbmcgui.ListItem(path=url)
         try:

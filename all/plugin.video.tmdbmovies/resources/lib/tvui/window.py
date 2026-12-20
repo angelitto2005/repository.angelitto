@@ -74,6 +74,7 @@ class TVWindow(xbmcgui.WindowXML):
         self._hero_art = '0'
         self._art_quality_seen = None
         self._was_playing = False
+        self._playing_mark = ''
         self._playing_since = 0.0
         self._prev_focus = None
         self._last_focus = 0
@@ -298,6 +299,7 @@ class TVWindow(xbmcgui.WindowXML):
             self._abandon_until = 0.0
         self._tv_play_own = False
         self._tv_play_pending = False
+        self._playing_mark = ''
         self._now_playing = False
         self._alive = False
         self._stop.set()
@@ -2475,14 +2477,37 @@ class TVWindow(xbmcgui.WindowXML):
             time.time() - started))
         self._save_home_cache()
 
-    def _is_trailer_file(self):
+    def _tmdbm_proxy_port(self):
         try:
-            path = (xbmc.Player().getPlayingFile() or '').lower()
+            path = xbmcvfs.translatePath(
+                'special://profile/addon_data/tmdbm.trailers/proxy_port.txt')
+            with open(path, 'r') as handle:
+                return (handle.read() or '').strip()
         except Exception:
-            return False
-        return any(mark in path for mark in (
-            'imdb-video', 'youtube.com', 'youtu.be', 'googlevideo',
-            'tmdbm.trailers', 'mode=play_trailer', 'mode=youtube_play'))
+            return ''
+
+    def _is_trailer_file(self, path=None):
+        if path is None:
+            try:
+                path = xbmc.Player().getPlayingFile() or ''
+            except Exception:
+                return False
+        path = path.lower()
+        if any(mark in path for mark in (
+                'imdb-video', 'youtube.com', 'youtu.be', 'googlevideo',
+                'plugin.video.youtube', 'tmdbm.trailers',
+                'mode=play_trailer', 'mode=youtube_play')):
+            return True
+        # tmdbm.trailers resolves YouTube DASH to its shared local proxy
+        # (http://127.0.0.1:<port>/mpd/<id>.mpd), so the plugin/YouTube
+        # markers are gone from the playing file Kodi reports.
+        if '/mpd/' in path and path.startswith(
+                ('http://127.0.0.1:', 'http://localhost:')):
+            port = self._tmdbm_proxy_port()
+            if not port:
+                return True
+            return (':{}/'.format(port)) in path
+        return False
 
     def _preview_log_watch(self):
         # Count Kodi's stall log lines since the preview started.
@@ -2612,8 +2637,17 @@ class TVWindow(xbmcgui.WindowXML):
                     self._trailer_play = False
                     self._was_playing = False
                     return
-        if playing and not self._was_playing:
-            self._playing_since = time.time()
+        current_file = ''
+        if playing:
+            try:
+                current_file = xbmc.Player().getPlayingFile() or ''
+            except Exception:
+                current_file = ''
+        switched = bool(playing and current_file
+                        and current_file != self._playing_mark)
+        if playing and (not self._was_playing or switched):
+            if not self._was_playing:
+                self._playing_since = time.time()
             if self._preview_on:
                 if self._preview_full:
                     # The full trailer always plays with sound.
@@ -2621,10 +2655,20 @@ class TVWindow(xbmcgui.WindowXML):
                         self._restore_mute()
                 elif not self._mute_owned:
                     self._preview_mute_on()
-            self._trailer_playing = (
-                self._preview_on or self._trailer_play
-                or (self._is_trailer_file()
-                    and time.time() >= self._user_play_until))
+            is_trailer = self._is_trailer_file(current_file)
+            # Trailers played from a dialog (Extended INFO, TMDb INFO) open
+            # the player directly, without _play_start/PlayMedia; any
+            # non-preview trailer file is the viewer's own playback.
+            user_trailer = (is_trailer and not self._preview_on
+                            and (self._tv_play_own
+                                 or time.time() >= self._preview_quiet_until))
+            started = self._trailer_play or user_trailer
+            self._trailer_playing = self._preview_on or started
+            if started and not self._preview_on and not self._tv_play_own:
+                # Own it like a film, so the TV window keeps rendering its
+                # frames and the Now Playing entry brings it back to fullscreen.
+                self._tv_play_own = True
+                self._remember_playing_file()
             self._trailer_play = False
         elif not playing and self._was_playing and not self._preview_on:
             if time.time() - self._playing_since > 3.0:
@@ -2649,6 +2693,11 @@ class TVWindow(xbmcgui.WindowXML):
                     self._play_refresh_due = time.time() + 2.5
             self._trailer_play = False
             self._trailer_playing = False
+        if playing:
+            if current_file:
+                self._playing_mark = current_file
+        else:
+            self._playing_mark = ''
         self._was_playing = playing
 
     def _invalidate_rows(self):
@@ -3117,6 +3166,15 @@ class TVWindow(xbmcgui.WindowXML):
                 self._info_return_row = True
             elif mode == 'play_trailer':
                 self._trailer_play = True
+                # Same ownership handshake as _play_start: trailers open the
+                # player directly (RunPlugin -> Player().play), not PlayMedia.
+                self._abandon_url = ''
+                self._abandon_until = 0.0
+                self._abandon_blank = 0.0
+                self._user_play_until = time.time() + 60.0
+                self._tv_play_own = False
+                self._tv_play_pending = True
+                self._tv_play_pending_until = time.time() + 60.0
         action = item['action'] or ''
         if action.startswith('Container.Update('):
             # No own container: open the listing as a TV screen instead.

@@ -53,6 +53,8 @@ LOW_CORE_CACHE_BYTES = 36 * 1024 * 1024
 # 32-bit boxes cap pinned bytes (TV process + FAST numbers thrash swap).
 LOW_MEMORY_PREFETCH_BYTES = 32 * 1024 * 1024
 LOW_MEMORY_CACHE_BYTES = 64 * 1024 * 1024
+LOW_MEMORY_WORKERS = 10             # 4 cores / 2 GB: 48 TLS sockets only starve each other
+MIN_FIT_WORKERS = 8                 # keep enough sockets to hide the round trip
 PROFILE_AUTO = 0                    # cores decide (the old behaviour)
 PROFILE_LOW = 1                     # force the small-box numbers
 PROFILE_FAST = 2                    # force the large numbers
@@ -327,10 +329,12 @@ class Session(object):
         profile = int(self.options.get('profile') or PROFILE_AUTO)
         profile = max(PROFILE_AUTO, min(PROFILE_CUSTOM, profile))
         low_core = cores <= LOW_CORE_CORES
+        low_memory = low_core and sys.maxsize < 2 ** 32
         worker_cap = MAX_WORKERS
         if profile == PROFILE_LOW or (profile == PROFILE_AUTO and low_core):
             worker_cap = min(worker_cap, LOW_CORE_WORKERS)
-        self.worker_target = max(1, min(worker_cap, connections))
+        if low_memory:
+            worker_cap = min(worker_cap, LOW_MEMORY_WORKERS)
         self.pipeline = max(1, int(self.options.get('pipeline') or PIPELINE))
         self.timeout = int(self.options.get('timeout') or 20)
         prefetch = int(self.options.get('prefetch_bytes') or 12 * 1024 * 1024)
@@ -341,11 +345,21 @@ class Session(object):
         elif profile == PROFILE_FAST:
             prefetch = FAST_PREFETCH_BYTES
             cache = FAST_CACHE_BYTES
+        if low_memory:
+            # Keep workers, cap pinned bytes (same numbers in the VFS plan).
+            prefetch = min(prefetch, LOW_MEMORY_PREFETCH_BYTES)
+            cache = min(cache, LOW_MEMORY_CACHE_BYTES)
+        # More articles in flight than the prefetch window only evicts what was
+        # just fetched (48 workers x 2 on 32 MB was the old Xiaomi stall).
+        fit_workers = max(MIN_FIT_WORKERS,
+                          int(prefetch // max(1, self.pipeline * PREFETCH_PER_SLOT_BYTES)))
+        if low_memory:
+            fit_workers = min(fit_workers, LOW_MEMORY_WORKERS)
+        self.worker_target = max(1, min(worker_cap, connections, fit_workers))
         self.prefetch_bytes = max(prefetch, min(HARD_PREFETCH_BYTES,
                                                 self.worker_target * self.pipeline * PREFETCH_PER_SLOT_BYTES))
         self.cache_limit = max(cache, self.prefetch_bytes + CACHE_MARGIN_BYTES)
-        if low_core and sys.maxsize < 2 ** 32:
-            # Keep workers, cap pinned bytes (same numbers in the VFS plan).
+        if low_memory:
             self.prefetch_bytes = min(self.prefetch_bytes, LOW_MEMORY_PREFETCH_BYTES)
             self.cache_limit = min(self.cache_limit, LOW_MEMORY_CACHE_BYTES)
         self.profile = profile

@@ -1,3 +1,6 @@
+1.1.389
+- Fixed IMDb trailer seek issue
+
 1.1.388
 - Short episodes: Lowered dummy detection threshold from 15 to 5 minutes, preventing short anime episodes from losing their watched status.
 - MDBList scrobbling: Migrated to API v2 with improved start, pause, stop and resume handling. Episodes are marked watched only on stop at 80%+; duplicate events are handled safely.

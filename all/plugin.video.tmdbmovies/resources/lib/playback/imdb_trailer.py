@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
 """Trailers from IMDb's public GraphQL endpoint.
 
-IMDb serves signed progressive MP4 files for a title's videos. They are
-complete files with the moov atom up front, so Kodi's own demuxer plays
-them directly: no DASH manifest, no proxy, no adaptive stream. That makes
-the start almost instant, which is the whole point of the IMDb mode.
+IMDb serves an HLS rendition and signed progressive MP4 files for a title's
+videos. The MP4s are encoded as a single GOP (one keyframe at 0s for the
+whole 60s clip), so Kodi's demuxer cannot seek in them: every skip lands on
+the start or the end. The HLS variant playlist is split into independent TS
+segments with dense keyframes, so it seeks properly; it is preferred here
+and the MP4 is only the fallback when no HLS rendition is available.
 
 The endpoint is the one imdb.com itself calls, it needs no account and no
 token. It only answers when the request carries the imdb-web-next client
@@ -14,6 +16,7 @@ import json
 import re
 import threading
 import time
+import urllib.parse
 import urllib.request
 
 import xbmc
@@ -29,8 +32,8 @@ HEADERS = {
 }
 QUERY = ('query($id: ID!) { title(id: $id) { primaryVideos(first: 8) { edges { node { id '
          'contentType { id } playbackURLs { url videoMimeType videoDefinition } } } } } }')
-# Highest first: 1080p preferred, 480p as universal fallback.
-QUALITY_ORDER = ('DEF_1080p', 'DEF_720p', 'DEF_480p', 'DEF_SD')
+# Highest first: 4K/1440p if IMDb ever serves them, 1080p preferred, SD as fallback.
+QUALITY_ORDER = ('DEF_2160p', 'DEF_1440p', 'DEF_1080p', 'DEF_720p', 'DEF_480p', 'DEF_SD')
 URL_TTL_MAX = 6 * 3600
 URL_TTL_MARGIN = 300
 NEG_TTL = 600
@@ -128,17 +131,72 @@ def _signed_ttl(url):
     return max(60, min(ttl, URL_TTL_MAX))
 
 
+def _hls_master(node):
+    for item in node.get('playbackURLs') or []:
+        url = str((item or {}).get('url') or '')
+        mime = str((item or {}).get('videoMimeType') or '').lower()
+        if url.startswith('https://') and ('m3u8' in mime or 'mpegurl' in mime
+                                           or '.m3u8' in url.lower()):
+            return url
+    return ''
+
+
+def _mp4_files(node):
+    files = {}
+    for item in node.get('playbackURLs') or []:
+        url = str((item or {}).get('url') or '')
+        mime = str((item or {}).get('videoMimeType') or '').upper()
+        if mime == 'MP4' and url.startswith('https://'):
+            files.setdefault(item.get('videoDefinition'), url)
+    return files
+
+
+def _best_hls_variant(master_url, timeout=TIMEOUT):
+    """Highest quality media playlist URL from an HLS master, ('', '') on failure."""
+    try:
+        with urllib.request.urlopen(master_url, timeout=timeout) as response:
+            text = response.read(512 * 1024).decode('utf-8', 'replace')
+    except Exception as exc:
+        log(f"[IMDB-TRAILER] HLS master error: {exc}", xbmc.LOGWARNING)
+        return '', ''
+    lines = [line.strip() for line in text.splitlines()]
+    if not lines or not lines[0].startswith('#EXTM3U'):
+        return '', ''
+    best_score = (-1, -1)
+    best_url = ''
+    for index, line in enumerate(lines):
+        if not line.startswith('#EXT-X-STREAM-INF:'):
+            continue
+        uri = next((nxt for nxt in lines[index + 1:]
+                    if nxt and not nxt.startswith('#')), '')
+        if not uri:
+            continue
+        resolution = re.search(r'RESOLUTION=\d+x(\d+)', line)
+        bandwidth = re.search(r'BANDWIDTH=(\d+)', line)
+        score = (int(resolution.group(1)) if resolution else 0,
+                 int(bandwidth.group(1)) if bandwidth else 0)
+        if score > best_score:
+            best_score = score
+            best_url = urllib.parse.urljoin(master_url, uri)
+    if best_url:
+        return best_url, (f'HLS {best_score[0]}p' if best_score[0] else 'HLS')
+    if any(line.startswith('#EXTINF:') for line in lines):
+        return master_url, 'HLS'
+    return '', ''
+
+
 def _pick(nodes):
-    """Best signed MP4 of the first trailer node that has one."""
+    """Seekable HLS first, progressive MP4 fallback, of the first trailer node."""
     nodes = [n for n in (nodes or []) if isinstance(n, dict)]
     trailers = [n for n in nodes
                 if str((n.get('contentType') or {}).get('id') or '').endswith('.trailer')]
     for node in (trailers or nodes):
-        files = {}
-        for item in node.get('playbackURLs') or []:
-            url = str((item or {}).get('url') or '')
-            if (item or {}).get('videoMimeType') == 'MP4' and url.startswith('https://'):
-                files.setdefault(item.get('videoDefinition'), url)
+        master = _hls_master(node)
+        if master:
+            url, definition = _best_hls_variant(master)
+            if url:
+                return url, definition
+        files = _mp4_files(node)
         if not files:
             continue
         for definition in QUALITY_ORDER:
@@ -149,7 +207,7 @@ def _pick(nodes):
 
 
 def resolve(imdb_id, timeout=TIMEOUT):
-    """Signed MP4 URL of the title's trailer, '' when there is none."""
+    """Playable URL of the title's trailer (HLS preferred, MP4 fallback), '' when none."""
     imdb_id = str(imdb_id or '').strip()
     if not re.fullmatch(r'tt\d{5,10}', imdb_id):
         return '', ''

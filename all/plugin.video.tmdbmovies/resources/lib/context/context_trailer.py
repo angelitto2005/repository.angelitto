@@ -317,7 +317,7 @@ def main():
         'ListItem.Property(imdbId)'
     ])
 
-    # IMDb mode: IMDb trailer first (direct MP4), YouTube as fallback.
+    # IMDb mode: IMDb trailer first (HLS for seeking, MP4 fallback), YouTube as fallback.
     try:
         from resources.lib.playback.trailer_player import get_trailer_mode, imdb_trailer_url
     except Exception:
