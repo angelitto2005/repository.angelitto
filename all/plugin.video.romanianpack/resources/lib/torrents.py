@@ -613,6 +613,99 @@ _SP_JUNK = r'(?i)\b(trailer|sample|cam|camrip|hdts|hdtc|ts|telesync|scr|screener
 _SP_LOCK = threading.Lock()
 _SP_MEM = {'token': None, 'ts': 0, 'fails': 0}
 _SP_QUOTA = {'logged': False, 'warned': False}
+_SP_CATS = {
+    'appz': 1, 'movies_dvd_ro': 2, 'anime_hentai': 3, 'music': 5, 'ebooks': 6,
+    'movies_dvd': 7, 'movies_hd': 8, 'documentary': 9, 'movies_sd': 10,
+    'games_pc': 11, 'linux': 14, 'xxx': 15, 'movies_bluray': 17, 'images': 18,
+    'mobile': 19, 'sport': 22, 'movies_blurayro': 24, 'movies_hd_ro': 29,
+    'movies_sd_ro': 35, 'mac': 37, 'movies_packs': 38, 'tv_packs': 41,
+    'tv_hd': 43, 'tv_hd_ro': 44, 'tv_sd': 45, 'tv_sd_ro': 46, 'xxx_dvd': 47,
+    'xxx_hd': 48, 'xxx_imgset': 49, 'xxx_packs': 50, 'xxx_sd': 51,
+    'games_console': 52, 'uhd_ro': 57, 'sports_ro': 58, 'ro_movie': 59,
+    'ro_tv': 60, 'uhd': 61, 'cartoons': 62, 'documentary_ro': 63,
+    'music_videos': 64, 'tutorial': 65, 'tv_pack_ro': 66, 'misc': 67,
+    'music_lossless': 68,
+}
+
+
+def _sp_cat_reverse(extra=None):
+    rev = {}
+    for k, v in _SP_CATS.items():
+        rev[int(v)] = k
+    try:
+        for k, v in (extra or {}).items():
+            rev[int(v)] = k
+    except Exception:
+        pass
+    return rev
+
+
+def _sp_legacy_params(params):
+    p = dict(params or {})
+    out = {}
+    search = p.get('search')
+    if search:
+        s = str(search).strip()
+        if re.match(r'^tt\d+$', s):
+            out['imdbId'] = s
+        else:
+            out['search'] = s
+    for k in ('page', 'itemsPerPage', 'sort', 'direction', 'scope'):
+        if p.get(k) not in (None, ''):
+            out[k] = p.get(k)
+    cats = p.get('categories[]')
+    if cats:
+        if isinstance(cats, (list, tuple)):
+            out['categories[]'] = [str(x) for x in cats]
+        else:
+            out['categories[]'] = str(cats)
+    return out
+
+
+def _sp_normalize_legacy(t, rev):
+    cat = t.get('category') or {}
+    cid = cat.get('id')
+    canonical = cat.get('canonicalName') or ''
+    if not canonical and cid is not None:
+        try:
+            canonical = rev.get(int(cid), '')
+        except Exception:
+            canonical = ''
+    try:
+        size = int(t.get('size') or 0)
+    except Exception:
+        size = 0
+    dvf = t.get('download_volume_factor', 1)
+    uvf = t.get('upload_volume_factor', 1)
+    try:
+        free = bool(t.get('is_freeleech')) or float(dvf) == 0
+    except Exception:
+        free = bool(t.get('is_freeleech'))
+    try:
+        double = bool(t.get('is_double_upload')) or float(uvf) > 1
+    except Exception:
+        double = bool(t.get('is_double_upload'))
+    try:
+        half = bool(t.get('is_half_download')) or (not free and float(dvf if dvf is not None else 1) == 0.5)
+    except Exception:
+        half = bool(t.get('is_half_download'))
+    return {
+        'id': t.get('id'),
+        'name': t.get('name') or '',
+        'seeders': t.get('seeders') or 0,
+        'leechers': t.get('leechers') or 0,
+        'size': size,
+        'category': {'id': cid, 'name': cat.get('name') or '', 'canonicalName': canonical},
+        'isFreeleech': free,
+        'isDoubleUpload': double,
+        'isHalfDownload': half,
+        'isInternal': bool(t.get('is_internal')),
+        'isSticky': bool(t.get('is_sticky')),
+        'timesCompleted': t.get('times_completed') or 0,
+        'title': t.get('title') or '',
+        'year': t.get('year') or '',
+        'imdb_id': t.get('imdb_id') or '',
+    }
 
 
 def _sp_fmt_params(params):
@@ -880,14 +973,20 @@ class speedapp(Torrent):
             return new_tok
 
     def _api_get(self, path, params):
+        # login-ul user/parola merge doar pe API-ul legacy /torrent; /torrents cere OAuth/personal token
+        params = dict(params or {})
+        legacy = path == '/torrents'
+        rev = _sp_cat_reverse(_sp_cache_read().get('categories')) if legacy else None
+        if legacy:
+            params = _sp_legacy_params(params)
         for attempt in (0, 1):
             tok = self._token(force=(attempt == 1))
             if not tok:
                 return None
+            url = _SP_API + ('/torrent' if legacy else path)
             try:
-                r = requests.get(_SP_API + path, params=params,
-                                 headers={'User-Agent': _SP_UA, 'Authorization': 'Bearer ' + tok,
-                                          'Accept': 'application/ld+json'},
+                r = requests.get(url, params=params,
+                                 headers={'User-Agent': _SP_UA, 'Authorization': 'Bearer ' + tok},
                                  timeout=20, verify=False)
             except Exception as e:
                 log('[SpeedApp] API %s error: %s' % (path, str(e)))
@@ -895,15 +994,31 @@ class speedapp(Torrent):
             _sp_quota(r, path)
             if r.status_code == 200:
                 try:
-                    return r.json()
+                    data = r.json()
                 except:
                     return None
+                if not legacy:
+                    return data
+                if isinstance(data, dict):
+                    items = data.get('data') or data.get('member') or []
+                elif isinstance(data, list):
+                    items = data
+                else:
+                    items = []
+                rows = [_sp_normalize_legacy(t, rev) for t in items if isinstance(t, dict)]
+                out = {'member': rows}
+                try:
+                    page = int(params.get('page') or 1)
+                    per = int(params.get('itemsPerPage') or 50)
+                    out['totalItems'] = page * per + (1 if len(rows) >= per else 0)
+                except Exception:
+                    out['totalItems'] = len(rows)
+                return out
             if r.status_code in (401, 403):
                 if attempt == 0:
                     continue
-                # login reusit, dar requestul tot 401 -> nu mai reimprospteaza in fiecare listing
                 _SP_MEM['fails'] = time.time()
-                log('[SpeedApp] token respingat (401 la %s) - pauza 10 min' % path)
+                log('[SpeedApp] token respins (%s la %s) - pauza 10 min' % (r.status_code, path))
                 return None
             if r.status_code == 429:
                 log('[SpeedApp] API rate-limit (429)')
@@ -914,21 +1029,18 @@ class speedapp(Torrent):
 
     def _categories(self):
         cache = _sp_cache_read()
-        cats = cache.get('categories')
-        if cats and (time.time() - cache.get('cats_ts', 0)) < 86400:
-            return cats
-        data = self._api_get('/categories', {'itemsPerPage': 100})
-        m = {}
-        if data:
-            for c in (data.get('member') or []):
-                if c.get('canonicalName'):
-                    m[c['canonicalName']] = c.get('id')
-        if m:
-            cache['categories'] = m
+        cats = dict(_SP_CATS)
+        cached = cache.get('categories')
+        if isinstance(cached, dict):
+            try:
+                cats.update(cached)
+            except Exception:
+                pass
+        if cache.get('categories') != cats:
+            cache['categories'] = cats
             cache['cats_ts'] = time.time()
             _sp_cache_write(cache)
-            return m
-        return cats if cats else {}
+        return cats
 
     def login(self):
         return self._token(force=True)
@@ -989,7 +1101,7 @@ class speedapp(Torrent):
         if tid is None:
             return None
         return {'nume': nume_afisat,
-                'legatura': '%s/torrents/%s/download' % (_SP_API, tid),
+                'legatura': '%s/torrent/%s/download' % (_SP_API, tid),
                 'imagine': self.thumb,
                 'switch': 'torrent_links',
                 'info': info_dict}
@@ -1350,6 +1462,8 @@ class speedapp(Torrent):
         return lists
 
     def getTorrentFile(self, url):
+        if '/api/torrents/' in url:
+            url = url.replace('/api/torrents/', '/api/torrent/')
         tok = self._token()
         headers = {'User-Agent': _SP_UA}
         if tok:

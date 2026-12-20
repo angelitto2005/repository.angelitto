@@ -1,8 +1,9 @@
-1.2.87
+1.2.88
 SpeedApp
 - Site-ul a migrat la interfata noua (Vue SPA + API JSON)
 - SpeedApp rescris complet pe API-ul oficial
-- Adaugata sectiunee "Internal"
+- SpeedApp: login-ul cu user/parola este acceptat doar de API-ul legacy
+- Adaugata sectiunea "Internal"
 - Adaugat postere din TMDb cu cache SQLite local
 
 1.2.85
