@@ -1371,7 +1371,9 @@ class Session(object):
         if self.container == 'iso' and self.options.get('disc'):
             return self._disc_plan()
         try:
-            first = self._decode_first(self.parts[0]['segments'])['data']
+            first_info = self._decode_first(self.parts[0]['segments'])
+            self.first_crc_ok = bool(first_info.get('crc_ok', True))
+            first = first_info['data']
             self._pinned.add((self.parts[0]['id'], 0))
             self._remember((self.parts[0]['id'], 0), first)
         except Exception:
@@ -1788,6 +1790,11 @@ class Session(object):
         first = self._decode_first(volumes[0].segments)
         self.first_crc_ok = bool(first.get('crc_ok', True))
         head = first['data']
+        if head.startswith(nzb.SEVEN):
+            # Obfuscated 7z set (NinjaCentral): the NZB carries random file names
+            # with no extension, so only the first volume's signature tells what
+            # the set is. The volumes are already in posting order.
+            return self._prepare_seven(files, volumes=volumes, first_info=first)
         if not head.startswith(nzb.RAR4) and not head.startswith(nzb.RAR5):
             try:
                 parts = nzb.numbered_parts(files, media)
@@ -2023,44 +2030,89 @@ class Session(object):
             raise SessionError('a RAR volume is missing from this NZB')
         return [numbers[index] for index in range(len(numbers))]
 
-    def _prepare_seven(self, files, head=None):
-        volumes = nzb.seven_volumes(files, head)
-        if not volumes:
-            raise SessionError('this NZB contains no playable file')
-        self.media_name = volumes[0].name or self.media_name
-        if len(volumes) > 1:
-            match = re.search(r'\.7z\.(\d+)$', volumes[0].name or '', re.I)
-            if match and int(match.group(1)) != 1:
-                raise SessionError('the first 7z volume is missing from this NZB')
-        first_info = self._decode_first(volumes[0].segments)
-        self.first_crc_ok = bool(first_info.get('crc_ok', True))
-        head = first_info['data']
-        if not head.startswith(nzb.SEVEN):
-            raise SessionError('not a 7z archive')
+    def _seven_nested(self, items, names):
+        """(kind, volumes) when the stored 7z items are a whole archive set.
+
+        Some NinjaCentral sets carry a stored scene RAR set (or another 7z set)
+        instead of the film: the inner volumes are read from the outer 7z and
+        the film inside them is streamed as usual.
+        """
+        if not names or len(names) != len(items):
+            return '', []
+        pairs = []
+        for name, item in zip(names, items):
+            base = (name or '').replace('\\', '/').rsplit('/', 1)[-1]
+            if base.lower().endswith(nzb.VIDEO_EXT) and item['length'] >= nzb.MIN_INNER_VIDEO_BYTES:
+                return '', []
+            pairs.append((base, item))
+        best = None
+        for kind, pattern in (('rar', _INNER_RAR_NAME), ('7z', _INNER_SEVEN_NAME)):
+            groups = {}
+            for base, item in pairs:
+                if pattern.search(base):
+                    groups.setdefault(self._archive_stem(base, kind), []).append((base, item))
+            for volumes in groups.values():
+                if any(item.get('crypto') for _base, item in volumes):
+                    continue
+                total = sum(item['length'] for _base, item in volumes)
+                if total < nzb.MIN_INNER_VIDEO_BYTES:
+                    continue
+                if best is None or total > best[0]:
+                    best = (total, kind, volumes)
+        if best is None:
+            return '', []
+        _total, kind, volumes = best
+        if kind == 'rar':
+            volumes.sort(key=lambda pair: nzb.volume_key(pair[0]))
+        else:
+            volumes.sort(key=lambda pair: _seven_name_key(pair[0]))
+        return kind, [{'name': base, 'length': int(item['length']),
+                       'parts': [(32 + int(item['offset']), int(item['length']))]}
+                      for base, item in volumes]
+
+    def _seven_plan_nested(self, kind, volumes, volume_map):
+        """Serve the film inside an archive set that sits inside the 7z."""
+        low = min(part[0] for volume in volumes for part in volume['parts'])
+        high = max(part[0] + part[1] for volume in volumes for part in volume['parts'])
+        if high <= low:
+            raise SessionError('the archive inside this 7z is empty')
+        parts = []
+        for volume in volume_map:
+            start = max(low, volume['start'])
+            end = min(high, volume['start'] + volume['size'])
+            if end <= start:
+                continue
+            stride = volume['part_size']
+            local_start = start - volume['start']
+            local_end = end - volume['start']
+            first = local_start // stride
+            last = min((local_end - 1) // stride, len(volume['file'].segments) - 1)
+            if first > last:
+                continue
+            segments = [mid for _number, _size, mid in
+                        volume['file'].segments[first:last + 1]]
+            if not segments:
+                continue
+            parts.append({'id': len(parts), 'segments': segments,
+                          'skip': local_start - first * stride,
+                          'length': end - start, 'part_size': stride})
+        if not parts:
+            raise SessionError('the archive inside this 7z lies outside the release')
+        self.parts = parts
+        self.length = high - low
+        self.part_size = 0
+        self.media_name = volumes[0]['name'] or self.media_name
+        for volume in volumes:
+            volume['parts'] = [(start - low, length) for start, length in volume['parts']]
+        if kind == 'rar':
+            return self._plan_inner_rar(volumes)
+        return self._plan_inner_seven(volumes)
+
+    @staticmethod
+    def _seven_map(volumes, sizes, stride):
+        """Lay the volumes out one after another; (map, total archive size)."""
         volume_map = []
-        cache = {}
         position = 0
-        sizes = {0: int(first_info.get('size') or 0) or nzb.file_size(volumes[0])}
-        sizes_key = config.nzb_data_key(self.data)
-        if len(volumes) > 1:
-            # Stride is uniform across the set; keep sizes measured earlier.
-            measured = config.volume_sizes(sizes_key)
-            sizes.update({index: size for index, size in measured.items()
-                          if 1 <= index < len(volumes)})
-            missing = [index for index in range(1, len(volumes))
-                       if not sizes.get(index)]
-            workers = self._workers_for_reads()
-            futures = {workers.submit(self._split_size, volumes[index]): index
-                       for index in missing}
-            for future in as_completed(futures):
-                index = futures.pop(future)
-                sizes[index] = int(future.result() or 0)
-            if missing:
-                try:
-                    config.remember_volume_sizes(sizes_key, len(volumes), sizes)
-                except Exception:
-                    pass
-        stride = len(first_info.get('data') or b'')
         for index, volume in enumerate(volumes):
             size = sizes.get(index, 0)
             if size <= 0 or stride <= 0:
@@ -2068,6 +2120,66 @@ class Session(object):
             volume_map.append({'file': volume, 'start': position, 'size': size,
                                'part_size': stride})
             position += size
+        return volume_map, position
+
+    def _seven_sizes(self, volumes, sizes, indexes):
+        """Measure the decoded size of the given volumes in parallel."""
+        indexes = [index for index in indexes if not sizes.get(index)]
+        if not indexes:
+            return sizes
+        workers = self._workers_for_reads()
+        futures = {workers.submit(self._split_size, volumes[index]): index
+                   for index in indexes}
+        for future in as_completed(futures):
+            index = futures.pop(future)
+            try:
+                size = int(future.result() or 0)
+            except Exception:
+                size = 0
+            sizes[index] = size or nzb.file_size(volumes[index])
+        return sizes
+
+    def _prepare_seven(self, files, head=None, volumes=None, first_info=None):
+        if volumes is None:
+            volumes = nzb.seven_volumes(files, head)
+        if not volumes:
+            raise SessionError('this NZB contains no playable file')
+        self.media_name = volumes[0].name or self.media_name
+        if len(volumes) > 1:
+            match = re.search(r'\.7z\.(\d+)$', volumes[0].name or '', re.I)
+            if match and int(match.group(1)) != 1:
+                raise SessionError('the first 7z volume is missing from this NZB')
+        if first_info is None:
+            first_info = self._decode_first(volumes[0].segments)
+        self.first_crc_ok = bool(first_info.get('crc_ok', True))
+        head = first_info['data']
+        if not head.startswith(nzb.SEVEN):
+            raise SessionError('not a 7z archive')
+        cache = {}
+        sizes = {0: int(first_info.get('size') or 0) or nzb.file_size(volumes[0])}
+        sizes_key = config.nzb_data_key(self.data)
+        if len(volumes) > 1:
+            # Stride is uniform across the set; keep sizes measured earlier.
+            measured = config.volume_sizes(sizes_key)
+            sizes.update({index: size for index, size in measured.items()
+                          if 1 <= index < len(volumes)})
+            missing = []
+            for index in range(1, len(volumes)):
+                if sizes.get(index):
+                    continue
+                declared = nzb.declared_size(volumes[index])
+                if declared > 0:
+                    sizes[index] = declared
+                else:
+                    missing.append(index)
+            if missing:
+                self._seven_sizes(volumes, sizes, missing)
+                try:
+                    config.remember_volume_sizes(sizes_key, len(volumes), sizes)
+                except Exception:
+                    pass
+        stride = len(first_info.get('data') or b'')
+        volume_map, position = self._seven_map(volumes, sizes, stride)
         cache[volumes[0].segments[0][2]] = first_info['data']
         secret = nzb.password(self.data)
         cached = config.seven_layout(sizes_key)
@@ -2089,6 +2201,15 @@ class Session(object):
                 next_offset, next_size = struct.unpack_from('<QQ', head, 12)
                 if next_size <= 0:
                     raise SessionError('the 7z header is missing from the archive')
+                if 32 + next_offset + next_size != position and len(volumes) > 1:
+                    # Subject sizes can be off: measure every volume once and rebuild.
+                    sizes = {0: sizes[0]}
+                    self._seven_sizes(volumes, sizes, list(range(1, len(volumes))))
+                    try:
+                        config.remember_volume_sizes(sizes_key, len(volumes), sizes)
+                    except Exception:
+                        pass
+                    volume_map, position = self._seven_map(volumes, sizes, stride)
                 tail = self._seven_read(volume_map, cache, 32 + next_offset, next_size)
                 if len(tail) < next_size:
                     raise SessionError('the 7z header is incomplete - a volume is missing')
@@ -2097,6 +2218,10 @@ class Session(object):
                     secret)
                 streams = nzb.seven_header_streams(header)
                 names = nzb.seven_file_names(header)
+                nested_kind, nested_volumes = self._seven_nested(
+                    nzb.seven_stored_streams(streams), names)
+                if nested_volumes:
+                    return self._seven_plan_nested(nested_kind, nested_volumes, volume_map)
                 season = self.options.get('season')
                 episode = self.options.get('episode')
                 best, inner_name, ambiguous = nzb.seven_pick_stream(
@@ -2128,8 +2253,12 @@ class Session(object):
             shift = int(crypto.get('rel') or 0)
             # Plan offset 0 is the folder start (CBC IV stored or folder IV).
             self.crypto = {'key': key, 'iv': iv, 'shift': shift}
-            start -= shift
-            span = shift + max(self.length, int((best or {}).get('packed') or 0) - shift)
+            if not cached:
+                start -= shift
+            if best:
+                span = shift + max(self.length, int(best.get('packed') or 0) - shift)
+            else:
+                span = int(cached.get('extent') or 0) or (shift + self.length)
         extent = span or self.length
         if not cached:
             record = {'count': len(volumes), 'name': self.inner_name or '',
@@ -2225,7 +2354,9 @@ class Session(object):
     def first_article(self):
         """The decoded first article kept by prepare(), for the VFS cache."""
         with self.lock:
-            return self.cache.get((0, 0))
+            if not self.parts:
+                return None
+            return self.cache.get((self.parts[0]['id'], 0))
 
     # -- reading -----------------------------------------------------------
 

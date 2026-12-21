@@ -1,3 +1,9 @@
+1.1.391
+- Usenet: NinjaCentral season packs posted as obfuscated 7z sets (random file names, no extension) are now recognised from the first volume and opened by the Usenet engine.
+- Usenet: AES-encrypted 7z sets are handed to the local server, and stored scene RAR sets inside a 7z are streamed directly by the VFS plan.
+- Usenet: 7z volume sizes are read from the NZB subject first, so one missing article no longer blocks the release; wrong declared sizes are re-measured once.
+- Usenet: the first article is cached under its real part id, so nested archive plans reuse it on the next open.
+
 1.1.390
 - Unified loading, buffering and source scan screens: same header, clearlogo, progress bar and text positions.
 - Quality flag (4K / 1080p / 720p / SD) now also appears while an NZB / Usenet source loads, like P2P.
