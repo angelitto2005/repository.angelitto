@@ -50,6 +50,8 @@ int main(int argc, char** argv)
   int delay_ms = 0;
   int64_t side_offset = -1;
   int64_t side_length = 0;
+  int64_t second_offset = -1;
+  int64_t second_length = 0;
   std::string side_dump_path;
   bool side_after = false;
   bool side_both = false;
@@ -72,6 +74,10 @@ int main(int argc, char** argv)
       side_offset = std::atoll(argv[++index]);
     else if (argument == "--side-length" && index + 1 < argc)
       side_length = std::atoll(argv[++index]);
+    else if (argument == "--second-offset" && index + 1 < argc)
+      second_offset = std::atoll(argv[++index]);
+    else if (argument == "--second-length" && index + 1 < argc)
+      second_length = std::atoll(argv[++index]);
     else if (argument == "--side-dump" && index + 1 < argc)
       side_dump_path = argv[++index];
     else if (argument == "--side-after")
@@ -232,6 +238,41 @@ int main(int argc, char** argv)
   }
   if (dump != nullptr)
     std::fclose(dump);
+
+  if (second_offset >= 0 && second_length > 0)
+  {
+    if (second_length > stream.Length() - second_offset)
+      second_length = std::max<int64_t>(0, stream.Length() - second_offset);
+    std::vector<uint8_t> second_buffer(chunk);
+    int64_t second_position = second_offset;
+    const int64_t second_end = second_offset + second_length;
+    int64_t second_total = 0;
+    uint32_t second_crc = 0;
+    const auto second_started = std::chrono::steady_clock::now();
+    while (second_position < second_end)
+    {
+      const size_t wanted =
+          static_cast<size_t>(std::min<int64_t>(chunk, second_end - second_position));
+      const int64_t got = stream.Read(second_position, second_buffer.data(), wanted);
+      if (got < 0)
+      {
+        std::fprintf(stderr, "second read failed at %lld: %s\n",
+                     static_cast<long long>(second_position), stream.LastError().c_str());
+        exit_code = 3;
+        break;
+      }
+      if (got == 0)
+        break;
+      second_crc = engine::Crc32(second_buffer.data(), static_cast<size_t>(got), second_crc);
+      second_position += got;
+      second_total += got;
+    }
+    const double second_seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - second_started).count();
+    std::printf("second-bytes=%lld second-crc32=%08x second-seconds=%.2f\n",
+                static_cast<long long>(second_total), second_crc, second_seconds);
+    std::fflush(stdout);
+  }
 
   if (side_after || side_both)
   {

@@ -103,6 +103,11 @@ Plan Plan::Parse(const std::string& text)
     ++line_number;
     if (!line.empty() && line.back() == '\r')
       line.pop_back();
+    if (line.compare(0, 7, "# meta ") == 0)
+    {
+      plan.digest = Trim(line.substr(7));
+      continue;
+    }
     if (line.empty() || line[0] == '#')
       continue;
 

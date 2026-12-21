@@ -39,6 +39,7 @@ struct PlanPart
 struct Plan
 {
   std::string token;
+  std::string digest;
   std::string name;
   std::string container = "mkv";
   int64_t length = 0;

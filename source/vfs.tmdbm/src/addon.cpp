@@ -129,6 +129,16 @@ std::string WarmPath(const std::string& token)
   return kodi::vfs::TranslateSpecialProtocol(PLAN_FOLDER) + token + ".first2";
 }
 
+std::string TailPath(const std::string& token)
+{
+  return kodi::vfs::TranslateSpecialProtocol(PLAN_FOLDER) + token + ".tail";
+}
+
+std::string HintsPath(const std::string& token)
+{
+  return kodi::vfs::TranslateSpecialProtocol(PLAN_FOLDER) + token + ".hints";
+}
+
 std::string ActivePath()
 {
   return kodi::vfs::TranslateSpecialProtocol(PLAN_FOLDER) + "active";
@@ -263,6 +273,305 @@ bool LoadWarmArticles(const std::string& token, const engine::Plan& plan,
     out.push_back(std::move(article));
   }
   return true;
+}
+
+struct TailArticle
+{
+  int part = 0;
+  int index = 0;
+  std::vector<uint8_t> data;
+};
+
+bool LoadTailArticles(const std::string& token, const engine::Plan& plan,
+                      std::vector<TailArticle>& out)
+{
+  out.clear();
+  if (plan.parts.empty())
+    return false;
+  std::string file;
+  if (!ReadTextFile(TailPath(token), file))
+    return false;
+  int count = 0;
+  long long total = 0;
+  if (std::sscanf(file.c_str(), "tmdbm-tail 1 %d %lld", &count, &total) != 2)
+    return false;
+  size_t offset = file.find('\n');
+  if (offset == std::string::npos)
+    return false;
+  ++offset;
+  if (count < 1 || count > 32 || total <= 0 || total > 8 * 1024 * 1024)
+    return false;
+
+  struct Entry
+  {
+    int part = 0;
+    int index = 0;
+    long long length = 0;
+    unsigned int crc = 0;
+  };
+  std::vector<Entry> entries;
+  entries.reserve(static_cast<size_t>(count));
+  long long sum = 0;
+  for (int i = 0; i < count; ++i)
+  {
+    const size_t line = file.find('\n', offset);
+    if (line == std::string::npos)
+      return false;
+    const std::string text = file.substr(offset, line - offset);
+    char message_id[512] = {0};
+    Entry entry;
+    if (std::sscanf(text.c_str(), "%d %d %511s %lld %x", &entry.part, &entry.index,
+                    message_id, &entry.length, &entry.crc) != 5)
+      return false;
+    if (entry.part < 0 || static_cast<size_t>(entry.part) >= plan.parts.size())
+      return false;
+    const engine::PlanPart& part = plan.parts[static_cast<size_t>(entry.part)];
+    if (entry.index < 0 || static_cast<size_t>(entry.index) >= part.articles.size())
+      return false;
+    if (part.articles[static_cast<size_t>(entry.index)] != message_id)
+      return false;
+    if (entry.length <= 0 || entry.length > 16 * 1024 * 1024)
+      return false;
+    if (part.part_size > 0 && entry.length > part.part_size)
+      return false;
+    sum += entry.length;
+    entries.push_back(entry);
+    offset = line + 1;
+  }
+  if (sum != total || file.size() - offset != static_cast<size_t>(total))
+    return false;
+
+  size_t position = offset;
+  for (const Entry& entry : entries)
+  {
+    const size_t length = static_cast<size_t>(entry.length);
+    if (position + length > file.size())
+      return false;
+    TailArticle article;
+    article.part = entry.part;
+    article.index = entry.index;
+    article.data.assign(reinterpret_cast<const uint8_t*>(file.data() + position),
+                        reinterpret_cast<const uint8_t*>(file.data() + position + length));
+    if (engine::Crc32(article.data.data(), article.data.size()) != entry.crc)
+    {
+      out.clear();
+      return false;
+    }
+    position += length;
+    out.push_back(std::move(article));
+  }
+  return true;
+}
+
+struct Hints
+{
+  std::vector<int64_t> part_sizes;
+  int64_t cues_offset = -1;
+};
+
+bool LoadHints(const std::string& token, const engine::Plan& plan, Hints& hints)
+{
+  hints = Hints();
+  hints.part_sizes.assign(plan.parts.size(), 0);
+  std::string file;
+  if (!ReadTextFile(HintsPath(token), file))
+    return false;
+  bool header = false;
+  bool any = false;
+  size_t start = 0;
+  while (start < file.size())
+  {
+    size_t end = file.find('\n', start);
+    if (end == std::string::npos)
+      end = file.size();
+    std::string line = file.substr(start, end - start);
+    start = end + 1;
+    if (!line.empty() && line.back() == '\r')
+      line.pop_back();
+    if (line.empty())
+      continue;
+    if (!header)
+    {
+      char digest[128] = {};
+      const int fields = std::sscanf(line.c_str(), "tmdbm-hints 1 %127s", digest);
+      if (fields != 1)
+        return false;
+      if (!plan.digest.empty() && plan.digest != digest)
+        return false;
+      header = true;
+      continue;
+    }
+    int index = 0;
+    long long value = 0;
+    if (std::sscanf(line.c_str(), "part %d %lld", &index, &value) == 2)
+    {
+      if (index >= 0 && static_cast<size_t>(index) < hints.part_sizes.size() && value > 0 &&
+          value <= 16 * 1024 * 1024)
+      {
+        hints.part_sizes[static_cast<size_t>(index)] = value;
+        any = true;
+      }
+    }
+    else if (std::sscanf(line.c_str(), "cues %lld", &value) == 1)
+    {
+      if (value > 0 && value < plan.length)
+      {
+        hints.cues_offset = value;
+        any = true;
+      }
+    }
+  }
+  return header && any;
+}
+
+void WriteHints(const engine::Plan& plan, const engine::StreamStats& stats)
+{
+  if (plan.token.empty() || (stats.part_sizes.empty() && stats.cues_offset < 0))
+    return;
+  bool any = stats.cues_offset > 0;
+  for (int64_t size : stats.part_sizes)
+    if (size > 0)
+      any = true;
+  if (!any)
+    return;
+  const std::string path = HintsPath(plan.token);
+  const std::string temp = path + ".tmp";
+  std::ofstream out(temp, std::ios::out | std::ios::trunc);
+  if (!out)
+    return;
+  out << "tmdbm-hints 1 " << plan.digest << "\n";
+  for (size_t index = 0; index < stats.part_sizes.size(); ++index)
+    if (stats.part_sizes[index] > 0)
+      out << "part " << index << " " << stats.part_sizes[index] << "\n";
+  if (stats.cues_offset > 0)
+    out << "cues " << stats.cues_offset << "\n";
+  out.close();
+  if (out)
+    std::rename(temp.c_str(), path.c_str());
+  else
+    std::remove(temp.c_str());
+}
+
+void WriteHeadCache(const engine::Plan& plan, const engine::StreamStats& stats)
+{
+  if (plan.token.empty() || plan.parts.empty() || stats.head_articles.empty())
+    return;
+  const engine::CachedArticle& first = stats.head_articles.front();
+  if (first.part != 0 || first.index != 0 || first.data.empty() ||
+      first.data.size() > 16 * 1024 * 1024)
+    return;
+  const engine::PlanPart& part = plan.parts[0];
+  if (part.articles.empty() || part.articles[0].empty())
+    return;
+  if (part.part_size > 0 && static_cast<int64_t>(first.data.size()) != part.part_size)
+    return;
+  {
+    const std::string path = FirstPath(plan.token);
+    const std::string temp = path + ".tmp";
+    std::ofstream out(temp, std::ios::out | std::ios::trunc | std::ios::binary);
+    if (!out)
+      return;
+    char crc[16] = {};
+    std::snprintf(crc, sizeof(crc), "%08x",
+                  engine::Crc32(first.data.data(), first.data.size()));
+    out << "tmdbm-first 1 " << part.articles[0] << " " << first.data.size() << " " << crc
+        << "\n";
+    out.write(reinterpret_cast<const char*>(first.data.data()),
+              static_cast<std::streamsize>(first.data.size()));
+    out.close();
+    if (out)
+      std::rename(temp.c_str(), path.c_str());
+    else
+      std::remove(temp.c_str());
+  }
+  if (stats.head_articles.size() < 2)
+    return;
+  std::vector<const engine::CachedArticle*> warm;
+  long long total = 0;
+  for (size_t i = 1; i < stats.head_articles.size(); ++i)
+  {
+    const engine::CachedArticle& article = stats.head_articles[i];
+    if (article.part != 0 || article.index != static_cast<int>(warm.size()) + 1)
+      break;
+    if (static_cast<size_t>(article.index) >= part.articles.size() || article.data.empty())
+      break;
+    if (part.part_size > 0 && static_cast<int64_t>(article.data.size()) != part.part_size)
+      break;
+    total += static_cast<long long>(article.data.size());
+    if (total > 16 * 1024 * 1024 || warm.size() >= 31)
+      break;
+    warm.push_back(&article);
+  }
+  if (warm.empty())
+    return;
+  const std::string path = WarmPath(plan.token);
+  const std::string temp = path + ".tmp";
+  std::ofstream out(temp, std::ios::out | std::ios::trunc | std::ios::binary);
+  if (!out)
+    return;
+  out << "tmdbm-warm 1 " << warm.size() << " " << total << "\n";
+  for (const engine::CachedArticle* article : warm)
+  {
+    char crc[16] = {};
+    std::snprintf(crc, sizeof(crc), "%08x",
+                  engine::Crc32(article->data.data(), article->data.size()));
+    out << article->index << " " << part.articles[static_cast<size_t>(article->index)] << " "
+        << article->data.size() << " " << crc << "\n";
+  }
+  for (const engine::CachedArticle* article : warm)
+    out.write(reinterpret_cast<const char*>(article->data.data()),
+              static_cast<std::streamsize>(article->data.size()));
+  out.close();
+  if (out)
+    std::rename(temp.c_str(), path.c_str());
+  else
+    std::remove(temp.c_str());
+}
+
+void WriteTailCache(const engine::Plan& plan, const engine::StreamStats& stats)
+{
+  if (plan.token.empty() || stats.tail_articles.empty())
+    return;
+  if (stats.tail_articles.size() > 32)
+    return;
+  long long total = 0;
+  for (const engine::CachedArticle& article : stats.tail_articles)
+  {
+    if (article.part < 0 || static_cast<size_t>(article.part) >= plan.parts.size())
+      return;
+    const engine::PlanPart& part = plan.parts[static_cast<size_t>(article.part)];
+    if (article.index < 0 || static_cast<size_t>(article.index) >= part.articles.size())
+      return;
+    if (article.data.empty() || article.data.size() > 16 * 1024 * 1024)
+      return;
+    total += static_cast<long long>(article.data.size());
+  }
+  if (total <= 0 || total > 8 * 1024 * 1024)
+    return;
+  const std::string path = TailPath(plan.token);
+  const std::string temp = path + ".tmp";
+  std::ofstream out(temp, std::ios::out | std::ios::trunc | std::ios::binary);
+  if (!out)
+    return;
+  out << "tmdbm-tail 1 " << stats.tail_articles.size() << " " << total << "\n";
+  for (const engine::CachedArticle& article : stats.tail_articles)
+  {
+    const engine::PlanPart& part = plan.parts[static_cast<size_t>(article.part)];
+    const std::string& message_id = part.articles[static_cast<size_t>(article.index)];
+    out << article.part << " " << article.index << " " << message_id << " "
+        << article.data.size() << " ";
+    char crc[16] = {};
+    std::snprintf(crc, sizeof(crc), "%08x", engine::Crc32(article.data.data(), article.data.size()));
+    out << crc << "\n";
+  }
+  for (const engine::CachedArticle& article : stats.tail_articles)
+    out.write(reinterpret_cast<const char*>(article.data.data()),
+              static_cast<std::streamsize>(article.data.size()));
+  out.close();
+  if (out)
+    std::rename(temp.c_str(), path.c_str());
+  else
+    std::remove(temp.c_str());
 }
 
 bool LoadPlan(const std::string& token, std::shared_ptr<const engine::Plan>& plan,
@@ -462,7 +771,18 @@ std::shared_ptr<engine::Stream> AcquireStream(const std::string& token,
   auto stream = std::make_shared<engine::Stream>(plan);
   stream->SetStatsSink([](const engine::Plan& plan, const engine::StreamStats& stats) {
     WriteVfsStats(plan, stats);
+    WriteHints(plan, stats);
+    WriteHeadCache(plan, stats);
+    WriteTailCache(plan, stats);
   });
+  Hints hints;
+  if (LoadHints(token, *plan, hints))
+  {
+    stream->ApplyHints(hints.part_sizes, hints.cues_offset);
+    kodi::Log(ADDON_LOG_INFO, "vfs.tmdbm: hints loaded for %s (%d part size(s), cues %lld)",
+              token.c_str(), static_cast<int>(plan->parts.size()),
+              static_cast<long long>(hints.cues_offset));
+  }
   std::vector<uint8_t> first;
   if (LoadFirstArticle(token, *plan, first))
   {
@@ -476,6 +796,14 @@ std::shared_ptr<engine::Stream> AcquireStream(const std::string& token,
       kodi::Log(ADDON_LOG_INFO, "vfs.tmdbm: %d warm articles came from the plan cache",
                 static_cast<int>(warm.size()));
     }
+  }
+  std::vector<TailArticle> tail;
+  if (LoadTailArticles(token, *plan, tail))
+  {
+    for (TailArticle& article : tail)
+      stream->PrimeArticleAt(article.part, article.index, std::move(article.data));
+    kodi::Log(ADDON_LOG_INFO, "vfs.tmdbm: %d mkv index article(s) came from the plan cache",
+              static_cast<int>(tail.size()));
   }
   if (!stream->Start(error))
     return nullptr;

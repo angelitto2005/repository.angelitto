@@ -63,7 +63,7 @@ def cleanup(max_age=KEEP_SECONDS):
     except Exception:
         return
     for name in names:
-        if name != 'active' and not name.endswith(('.plan', '.first', '.first2', '.hints', '.tmp')):
+        if name != 'active' and not name.endswith(('.plan', '.first', '.first2', '.hints', '.tail', '.tmp')):
             continue
         path = folder + name
         try:

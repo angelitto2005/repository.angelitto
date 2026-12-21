@@ -43,6 +43,11 @@ class FakeSession:
 
     def __init__(self, key, data, providers, options):
         self.key = key
+        self.options = dict(options or {})
+        self.data = data
+        self.pack = {}
+        self.crypto = False
+        self.media_name = NAME
         self.container = 'mp4'
         self.length = BLOB_LENGTH
         self.timeout = int(options.get('timeout') or 20)
@@ -73,6 +78,10 @@ class FakeEngine:
     Session = FakeSession
     SessionError = Exception
 
+    @staticmethod
+    def _log(message):
+        pass
+
 
 class FakeConfig:
     @staticmethod
@@ -101,14 +110,38 @@ class FakeConfig:
         return []
 
     @staticmethod
-    def player_options():
+    def cleanup_nzb(*args, **kwargs):
+        pass
+
+    @staticmethod
+    def episode_token(key, season=None, episode=None, alt_season=None, alt_episode=None):
+        if season is None and episode is None:
+            return key
+        import resources.lib.usenet.config as real_config
+        return real_config.episode_token(key, season, episode, alt_season, alt_episode)
+
+    @staticmethod
+    def nzb_data_key(data):
+        return hashlib.sha1(data or b'').hexdigest()[:20]
+
+    @staticmethod
+    def seven_layout(key):
+        return {}
+
+    @staticmethod
+    def remember_release(key, info, played=True):
+        pass
+
+    @staticmethod
+    def player_options(*args, **kwargs):
         return {'timeout': 10, 'prefetch_bytes': 4 * 1048576, 'cache_bytes': 32 * 1048576,
-                'hole_filling': True, 'hole_percent': 2, 'hole_consecutive': 4}
+                'profile': 'custom', 'hole_filling': True, 'hole_percent': 2,
+                'hole_consecutive': 4}
 
 
 class FakeIndexer:
     @staticmethod
-    def fetch_nzb(url, key=None, timeout=25):
+    def fetch_nzb(url, key=None, timeout=25, indexer_name=None, **kwargs):
         with open(FakeConfig.nzb_path(key), 'wb') as handle:
             handle.write(b'fake nzb')
         return True

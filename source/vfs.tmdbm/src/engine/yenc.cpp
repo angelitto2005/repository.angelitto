@@ -28,6 +28,7 @@ namespace
 const char kBegin[] = "=ybegin";
 const char kPart[] = "=ypart";
 const char kEnd[] = "=yend";
+constexpr size_t kFlushBytes = 32 * 1024;
 
 size_t FindBytes(const std::vector<uint8_t>& data, size_t from, const char* needle)
 {
@@ -119,7 +120,262 @@ std::string StripName(const std::string& line)
     at = 0;
   return at == std::string::npos ? line : line.substr(0, at);
 }
+
+void DecodeSpan(const uint8_t* source, size_t size, std::vector<uint8_t>& out, bool neon)
+{
+  (void)neon;
+  const size_t before = out.size();
+  out.resize(before + size);
+  uint8_t* target = out.data() + before;
+  size_t written = 0;
+  size_t index = 0;
+  while (index < size)
+  {
+#if defined(YENC_SSE2)
+    // SIMD fast path: a 16-byte run without CR, LF or '=' decodes to 16 plain
+    // bytes (value - 42). Idea borrowed from vfs.lucent (GPL), used with permission.
+    while (size - index >= 16)
+    {
+      const __m128i chunk = _mm_loadu_si128(
+          reinterpret_cast<const __m128i*>(source + index));
+      const __m128i special = _mm_or_si128(
+          _mm_or_si128(_mm_cmpeq_epi8(chunk, _mm_set1_epi8('\r')),
+                       _mm_cmpeq_epi8(chunk, _mm_set1_epi8('\n'))),
+          _mm_cmpeq_epi8(chunk, _mm_set1_epi8('=')));
+      if (_mm_movemask_epi8(special) != 0)
+        break;
+      _mm_storeu_si128(reinterpret_cast<__m128i*>(target + written),
+                       _mm_sub_epi8(chunk, _mm_set1_epi8(42)));
+      index += 16;
+      written += 16;
+    }
+#elif defined(__ANDROID__)
+    if (neon && size - index >= 16)
+    {
+      const size_t used = YencNeonClean(source + index, size - index, target + written);
+      if (used)
+      {
+        index += used;
+        written += used;
+        continue;
+      }
+    }
+#endif
+    if (index >= size)
+      break;
+    const uint8_t value = source[index];
+    if (value == '\r' || value == '\n')
+      ++index;
+    else if (value == '=')
+    {
+      if (index + 1 < size)
+        target[written++] = static_cast<uint8_t>(source[++index] - 106);
+      ++index;
+    }
+    else
+    {
+      target[written++] = static_cast<uint8_t>(value - 42);
+      ++index;
+    }
+  }
+  out.resize(before + written);
+}
 }  // namespace
+
+YencStreamDecoder::YencStreamDecoder(MetaFn on_meta, DataFn on_data)
+  : meta_fn_(std::move(on_meta)), data_fn_(std::move(on_data))
+{
+}
+
+bool YencStreamDecoder::Feed(const uint8_t* data, size_t size)
+{
+  if (failed_ || finished_)
+    return !failed_;
+  size_t position = 0;
+  while (position < size)
+  {
+    const void* found = std::memchr(data + position, '\n', size - position);
+    if (!found)
+    {
+      line_.append(reinterpret_cast<const char*>(data + position), size - position);
+      if (line_.size() > 256 * 1024)
+      {
+        failed_ = true;
+        error_ = "yEnc line too long";
+        stage_ = Stage::Failed;
+      }
+      break;
+    }
+    const size_t end = static_cast<const uint8_t*>(found) - data;
+    line_.append(reinterpret_cast<const char*>(data + position), end - position);
+    position = end + 1;
+    if (!line_.empty() && line_.back() == '\r')
+      line_.pop_back();
+    std::string line;
+    line.swap(line_);
+    ProcessLine(line);
+    if (failed_)
+      break;
+  }
+  return !failed_;
+}
+
+void YencStreamDecoder::ProcessLine(const std::string& line)
+{
+  if (stage_ == Stage::Header)
+  {
+    const size_t at = line.find(kBegin);
+    if (at == std::string::npos)
+    {
+      if (Trim(line).empty())
+        return;
+      failed_ = true;
+      error_ = "no =ybegin in this article";
+      stage_ = Stage::Failed;
+      return;
+    }
+    int64_t size = 0;
+    int64_t begin = 0;
+    int64_t end = 0;
+    std::string ignored_part;
+    std::string ignored_file;
+    ParseHeader(StripName(line.substr(at)), size, begin, end, ignored_part, ignored_file);
+    meta_.file_size = size;
+    meta_.part_begin = 0;
+    meta_.part_end = 0;
+    meta_.has_part = false;
+    saw_begin_ = true;
+    stage_ = Stage::AfterBegin;
+    return;
+  }
+  if (stage_ == Stage::AfterBegin)
+  {
+    if (line.compare(0, 6, kPart) == 0)
+    {
+      int64_t size = 0;
+      int64_t begin = 0;
+      int64_t end = 0;
+      std::string ignored_part;
+      std::string ignored_file;
+      ParseHeader(line, size, begin, end, ignored_part, ignored_file);
+      meta_.part_begin = begin;
+      meta_.part_end = end;
+      meta_.has_part = true;
+      stage_ = Stage::Body;
+      if (meta_fn_)
+        meta_fn_(meta_);
+      return;
+    }
+    stage_ = Stage::Body;
+    if (meta_fn_)
+      meta_fn_(meta_);
+    // fall through: this line is the first body line
+  }
+  if (stage_ == Stage::Body)
+  {
+    if (line.compare(0, 5, kEnd) == 0)
+    {
+      int64_t ignored_size = 0;
+      int64_t ignored_begin = 0;
+      int64_t ignored_end = 0;
+      ParseHeader(line, ignored_size, ignored_begin, ignored_end, part_crc_, file_crc_);
+      Flush();
+      stage_ = Stage::Footer;
+      return;
+    }
+    DecodeBodyLine(line);
+    return;
+  }
+  // Footer: trailing lines are ignored.
+}
+
+void YencStreamDecoder::DecodeBodyLine(const std::string& line)
+{
+  if (line.empty())
+    return;
+  bool neon = false;
+#if defined(__ANDROID__)
+  neon = YencNeonAvailable();
+#endif
+  const size_t before = out_.size();
+  DecodeSpan(reinterpret_cast<const uint8_t*>(line.data()), line.size(), out_, neon);
+  if (out_.size() > before)
+  {
+    crc_ = Crc32(out_.data() + before, out_.size() - before, crc_);
+    written_ += static_cast<int64_t>(out_.size() - before);
+  }
+  if (out_.size() >= kFlushBytes)
+    Flush();
+}
+
+void YencStreamDecoder::Flush()
+{
+  if (out_.empty())
+    return;
+  if (data_fn_)
+    data_fn_(out_.data(), out_.size());
+  out_.clear();
+}
+
+YencResult YencStreamDecoder::Finish()
+{
+  YencResult result;
+  if (!failed_ && !line_.empty())
+  {
+    std::string line;
+    line.swap(line_);
+    if (!line.empty() && line.back() == '\r')
+      line.pop_back();
+    ProcessLine(line);
+  }
+  if (stage_ == Stage::Footer)
+    Flush();
+  if (failed_)
+  {
+    result.error = error_;
+    return result;
+  }
+  if (!saw_begin_)
+  {
+    result.error = "no =ybegin in this article";
+    return result;
+  }
+  if (stage_ != Stage::Footer)
+  {
+    result.error = "truncated yEnc article";
+    return result;
+  }
+  const int64_t expected = meta_.part_size();
+  if (expected <= 0)
+  {
+    result.error = "bad yEnc layout";
+    return result;
+  }
+  if (written_ != expected)
+  {
+    result.error = "short yEnc payload (" + std::to_string(written_) + "/" +
+                   std::to_string(expected) + ")";
+    return result;
+  }
+  result.begin = meta_.has_part ? meta_.part_begin : 0;
+  result.part_end = meta_.has_part ? meta_.part_end : written_;
+  result.size = meta_.file_size > 0 ? meta_.file_size : result.part_end;
+  const std::string& wanted = meta_.has_part ? part_crc_ : file_crc_;
+  if (!wanted.empty())
+  {
+    try
+    {
+      const uint32_t expected_crc = static_cast<uint32_t>(std::stoul(wanted, nullptr, 16));
+      result.crc_ok = crc_ == expected_crc;
+    }
+    catch (...)
+    {
+      result.crc_ok = true;
+    }
+  }
+  result.ok = true;
+  return result;
+}
 
 YencResult YencDecode(const std::vector<uint8_t>& article)
 {
@@ -188,61 +444,11 @@ YencResult YencDecode(const std::vector<uint8_t>& article)
     result.error = "no payload";
     return result;
   }
-  result.data.resize(body_end - position);
-  uint8_t* out = result.data.data();
-  size_t written = 0;
-  size_t index = position;
+  bool neon = false;
 #if defined(__ANDROID__)
-  const bool neon = YencNeonAvailable();
+  neon = YencNeonAvailable();
 #endif
-  while (index < body_end)
-  {
-#if defined(YENC_SSE2)
-    // SIMD fast path: a 16-byte run without CR, LF or '=' decodes to 16 plain
-    // bytes (value - 42). Idea borrowed from vfs.lucent (GPL), used with permission.
-    while (body_end - index >= 16)
-    {
-      const __m128i chunk = _mm_loadu_si128(
-          reinterpret_cast<const __m128i*>(article.data() + index));
-      const __m128i special = _mm_or_si128(
-          _mm_or_si128(_mm_cmpeq_epi8(chunk, _mm_set1_epi8('\r')),
-                       _mm_cmpeq_epi8(chunk, _mm_set1_epi8('\n'))),
-          _mm_cmpeq_epi8(chunk, _mm_set1_epi8('=')));
-      if (_mm_movemask_epi8(special) != 0)
-        break;
-      _mm_storeu_si128(reinterpret_cast<__m128i*>(out + written),
-                       _mm_sub_epi8(chunk, _mm_set1_epi8(42)));
-      index += 16;
-      written += 16;
-    }
-#elif defined(__ANDROID__)
-    if (neon && body_end - index >= 16)
-    {
-      const size_t used = YencNeonClean(article.data() + index, body_end - index, out + written);
-      if (used)
-      {
-        index += used;
-        written += used;
-        continue;
-      }
-    }
-#endif
-    const uint8_t value = article[index];
-    if (value == '\r' || value == '\n')
-      ++index;
-    else if (value == '=')
-    {
-      if (index + 1 < body_end)
-        out[written++] = static_cast<uint8_t>(article[++index] - 106);
-      ++index;
-    }
-    else
-    {
-      out[written++] = static_cast<uint8_t>(value - 42);
-      ++index;
-    }
-  }
-  result.data.resize(written);
+  DecodeSpan(article.data() + position, body_end - position, result.data, neon);
   if (result.data.empty())
   {
     result.error = "no payload";

@@ -113,6 +113,30 @@ void SetTimeout(SocketHandle socket, int seconds)
 }
 #endif
 
+// 1 = readable, 0 = timeout, -1 = error, -2 = interrupted.
+int WaitReadable(SocketHandle socket, int milliseconds)
+{
+  fd_set readable;
+  FD_ZERO(&readable);
+  FD_SET(socket, &readable);
+  timeval wait{};
+  wait.tv_sec = milliseconds / 1000;
+  wait.tv_usec = (milliseconds % 1000) * 1000;
+#ifdef _WIN32
+  const int ready = select(0, &readable, nullptr, nullptr, &wait);
+  if (ready == SOCKET_ERROR)
+  {
+    const int code = WSAGetLastError();
+    return code == WSAEINTR ? -2 : -1;
+  }
+#else
+  const int ready = select(socket + 1, &readable, nullptr, nullptr, &wait);
+  if (ready < 0)
+    return errno == EINTR ? -2 : -1;
+#endif
+  return ready > 0 ? 1 : 0;
+}
+
 void ShutdownSocket(SocketHandle socket)
 {
   if (socket == kBadSocket)
@@ -139,19 +163,51 @@ void CloseSocket(SocketHandle socket)
 class SocketTransport : public Transport
 {
 public:
-  explicit SocketTransport(SocketHandle socket) : socket_(socket) {}
+  SocketTransport(SocketHandle socket, int timeout)
+    : socket_(socket), timeout_(timeout > 0 ? timeout : 20)
+  {
+  }
   ~SocketTransport() override { CloseSocket(socket_.exchange(kBadSocket)); }
 
   int Recv(void* data, size_t size, std::string& error) override
   {
-    const SocketHandle socket = socket_.load();
-    if (socket == kBadSocket)
-    {
-      error = "socket is closed";
-      return -1;
-    }
+    // Wait in short slices so Abort() wakes a blocked reader on every
+    // platform (shutdown() alone does not interrupt recv() on Windows).
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_);
     for (;;)
     {
+      const SocketHandle socket = socket_.load();
+      if (closed_.load() || socket == kBadSocket)
+      {
+        error = "socket is closed";
+        return -1;
+      }
+      const int ready = WaitReadable(socket, 100);
+      if (ready == 0)
+      {
+        if (std::chrono::steady_clock::now() >= deadline)
+        {
+          error = "timeout";
+          return -1;
+        }
+        continue;
+      }
+      if (ready == -2)
+        continue;
+      if (ready < 0)
+      {
+        if (closed_.load())
+        {
+          error = "socket is closed";
+          return -1;
+        }
+#ifdef _WIN32
+        error = SocketError(WSAGetLastError());
+#else
+        error = SocketError(errno);
+#endif
+        return -1;
+      }
 #ifdef _WIN32
       const int got = recv(socket, static_cast<char*>(data), static_cast<int>(size), 0);
       if (got == 0)
@@ -161,6 +217,11 @@ public:
       const int code = WSAGetLastError();
       if (code == WSAEINTR)
         continue;
+      if (closed_.load())
+      {
+        error = "socket is closed";
+        return -1;
+      }
       error = SocketError(code);
       return -1;
 #else
@@ -171,6 +232,11 @@ public:
         return static_cast<int>(got);
       if (errno == EINTR)
         continue;
+      if (closed_.load())
+      {
+        error = "socket is closed";
+        return -1;
+      }
       error = SocketError(errno);
       return -1;
 #endif
@@ -221,11 +287,14 @@ public:
 
   void Close() override
   {
+    closed_.store(true);
     ShutdownSocket(socket_.load());
   }
 
 private:
   std::atomic<SocketHandle> socket_;
+  std::atomic<bool> closed_{false};
+  int timeout_ = 20;
 };
 
 struct Address
@@ -393,7 +462,7 @@ std::unique_ptr<Transport> ConnectTcp(const std::string& host, int port, int tim
   const SocketHandle socket = ConnectSocket(host, port, timeout, error);
   if (socket == kBadSocket)
     return nullptr;
-  return std::unique_ptr<Transport>(new SocketTransport(socket));
+  return std::unique_ptr<Transport>(new SocketTransport(socket, timeout));
 }
 
 namespace
@@ -474,9 +543,19 @@ std::string TlsError(int code)
   return text[0] == '\0' ? "TLS error " + std::to_string(code) : std::string(text);
 }
 
+struct TlsBio
+{
+  SocketHandle socket = kBadSocket;
+  std::atomic<bool>* closed = nullptr;
+  int timeout = 20;
+};
+
 int SendCallback(void* context, const unsigned char* data, size_t size)
 {
-  const SocketHandle socket = static_cast<SocketHandle>(reinterpret_cast<uintptr_t>(context));
+  TlsBio* bio = static_cast<TlsBio*>(context);
+  if (!bio || bio->socket == kBadSocket || (bio->closed && bio->closed->load()))
+    return MBEDTLS_ERR_NET_SEND_FAILED;
+  const SocketHandle socket = bio->socket;
   for (;;)
   {
 #ifdef _WIN32
@@ -505,11 +584,28 @@ int SendCallback(void* context, const unsigned char* data, size_t size)
 
 int RecvCallback(void* context, unsigned char* data, size_t size)
 {
-  const SocketHandle socket = static_cast<SocketHandle>(reinterpret_cast<uintptr_t>(context));
+  TlsBio* bio = static_cast<TlsBio*>(context);
+  if (!bio || bio->socket == kBadSocket)
+    return MBEDTLS_ERR_NET_RECV_FAILED;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(bio->timeout);
   for (;;)
   {
+    if (bio->closed && bio->closed->load())
+      return MBEDTLS_ERR_NET_RECV_FAILED;
+    const int ready = WaitReadable(bio->socket, 100);
+    if (ready == 0)
+    {
+      if (std::chrono::steady_clock::now() >= deadline)
+        return MBEDTLS_ERR_NET_RECV_FAILED;
+      continue;
+    }
+    if (ready == -2)
+      continue;
+    if (ready < 0)
+      return MBEDTLS_ERR_NET_RECV_FAILED;
 #ifdef _WIN32
-    const int got = recv(socket, reinterpret_cast<char*>(data), static_cast<int>(size), 0);
+    const int got =
+        recv(bio->socket, reinterpret_cast<char*>(data), static_cast<int>(size), 0);
     if (got == SOCKET_ERROR)
     {
       const int code = WSAGetLastError();
@@ -519,7 +615,7 @@ int RecvCallback(void* context, unsigned char* data, size_t size)
     }
     return got;
 #else
-    const ssize_t got = recv(socket, data, size, 0);
+    const ssize_t got = recv(bio->socket, data, size, 0);
     if (got < 0)
     {
       if (errno == EINTR)
@@ -530,6 +626,41 @@ int RecvCallback(void* context, unsigned char* data, size_t size)
 #endif
   }
 }
+
+struct SessionCache
+{
+  std::mutex mutex;
+  std::map<std::string, std::vector<unsigned char>> tickets;
+};
+
+SessionCache& Sessions()
+{
+  static SessionCache cache;
+  return cache;
+}
+
+double SteadySeconds()
+{
+  return std::chrono::duration<double>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+bool TlsDebugEnabled()
+{
+  static const bool enabled = std::getenv("TMDBUSENET_TLS_DEBUG") != nullptr;
+  return enabled;
+}
+
+// On an ARMv7 box the AES-GCM record layer runs in software and eats the CPU
+// that the article workers need; ChaCha20-Poly1305 is several times cheaper
+// there. Only used when the server accepts it, see RunHandshake fallback.
+const int kChaChaSuites[] = {
+    MBEDTLS_TLS1_3_CHACHA20_POLY1305_SHA256,
+    MBEDTLS_TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+    MBEDTLS_TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+    0,
+};
 
 class TlsTransport : public Transport
 {
@@ -555,46 +686,34 @@ public:
       error = "cannot seed TLS: " + TlsError(result);
       return;
     }
-    result = mbedtls_ssl_config_defaults(&conf_, MBEDTLS_SSL_IS_CLIENT,
-                                         MBEDTLS_SSL_TRANSPORT_STREAM,
-                                         MBEDTLS_SSL_PRESET_DEFAULT);
-    if (result != 0)
-    {
-      error = "cannot prepare TLS: " + TlsError(result);
-      return;
-    }
-    mbedtls_ssl_conf_min_tls_version(&conf_, MBEDTLS_SSL_VERSION_TLS1_2);
-    mbedtls_ssl_conf_authmode(&conf_, MBEDTLS_SSL_VERIFY_REQUIRED);
-    mbedtls_ssl_conf_rng(&conf_, mbedtls_ctr_drbg_random, &drbg_);
-    mbedtls_ssl_conf_ca_chain(&conf_, &ca_->chain, nullptr);
-    if (std::getenv("TMDBUSENET_TLS_DEBUG"))
-    {
-      mbedtls_debug_set_threshold(4);
-      mbedtls_ssl_conf_dbg(&conf_, TlsDebug, nullptr);
-    }
 
-    result = mbedtls_ssl_setup(&ssl_, &conf_);
-    if (result != 0)
+    std::vector<unsigned char> ticket;
     {
-      error = "cannot prepare TLS: " + TlsError(result);
-      return;
+      auto& cache = Sessions();
+      std::lock_guard<std::mutex> lock(cache.mutex);
+      const auto found = cache.tickets.find(host_);
+      if (found != cache.tickets.end())
+        ticket = found->second;
     }
-    result = mbedtls_ssl_set_hostname(&ssl_, host_.c_str());
-    if (result != 0)
+    const double started = SteadySeconds();
+    bool timed_out = false;
+    result = RunHandshake(kChaChaSuites, ticket, timed_out);
+    bool chacha = result == 0;
+    if (result != 0 && !timed_out && !ticket.empty())
     {
-      error = "cannot set the TLS server name " + host_ + ": " + TlsError(result);
-      return;
+      // A stale ticket must never cost us the connection: retry a full one.
+      ResetTls();
+      result = RunHandshake(kChaChaSuites, std::vector<unsigned char>(), timed_out);
+      chacha = result == 0;
     }
-    mbedtls_ssl_set_bio(&ssl_, reinterpret_cast<void*>(static_cast<uintptr_t>(socket_.load())),
-                        SendCallback, RecvCallback, nullptr);
-
-    const auto deadline = std::chrono::steady_clock::now() +
-                          std::chrono::seconds(timeout_);
-    result = mbedtls_ssl_handshake(&ssl_);
-    while ((result == MBEDTLS_ERR_SSL_WANT_READ || result == MBEDTLS_ERR_SSL_WANT_WRITE) &&
-           std::chrono::steady_clock::now() < deadline)
-      result = mbedtls_ssl_handshake(&ssl_);
-    if (result == MBEDTLS_ERR_SSL_WANT_READ || result == MBEDTLS_ERR_SSL_WANT_WRITE)
+    if (result != 0 && !timed_out)
+    {
+      // The server has no ChaCha20 suite: fall back to its own preference.
+      ResetTls();
+      result = RunHandshake(nullptr, std::vector<unsigned char>(), timed_out);
+      chacha = false;
+    }
+    if (timed_out)
     {
       error = "TLS handshake with " + host_ + " timed out";
       return;
@@ -604,6 +723,10 @@ public:
       error = "TLS with " + host_ + " failed: " + TlsError(result) + VerifyInfo();
       return;
     }
+    StoreSession();
+    Trace("tls %s: %s %s in %.2fs%s", host_.c_str(), mbedtls_ssl_get_version(&ssl_),
+          mbedtls_ssl_get_ciphersuite(&ssl_), SteadySeconds() - started,
+          chacha ? "" : " (aes)");
     ready_.store(true);
   }
 
@@ -641,6 +764,11 @@ public:
         }
         continue;
       }
+      if (got == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET)
+      {
+        StoreSession();
+        continue;
+      }
       if (got == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY)
         return 0;
       error = TlsError(got);
@@ -667,6 +795,11 @@ public:
         sent += static_cast<size_t>(done);
         continue;
       }
+      if (done == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET)
+      {
+        StoreSession();
+        continue;
+      }
       if (done == MBEDTLS_ERR_SSL_WANT_READ || done == MBEDTLS_ERR_SSL_WANT_WRITE)
       {
         if (std::chrono::steady_clock::now() >= deadline)
@@ -684,11 +817,111 @@ public:
 
   void Close() override
   {
+    closed_.store(true);
     ready_.store(false);
     ShutdownSocket(socket_.load());
   }
 
 private:
+  int RunHandshake(const int* suites, const std::vector<unsigned char>& ticket,
+                   bool& timed_out)
+  {
+    int result = mbedtls_ssl_config_defaults(&conf_, MBEDTLS_SSL_IS_CLIENT,
+                                             MBEDTLS_SSL_TRANSPORT_STREAM,
+                                             MBEDTLS_SSL_PRESET_DEFAULT);
+    if (result != 0)
+      return result;
+    mbedtls_ssl_conf_min_tls_version(&conf_, MBEDTLS_SSL_VERSION_TLS1_2);
+    mbedtls_ssl_conf_authmode(&conf_, MBEDTLS_SSL_VERIFY_REQUIRED);
+    mbedtls_ssl_conf_rng(&conf_, mbedtls_ctr_drbg_random, &drbg_);
+    mbedtls_ssl_conf_ca_chain(&conf_, &ca_->chain, nullptr);
+    if (suites)
+      mbedtls_ssl_conf_ciphersuites(&conf_, suites);
+    if (TlsDebugEnabled())
+    {
+      mbedtls_debug_set_threshold(3);
+      mbedtls_ssl_conf_dbg(&conf_, TlsDebug, nullptr);
+    }
+#if defined(MBEDTLS_SSL_SESSION_TICKETS) && defined(MBEDTLS_SSL_CLI_C)
+    mbedtls_ssl_conf_session_tickets(&conf_, MBEDTLS_SSL_SESSION_TICKETS_ENABLED);
+#if defined(MBEDTLS_SSL_PROTO_TLS1_3)
+    mbedtls_ssl_conf_tls13_enable_signal_new_session_tickets(
+        &conf_, MBEDTLS_SSL_TLS1_3_SIGNAL_NEW_SESSION_TICKETS_ENABLED);
+#endif
+#endif
+    result = mbedtls_ssl_setup(&ssl_, &conf_);
+    if (result != 0)
+      return result;
+    result = mbedtls_ssl_set_hostname(&ssl_, host_.c_str());
+    if (result != 0)
+      return result;
+    bio_.socket = socket_.load();
+    bio_.closed = &closed_;
+    bio_.timeout = timeout_;
+    mbedtls_ssl_set_bio(&ssl_, &bio_, SendCallback, RecvCallback, nullptr);
+    if (!ticket.empty())
+    {
+      mbedtls_ssl_session session;
+      mbedtls_ssl_session_init(&session);
+      if (mbedtls_ssl_session_load(&session, ticket.data(), ticket.size()) == 0)
+        mbedtls_ssl_set_session(&ssl_, &session);
+      mbedtls_ssl_session_free(&session);
+    }
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::seconds(timeout_);
+    for (;;)
+    {
+      result = mbedtls_ssl_handshake(&ssl_);
+      if (result == 0)
+        return 0;
+      if (result == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET)
+      {
+        StoreSession();
+      }
+      else if (result != MBEDTLS_ERR_SSL_WANT_READ &&
+               result != MBEDTLS_ERR_SSL_WANT_WRITE)
+      {
+        return result;
+      }
+      if (std::chrono::steady_clock::now() >= deadline)
+      {
+        timed_out = true;
+        return result;
+      }
+    }
+  }
+
+  void ResetTls()
+  {
+    mbedtls_ssl_free(&ssl_);
+    mbedtls_ssl_config_free(&conf_);
+    std::memset(&ssl_, 0, sizeof(ssl_));
+    std::memset(&conf_, 0, sizeof(conf_));
+    mbedtls_ssl_init(&ssl_);
+    mbedtls_ssl_config_init(&conf_);
+    ready_.store(false);
+  }
+
+  void StoreSession()
+  {
+    mbedtls_ssl_session session;
+    mbedtls_ssl_session_init(&session);
+    if (mbedtls_ssl_get_session(&ssl_, &session) == 0)
+    {
+      std::vector<unsigned char> saved(16384);
+      size_t written = 0;
+      if (mbedtls_ssl_session_save(&session, saved.data(), saved.size(), &written) == 0 &&
+          written > 0)
+      {
+        saved.resize(written);
+        auto& cache = Sessions();
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        cache.tickets[host_] = std::move(saved);
+      }
+    }
+    mbedtls_ssl_session_free(&session);
+  }
+
   std::string VerifyInfo() const
   {
     const uint32_t flags = mbedtls_ssl_get_verify_result(&ssl_);
@@ -706,6 +939,8 @@ private:
   }
 
   std::atomic<SocketHandle> socket_{kBadSocket};
+  std::atomic<bool> closed_{false};
+  TlsBio bio_;
   std::string host_;
   int timeout_ = 20;
   std::shared_ptr<CaCertificates> ca_;

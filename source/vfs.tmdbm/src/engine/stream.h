@@ -23,6 +23,13 @@ struct ProviderStat
   double latency_seconds = 0;
 };
 
+struct CachedArticle
+{
+  int part = 0;
+  int index = 0;
+  std::vector<uint8_t> data;
+};
+
 struct StreamStats
 {
   int64_t articles = 0;
@@ -32,6 +39,12 @@ struct StreamStats
   int64_t side_reads = 0;
   double article_seconds = 0;
   std::map<std::string, ProviderStat> providers;
+  int64_t cancellations = 0;
+  int64_t hedges = 0;
+  std::vector<int64_t> part_sizes;
+  int64_t cues_offset = -1;
+  std::vector<CachedArticle> head_articles;
+  std::vector<CachedArticle> tail_articles;
 };
 
 using StatsSink = std::function<void(const Plan&, const StreamStats&)>;
@@ -45,10 +58,14 @@ public:
   Stream(const Stream&) = delete;
   Stream& operator=(const Stream&) = delete;
 
+  // Learned layout from an earlier open of the same release (part sizes and
+  // MKV Cues offset). Call before Start.
+  void ApplyHints(const std::vector<int64_t>& part_sizes, int64_t cues_offset);
   bool Start(std::string& error);
   bool Usable() const;
   void PrimeFirstArticle(std::vector<uint8_t> data);
   void PrimeArticle(int index, std::vector<uint8_t> data);
+  void PrimeArticleAt(int part, int index, std::vector<uint8_t> data);
   void SetStatsSink(StatsSink sink);
   void Close();
   int64_t Length() const;

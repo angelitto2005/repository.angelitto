@@ -2,6 +2,7 @@
 
 import base64
 import os
+import re
 import select
 import socketserver
 import ssl
@@ -31,18 +32,33 @@ def payload(index):
 
 
 def yenc_article(data, start, total):
-    encoded = bytearray()
+    lines = []
+    current = bytearray()
     for value in data:
         value = (value + 42) & 0xFF
         if value in (0x00, 0x0A, 0x0D, 0x3D):
-            encoded += b'=' + bytes(((value + 64) & 0xFF,))
+            piece = b'=' + bytes(((value + 64) & 0xFF,))
         else:
-            encoded.append(value)
+            piece = bytes((value,))
+        if len(current) + len(piece) > 128:
+            lines.append(bytes(current))
+            current = bytearray()
+        current += piece
+    if current:
+        lines.append(bytes(current))
     header = (b'=ybegin part=1 total=1 line=128 size=%d name=fake.mkv\r\n'
               b'=ypart begin=%d end=%d\r\n' % (total, start + 1, start + len(data)))
+    body = b'\r\n'.join(lines)
     footer = (b'\r\n=yend size=%d part=1 pcrc32=%08x\r\n'
               % (len(data), zlib.crc32(data) & 0xFFFFFFFF))
-    return header + bytes(encoded) + footer
+    return header + body + footer
+
+
+def dot_stuff(article):
+    stuffed = article.replace(b'\r\n.', b'\r\n..')
+    if stuffed.startswith(b'.'):
+        stuffed = b'.' + stuffed
+    return stuffed
 
 
 class FakeNntp(socketserver.ThreadingTCPServer):
@@ -58,6 +74,10 @@ class FakeNntp(socketserver.ThreadingTCPServer):
         self.requests = []
         self.lock = threading.Lock()
         self.delay = 0.0
+        self.delays = {}
+        self.split_mid = None
+        self.split_at = 0
+        self.split_delay = 0.0
         self.drop_after = drop_after
         socketserver.ThreadingTCPServer.__init__(self, ('127.0.0.1', 0), Handler)
 
@@ -106,8 +126,11 @@ class Handler(socketserver.BaseRequestHandler):
                     with self.server.lock:
                         self.server.batches.append(len(bodies))
                         self.server.batch_ids.append(mids)
-                    if self.server.delay:
-                        time.sleep(self.server.delay)
+                    wait = self.server.delay
+                    for mid in mids:
+                        wait = max(wait, self.server.delays.get(mid, 0.0))
+                    if wait:
+                        time.sleep(wait)
                 for line in lines:
                     upper = line.upper()
                     if upper.startswith('AUTHINFO USER'):
@@ -127,8 +150,17 @@ class Handler(socketserver.BaseRequestHandler):
                         elif article is None:
                             self.request.sendall(b'430 no such article\r\n')
                         else:
-                            self.request.sendall(b'222 0 ' + mid.encode('latin-1')
-                                                 + b' article follows\r\n' + article + b'\r\n.\r\n')
+                            stuffed = dot_stuff(article)
+                            head = (b'222 0 ' + mid.encode('latin-1')
+                                    + b' article follows\r\n')
+                            if (self.server.split_mid == mid
+                                    and 0 < self.server.split_at < len(stuffed)):
+                                cut = self.server.split_at
+                                self.request.sendall(head + stuffed[:cut])
+                                time.sleep(self.server.split_delay)
+                                self.request.sendall(stuffed[cut:] + b'\r\n.\r\n')
+                            else:
+                                self.request.sendall(head + stuffed + b'\r\n.\r\n')
                         served += 1
                         if self.server.drop_after and served >= self.server.drop_after:
                             return
@@ -199,7 +231,7 @@ def write_plan(server_ports, ids, count, pipeline=2, connections=4, workers=4,
 
 def run_plan(plan_text, offset=None, length=None, chunk=None, timeout_seconds=120,
              side_offset=None, side_length=None, want_side=False, side_after=False,
-             side_both=False):
+             side_both=False, second_offset=None, second_length=None, delay_ms=None):
     folder = tempfile.mkdtemp(prefix='tmdbusenet-')
     plan_path = os.path.join(folder, 'test.plan')
     dump_path = os.path.join(folder, 'dump.bin')
@@ -221,6 +253,12 @@ def run_plan(plan_text, offset=None, length=None, chunk=None, timeout_seconds=12
         command += ['--side-after']
     if side_both:
         command += ['--side-both']
+    if second_offset is not None:
+        command += ['--second-offset', str(second_offset)]
+    if second_length is not None:
+        command += ['--second-length', str(second_length)]
+    if delay_ms is not None:
+        command += ['--delay-ms', str(delay_ms)]
     result = subprocess.run(command, capture_output=True, text=True, timeout=timeout_seconds)
     found = b''
     if os.path.exists(dump_path):
@@ -417,7 +455,7 @@ def test_keep_cache():
                                            want_side=True, side_both=True)
             output = result.stdout + result.stderr
             check(label + ' exit', result.returncode == 0, result.stderr)
-            check(label + ' pins', 'cache keeps 32 head and 32 tail article(s)' in output,
+            check(label + ' pins', 'cache keeps 12 head and 8 tail article(s)' in output,
                   output[-800:])
             check(label + ' main bytes', found == expected[:main_length],
                   'len %d vs %d' % (len(found), main_length))
@@ -665,6 +703,156 @@ def test_silent_provider():
         server.server_close()
 
 
+def test_seek_cancels():
+    print('native, seek cancels far in-flight batches')
+    count = 400
+    server = FakeNntp(articles_for(count))
+    for index in range(4, 64):
+        server.delays['a%04d@fake' % index] = 5.0
+    serve(server)
+    try:
+        plan = write_plan([(server.server_address[1], False, 'fake', 2)],
+                          ids_for(count), count, pipeline=2, workers=2, timeout=10)
+        expected = expected_file(count)
+        second_offset = 270 * SEG + 1000
+        second_length = 256 * 1024
+        wanted = expected[second_offset:second_offset + second_length]
+        result, found = run_plan(plan, offset=0, length=2 * SEG,
+                                 second_offset=second_offset,
+                                 second_length=second_length)
+        output = result.stdout + result.stderr
+        check('cancel exit', result.returncode == 0, result.stderr[-400:])
+        check('cancel first bytes', found == expected[:2 * SEG], 'len %d' % len(found))
+        check('cancel second bytes',
+              ('second-bytes=%d' % second_length) in result.stdout
+              and ('second-crc32=%08x' % (zlib.crc32(wanted) & 0xFFFFFFFF)) in result.stdout,
+              result.stdout)
+        match = re.search(r'second-seconds=([0-9.]+)', result.stdout)
+        elapsed = float(match.group(1)) if match else 99.0
+        check('seek cancels the slow batches', elapsed < 1.5, '%.2f s' % elapsed)
+        match = re.search(r'(\d+) seek cancels', output)
+        cancels = int(match.group(1)) if match else 0
+        check('cancellations counted', cancels >= 1, output[-600:])
+        check('target article fetched', 'a0270@fake' in server.requests)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_progressive():
+    print('native, progressive first bytes before the trailer')
+    count = 8
+    articles = articles_for(count)
+    article = articles['a0000@fake']
+    body_start = article.index(b'=ypart')
+    body_start = article.index(b'\r\n', body_start) + 2
+    server = FakeNntp(articles)
+    server.split_mid = 'a0000@fake'
+    server.split_at = body_start + 36 * 1024
+    server.split_delay = 2.5
+    serve(server)
+    try:
+        plan = write_plan([(server.server_address[1], False, 'fake', 2)],
+                          ids_for(count), count, pipeline=1, workers=2, timeout=10)
+        wanted = payload(0)[:32 * 1024]
+        started = time.time()
+        result, found = run_plan(plan, offset=0, length=len(wanted), chunk=len(wanted))
+        elapsed = time.time() - started
+        check('progressive exit', result.returncode == 0, result.stderr[-400:])
+        check('progressive bytes', found == wanted,
+              'len %d vs %d' % (len(found), len(wanted)))
+        check('progressive before trailer', elapsed < 1.8, '%.2f s' % elapsed)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_multipart_unknown_size():
+    print('native, unknown part size across a part boundary')
+    part_count = 4
+    part_len = part_count * SEG
+    articles = {}
+    for index in range(part_count):
+        articles['a%04d@fake' % index] = yenc_article(payload(index), index * SEG, part_len)
+    for index in range(part_count):
+        articles['b%04d@fake' % index] = yenc_article(payload(100 + index), index * SEG,
+                                                       part_len)
+    server = FakeNntp(articles)
+    serve(server)
+    try:
+        lines = ['tmdbm-plan 1', 'token test', 'name fake.rar', 'container rar',
+                 'length %d' % (2 * part_len), 'timeout 5',
+                 'prefetch %d' % (1024 * 1024), 'cache %d' % (8 * 1024 * 1024),
+                 'pipeline 2', 'workers 2', 'holefilling 1', 'holepercent 0',
+                 'holeconsecutive 0',
+                 'server 127.0.0.1 %d 0 2 0 %s %s %s'
+                 % (server.server_address[1], b64('u'), b64('p'), b64('fake')),
+                 'part 0 0 %d 0' % part_len, 'part 1 0 %d 0' % part_len]
+        lines.extend('a 0 a%04d@fake' % index for index in range(part_count))
+        lines.extend('a 1 b%04d@fake' % index for index in range(part_count))
+        plan = '\n'.join(lines) + '\n'
+        expected = (b''.join(payload(index) for index in range(part_count))
+                    + b''.join(payload(100 + index) for index in range(part_count)))
+        result, found = run_plan(plan, offset=0, length=2 * part_len)
+        output = result.stdout + result.stderr
+        check('boundary exit', result.returncode == 0, result.stderr[-500:])
+        check('boundary bytes', found == expected,
+              'len %d vs %d' % (len(found), len(expected)))
+        check('boundary no missing', 'missing=0' in result.stdout, result.stdout)
+        check('next part head prefetched', 'part 1: head prefetch started' in output,
+              output[-800:])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def ebml_element(element_id, data):
+    id_bytes = element_id.to_bytes((element_id.bit_length() + 7) // 8, 'big')
+    size = b'\x01' + len(data).to_bytes(7, 'big')
+    return id_bytes + size + data
+
+
+def mkv_head_payload(cues_offset):
+    ebml = ebml_element(0x1A45DFA3, b'\x42\x86\x81\x01' + b'\x00' * 12)
+    segment_start = len(ebml) + 4 + 8
+    seek_id = ebml_element(0x53AB, (0x1C53BB6B).to_bytes(4, 'big'))
+    seek_pos = ebml_element(0x53AC, (cues_offset - segment_start).to_bytes(8, 'big'))
+    seek = ebml_element(0x4DBB, seek_id + seek_pos)
+    seek_head = ebml_element(0x114D9B74, seek)
+    cluster = ebml_element(0x1F43B675, b'\x00' * 16)
+    head = ebml + ebml_element(0x18538067, seek_head + cluster)
+    return head + b'\x00' * (SEG - len(head))
+
+
+def test_mkv_cues_warm():
+    print('native, MKV cues warmed from the head')
+    count = 400
+    cues_offset = 300 * SEG + 123
+    head = mkv_head_payload(cues_offset)
+    articles = articles_for(count)
+    articles['a0000@fake'] = yenc_article(head, 0, count * SEG)
+    server = FakeNntp(articles)
+    serve(server)
+    try:
+        plan = write_plan([(server.server_address[1], False, 'fake', 4)],
+                          ids_for(count), count)
+        wanted = head + b''.join(payload(index) for index in range(1, 4))
+        result, found = run_plan(plan, offset=0, length=len(wanted), chunk=SEG, delay_ms=100)
+        output = result.stdout + result.stderr
+        check('cues exit', result.returncode == 0, result.stderr[-400:])
+        check('cues bytes', found == wanted, 'len %d vs %d' % (len(found), len(wanted)))
+        check('cues found in the head', 'mkv index: cues at' in output, output[-900:])
+        check('cues articles warmed', 'mkv index: warming 2 article(s) at part 0:300' in output,
+              output[-900:])
+        check('cues article asked early', 'a0300@fake' in server.requests,
+              sorted(set(server.requests))[:40])
+        check('second cues article asked early', 'a0301@fake' in server.requests,
+              sorted(set(server.requests))[:40])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def main():
     if not os.path.exists(EXE):
         raise SystemExit('build the project first: %s is missing' % EXE)
@@ -679,6 +867,10 @@ def main():
     test_backup()
     test_hedge()
     test_hedge_bounded()
+    test_seek_cancels()
+    test_progressive()
+    test_multipart_unknown_size()
+    test_mkv_cues_warm()
     test_silent_provider()
     test_pipeline_one()
     test_tls()
