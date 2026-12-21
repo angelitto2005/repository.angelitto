@@ -2742,6 +2742,24 @@ def _busy_watcher(player_instance):
             pass
 
 
+def _close_error_dialogs_for(seconds=6.0):
+    """Close Kodi's playback error dialogs for a short while after a failed open.
+
+    Kodi shows its own "Playback failed" okdialog when the demuxer cannot be
+    opened, and the Python player callbacks (onPlayBackError) do not fire on
+    this path.  The monitor calls this when playback stopped before the first
+    frame so the failed source ends silently, like a normal stop.
+    """
+    def _worker():
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            xbmc.executebuiltin('Dialog.Close(okdialog,true)')
+            xbmc.executebuiltin('Dialog.Close(yesnodialog,true)')
+            xbmc.sleep(150)
+    threading.Thread(target=_worker, daemon=True,
+                     name='tmdbmovies-close-error').start()
+
+
 _loading_dialog = {'dlg': None, 'done': False, 'monitor': None, 'av_event': None, 'lines': [], 'percent': 0}
 
 # Never fires on the setResolvedUrl path; watchdog uses fullscreen+HasVideo.
@@ -3180,6 +3198,7 @@ def start_playback_monitor(player_instance, dialog=None):
         _last_beat = 0.0
         
         _monitor = xbmc.Monitor()
+        _playback_ok = bool(getattr(player_instance, 'playback_started', False))
         while player_instance.isPlaying() and not _monitor.abortRequested():
             if time.time() - _last_beat >= 2.0:
                 _monitor_beat(_claim_token)
@@ -3192,6 +3211,7 @@ def start_playback_monitor(player_instance, dialog=None):
                     last_known_position = curr
                     last_known_total = total
                     last_known_progress = (curr / total) * 100
+                    _playback_ok = True
                 
                 # Scrobble periodic la Trakt si Auto-Scrape
                 if total > 0 and curr > 60: # Scadem limita la 60 secunde pentru episoade mai scurte
@@ -3230,6 +3250,10 @@ def start_playback_monitor(player_instance, dialog=None):
             except Exception as e:
                 log(f"[PLAYER-MONITOR] Loop error: {e}")
             
+            # Opening (no first frame yet): swallow any error dialog early.
+            if not _playback_ok:
+                xbmc.executebuiltin('Dialog.Close(okdialog,true)')
+                xbmc.executebuiltin('Dialog.Close(yesnodialog,true)')
             # wakes up immediately when Kodi asks the script to stop
             _monitor.waitForAbort(0.25)
         
@@ -3240,6 +3264,13 @@ def start_playback_monitor(player_instance, dialog=None):
             watched_duration = time.time() - player_instance.playback_start_time
         
         log(f"[PLAYER-MONITOR] Player stopped after {int(watched_duration)}s")
+        
+        # Failed before the first frame: Kodi's "Playback failed" okdialog must
+        # not stay on screen (the loading dialog closes ~2s after this).
+        _never_started = (not _playback_ok) and last_known_progress <= 0
+        if _never_started:
+            log("[PLAYER-MONITOR] Playback never started - closing Kodi error dialogs")
+            _close_error_dialogs_for(6.0)
         
         # Inchidem dialogurile busy ca sa nu mai apara rotita
         xbmc.executebuiltin('Dialog.Close(busydialog,true)')

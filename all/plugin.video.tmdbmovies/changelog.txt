@@ -1,3 +1,6 @@
+1.1.393
+- Failed playback starts (dead or cold EasyNews Direct links, HTTP 416 / read timeout) stop silently: Kodi's "Playback failed" dialog is closed automatically by the playback monitor and the loading screen returns to the previous view.
+
 1.1.392
 - Usenet: fully obfuscated releases recover their real file names from the PAR2 index (MD5 of the first 16 KiB) before opening.
 - Usenet: password-protected RAR archives (RAR4 and RAR5, including encrypted headers) are decrypted on the fly with the password from the NZB.
