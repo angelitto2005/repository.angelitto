@@ -9,14 +9,19 @@ cannot be streamed at all, and we say so instead of serving garbage.
 """
 
 import hashlib
+import hmac
 import html
 import lzma
 import re
 import struct
 import xml.etree.ElementTree as ET
+import zlib
 
 VIDEO_EXT = ('.mkv', '.mp4', '.m4v', '.avi', '.ts', '.m2ts', '.mov', '.wmv', '.webm', '.mpg', '.mpeg',
              '.iso')
+PAR2_EXT = ('.par2',)
+SUB_EXT = ('.srt', '.ass', '.ssa', '.vtt', '.sub', '.idx')
+DISC_EXT = ('.mpls', '.clpi', '.bdmv')
 EXTRA_EXT = ('.par2', '.nfo', '.sfv', '.srr', '.nzb', '.jpg', '.jpeg', '.png', '.txt', '.url',
              '.srt', '.sub', '.idx', '.ass', '.ssa', '.exe', '.db', '.sfv')
 _RAR_NAME = re.compile(r'\.(?:part\d+\.rar|rar|r\d{2,3}|\d{3})$', re.I)
@@ -48,6 +53,56 @@ def password(data):
         return html.unescape(match.group(1).decode('utf-8')).strip()
     except Exception:
         return ''
+
+PAR2_MAGIC = b'PAR2\x00PKT'
+PAR2_FILEDESC = b'PAR 2.0\x00FileDesc'
+
+
+def parse_par2(data):
+    """File descriptions from a PAR2 index: name, length, MD5 of first 16 KiB.
+
+    A PAR2 index still lists the real names of an otherwise fully obfuscated
+    release. Every packet carries its own MD5, so a damaged index only loses
+    entries; the name is the last path component, as posted.
+    """
+    found = []
+    seen = set()
+    at = 0
+    total = len(data or b'')
+    while at + 64 <= total:
+        if data[at:at + 8] != PAR2_MAGIC:
+            nxt = data.find(PAR2_MAGIC, at + 1)
+            if nxt < 0:
+                break
+            at = nxt
+            continue
+        length = struct.unpack_from('<Q', data, at + 8)[0]
+        if length < 64 or length % 4 or length > total - at:
+            at += 8
+            continue
+        packet = data[at:at + length]
+        if hashlib.md5(packet[32:]).digest() != packet[16:32]:
+            at += 8
+            continue
+        if packet[48:64] == PAR2_FILEDESC and length > 64 + 56:
+            body = packet[64:]
+            ident = bytes(body[:16])
+            if ident not in seen:
+                seen.add(ident)
+                raw = bytes(body[56:]).rstrip(b'\x00')
+                name = raw.replace(b'\\', b'/').rsplit(b'/', 1)[-1]
+                try:
+                    text = name.decode('utf-8')
+                except UnicodeDecodeError:
+                    text = name.decode('latin-1')
+                found.append({
+                    'name': text,
+                    'size': int(struct.unpack_from('<Q', body, 48)[0]),
+                    'hash16k': bytes(body[32:48]),
+                })
+        at += length
+    return found
+
 
 MIN_INNER_VIDEO_BYTES = 20 * 1024 * 1024
 _IMAGE_VIDEO_NAME = re.compile(
@@ -88,7 +143,7 @@ def name_of(subject):
     quoted = _QUOTED.search(subject or '')
     if quoted:
         return quoted.group(1).strip()
-    found = re.search(r'([\w.\-\[\]() ]+\.(?:mkv|mp4|m4v|avi|ts|m2ts|mov|wmv|webm|mpg|mpeg|iso|rar|r\d{2,3}|\d{3}|par2|nfo|sfv|7z))\b',
+    found = re.search(r'([\w.\-\[\]() ]+\.(?:mkv|mp4|m4v|avi|ts|m2ts|mov|wmv|webm|mpg|mpeg|iso|rar|r\d{2,3}|\d{3}|par2|srt|ass|ssa|vtt|sub|idx|mpls|clpi|bdmv|nfo|sfv|7z))\b',
                       subject or '', re.I)
     return found.group(1).strip() if found else ''
 
@@ -97,6 +152,12 @@ def kind_of(name):
     low = (name or '').lower()
     if low.endswith(VIDEO_EXT):
         return 'video'
+    if low.endswith(PAR2_EXT):
+        return 'par2'
+    if low.endswith(SUB_EXT):
+        return 'sub'
+    if low.endswith(DISC_EXT):
+        return 'disc'
     if low.endswith(EXTRA_EXT):
         return 'extra'
     if _SEVEN.search(low):
@@ -431,9 +492,9 @@ def rar_volumes(files, head=None):
     biggest = max(f.bytes for f in ordered)
     volumes, closed = [], False
     for item in ordered:
+        if closed:
+            break
         if item.bytes >= 0.9 * biggest:
-            if closed:
-                break
             volumes.append(item)
         elif volumes:
             volumes.append(item)
@@ -526,28 +587,29 @@ def rar5_volume(head):
         return None
 
 
-def rar_layout(head):
+def rar_layout(head, secret=''):
     """Where the stored file's data sits inside one volume.
 
     Returns {'fmt', 'offset', 'length', 'unp_size', 'store', 'encrypted',
     'name', 'first', 'more', 'next_offset'} - 'more' means the file continues
     in the next volume; 'next_offset' is where that next volume's data starts
     (main header + this file's header), without any poster in front of it.
+    'crypt' carries the AES parameters when the file data is encrypted.
     """
     if head.startswith(RAR5):
-        return _layout_rar5(head)
+        return _layout_rar5(head, secret)
     if head.startswith(RAR4):
-        return _layout_rar4(head)
+        return _layout_rar4(head, secret)
     raise Unsupported('not a RAR volume')
 
 
-def rar_entries(head):
+def rar_entries(head, secret=''):
     """Every stored-file header in these bytes, with 'before' saying the file
     started in an earlier volume (a season inside one RAR set)."""
     if head.startswith(RAR5):
-        entries, main_end = _entries_rar5(head)
+        entries, main_end = _entries_rar5(head, secret=secret)
     elif head.startswith(RAR4):
-        entries, main_end = _entries_rar4(head)
+        entries, main_end = _entries_rar4(head, secret=secret)
     else:
         raise Unsupported('not a RAR volume')
     for entry in entries:
@@ -555,16 +617,159 @@ def rar_entries(head):
     return entries
 
 
-def rar_entry_at(data, fmt):
+def rar_entry_at(data, fmt, secret=''):
     """The file header at the very start of `data` (a header further into a
     volume, after an earlier file's data), or None."""
     magic = RAR5 if fmt == 5 else RAR4
     at = None if data.startswith(magic) else 0
     try:
-        entries, _main_end = (_entries_rar5 if fmt == 5 else _entries_rar4)(data, at=at)
+        entries, _main_end = (_entries_rar5 if fmt == 5 else _entries_rar4)(
+            data, at=at, secret=secret)
     except Unsupported:
         return None
     return entries[0] if entries else None
+
+
+def _pad16(number):
+    return (number + 15) // 16 * 16
+
+
+_RAR_KEYS = {}
+
+
+def rar_aes_bytes(data, key, iv):
+    """CBC-decrypt whole 16-byte blocks; a partial tail is padded with zeros."""
+    try:
+        from Cryptodome.Cipher import AES
+    except ImportError:
+        try:
+            from Crypto.Cipher import AES
+        except ImportError:
+            raise Unsupported('RAR decryption is not available on this device')
+    if not data:
+        return b''
+    if len(data) % 16:
+        data = data + bytes(16 - len(data) % 16)
+    return AES.new(key, AES.MODE_CBC, iv).decrypt(data)
+
+
+def _rar_cached(key_id, build):
+    kept = _RAR_KEYS.get(key_id)
+    if kept:
+        return kept
+    result = build()
+    if len(_RAR_KEYS) > 16:
+        _RAR_KEYS.clear()
+    _RAR_KEYS[key_id] = result
+    return result
+
+
+def _rar5_keys(secret, salt, kdf):
+    """AES-256 key and 12-byte password check value (PBKDF2-HMAC-SHA256)."""
+    if not secret:
+        raise Unsupported('this RAR needs a password, but the NZB has none')
+    if kdf > 24 or len(salt) != 16:
+        raise Unsupported('this RAR uses an unsupported key derivation')
+    salt = bytes(salt)
+    key_id = ('5', salt, kdf, hashlib.sha256(secret.encode('utf-8')).digest())
+
+    def build():
+        password = secret.encode('utf-8')
+        u = hmac.new(password, salt + b'\x00\x00\x00\x01', hashlib.sha256).digest()
+        t = bytearray(u)
+
+        def more(rounds):
+            nonlocal u
+            for _ in range(rounds):
+                u = hmac.new(password, u, hashlib.sha256).digest()
+                for index in range(32):
+                    t[index] ^= u[index]
+
+        more((1 << kdf) - 1)
+        key = bytes(t)
+        more(16)
+        more(16)
+        check = bytearray(t)
+        for index, value in enumerate(t[8:]):
+            check[index & 7] ^= value
+        digest = hashlib.sha256(bytes(check[:8])).digest()
+        return key, bytes(check[:8]) + digest[:4]
+
+    return _rar_cached(key_id, build)
+
+
+def _rar4_keys(secret, salt):
+    """AES-128 key and IV from an 8-byte salt (2^18 SHA-1 rounds)."""
+    if not secret:
+        raise Unsupported('this RAR needs a password, but the NZB has none')
+    salt = bytes(salt)
+    key_id = ('4', salt, hashlib.sha256(secret.encode('utf-8')).digest())
+
+    def build():
+        prefix = secret.encode('utf-16-le') + salt
+        rounds = 0x40000
+        step = rounds // 16
+        digest = hashlib.sha1()
+        iv = bytearray(16)
+        for index in range(rounds):
+            digest.update(prefix)
+            digest.update(bytes((index & 0xFF, (index >> 8) & 0xFF, (index >> 16) & 0xFF)))
+            if index % step == 0:
+                iv[index // step] = digest.copy().digest()[19]
+        key = bytearray(digest.digest()[:16])
+        for at in range(0, 16, 4):
+            key[at:at + 4] = key[at:at + 4][::-1]
+        return bytes(key), bytes(iv)
+
+    return _rar_cached(key_id, build)
+
+
+def rar_data_setup(crypt, secret):
+    """(key, iv) for an encrypted RAR file's data stream."""
+    if not secret:
+        raise Unsupported('this RAR needs a password, but the NZB has none')
+    version = int(crypt.get('version') or 0)
+    if version == 5:
+        key, check = _rar5_keys(secret, crypt.get('salt') or b'',
+                                int(crypt.get('kdf') or 15))
+        expected = crypt.get('check') or b''
+        if len(expected) == 12 and expected != check:
+            raise Unsupported('the NZB password does not open this RAR archive')
+        iv = crypt.get('iv') or b''
+        if len(iv) != 16:
+            raise Unsupported('this RAR encryption method is not supported')
+        return key, iv
+    if version == 4:
+        return _rar4_keys(secret, crypt.get('salt') or b'')
+    raise Unsupported('this RAR encryption method is not supported')
+
+
+def _rar5_header_key(crypt, secret):
+    key, check = _rar5_keys(secret, crypt.get('salt') or b'',
+                            int(crypt.get('kdf') or 15))
+    expected = crypt.get('check') or b''
+    if len(expected) == 12 and expected != check:
+        raise Unsupported('the NZB password does not open this RAR archive')
+    return key
+
+
+def _rar5_crypt_fields(data, pos, end, has_check, has_iv):
+    need = 1 + 16 + (16 if has_iv else 0) + (12 if has_check else 0)
+    if end - pos < need:
+        raise Unsupported('the RAR encryption record is damaged')
+    kdf = data[pos]
+    pos += 1
+    salt = bytes(data[pos:pos + 16])
+    pos += 16
+    iv = b''
+    if has_iv:
+        iv = bytes(data[pos:pos + 16])
+        pos += 16
+    check = b''
+    if has_check:
+        check = bytes(data[pos:pos + 12])
+        pos += 12
+    return {'version': 5, 'kdf': kdf, 'salt': salt, 'iv': iv, 'check': check}
 
 
 def _inner_kind(name):
@@ -603,58 +808,136 @@ def _pick_inner(entries):
     raise Unsupported('no video file in the first RAR volume')
 
 
-def _entries_rar4(data, at=None):
-    import struct
+def _rar5_header(data, position, crypt=None, secret=''):
+    """One RAR5 header at data[position:]; decrypted first when -hp."""
+    if crypt is not None:
+        if position + 16 > len(data):
+            return None
+        iv = bytes(data[position:position + 16])
+        key = _rar5_header_key(crypt, secret)
+        raw = bytes(data[position + 16:])
+        plain = rar_aes_bytes(raw[:min(len(raw), 65536)], key, iv)
+        prefix = 16
+    else:
+        plain = bytes(data[position:])
+        prefix = 0
+    if len(plain) < 6:
+        return None
+    size, cursor = _varint(plain, 4)
+    header_end = cursor + size
+    if header_end > len(plain) or header_end > 1048576:
+        return None
+    kind, cursor = _varint(plain, cursor)
+    flags, cursor = _varint(plain, cursor)
+    extra = 0
+    data_size = 0
+    if flags & 0x01:
+        extra, cursor = _varint(plain, cursor)
+    if flags & 0x02:
+        data_size, cursor = _varint(plain, cursor)
+    header_len = prefix + _pad16(header_end) if crypt is not None else header_end
+    return {'plain': plain, 'header_end': header_end, 'kind': kind, 'flags': flags,
+            'extra': extra, 'data_size': data_size, 'cursor': cursor,
+            'header_len': header_len, 'data_offset': position + header_len}
+
+
+def _entries_rar4(data, at=None, secret=''):
     position = len(RAR4) if at is None else at
     first = True
     main_end = 0
+    header_crypt = False
+    prefix = 0
     entries = []
     while position + 7 <= len(data):
-        _crc, kind, flags, head_size = struct.unpack_from('<HBHH', data, position)
-        if head_size < 7 or position + head_size > len(data):
-            break
+        if header_crypt:
+            parsed = _rar4_encrypted_header(data, position, secret)
+            if parsed is None:
+                break
+            plain, header_len = parsed
+            flags = struct.unpack_from('<H', plain, 3)[0]
+            kind = plain[2]
+            data_offset = position + header_len
+        else:
+            _crc, kind, flags, head_size = struct.unpack_from('<HBHH', data, position)
+            if head_size < 7 or position + head_size > len(data):
+                break
+            plain = bytes(data[position:position + head_size])
+            header_len = head_size
+            data_offset = position + head_size
         extra = 0
         if flags & 0x8000 and kind != 0x74:
-            if position + 11 > len(data):
+            if len(plain) < 11:
                 break
-            extra = struct.unpack_from('<I', data, position + 7)[0]
+            extra = struct.unpack_from('<I', plain, 7)[0]
         if kind == 0x73:                                   # main header
             if flags & 0x0080:
-                raise Unsupported('the RAR set has encrypted headers')
+                header_crypt = True
+                prefix = 8
             if flags & 0x0001:
                 first = bool(flags & 0x0100) if flags & 0x0010 else first
-            main_end = position + head_size + extra
+            main_end = data_offset + extra
         elif kind == 0x74:                                 # file header
-            packed, unpacked = struct.unpack_from('<II', data, position + 7)
-            method = data[position + 25]
-            name_size = struct.unpack_from('<H', data, position + 26)[0]
-            name_at = position + 32
+            packed, unpacked = struct.unpack_from('<II', plain, 7)
+            method = plain[25]
+            name_size = struct.unpack_from('<H', plain, 26)[0]
+            name_at = 32
             if flags & 0x0100:
-                high_packed, high_unpacked = struct.unpack_from('<II', data, position + 32)
+                high_packed, high_unpacked = struct.unpack_from('<II', plain, 32)
                 packed += high_packed << 32
                 unpacked += high_unpacked << 32
                 name_at += 8
-            if name_at + name_size > len(data):
+            if name_at + name_size > len(plain):
                 break
-            name = data[name_at:name_at + name_size].split(b'\x00')[0].decode('utf-8', 'replace')
+            name = plain[name_at:name_at + name_size].split(b'\x00')[0].decode('utf-8', 'replace')
+            crypt = None
             if flags & 0x0004:
-                raise Unsupported('this RAR is password protected')
-            entries.append({'fmt': 4, 'offset': position + head_size, 'length': packed,
+                salt_at = name_at + name_size
+                if not flags & 0x0400 or salt_at + 8 > len(plain):
+                    raise Unsupported('this RAR encryption method is not supported')
+                crypt = {'version': 4, 'salt': bytes(plain[salt_at:salt_at + 8])}
+            entries.append({'fmt': 4, 'offset': data_offset, 'length': packed,
                             'unp_size': unpacked, 'store': method == 0x30,
-                            'encrypted': False, 'name': name, 'first': first,
+                            'encrypted': crypt is not None, 'crypt': crypt,
+                            'name': name, 'first': first,
                             'before': bool(flags & 0x0001),
-                            'header_len': head_size,
-                            'more': bool(flags & 0x0002)})
-            position += head_size + packed
+                            'header_len': header_len,
+                            'more': bool(flags & 0x0002),
+                            'main_plain': 0, 'prefix': prefix})
+            position = data_offset + packed
             continue
         elif kind == 0x7B:                                 # end of archive
             break
-        position += head_size + extra
+        position = data_offset + extra
     return entries, main_end
 
 
-def _layout_rar4(data):
-    entries, main_end = _entries_rar4(data)
+def _rar4_encrypted_header(data, position, secret):
+    """Decrypt a RAR4 -hp header: 8-byte salt, then AES-CBC padded header."""
+    if position + 8 > len(data):
+        return None
+    salt = bytes(data[position:position + 8])
+    key, iv = _rar4_keys(secret, salt)
+    raw = bytes(data[position + 8:position + 8 + 512])
+    plain = rar_aes_bytes(raw, key, iv)
+    if len(plain) < 7:
+        return None
+    size = struct.unpack_from('<H', plain, 5)[0]
+    if size < 7:
+        return None
+    if size > len(plain):
+        raw = bytes(data[position + 8:position + 8 + _pad16(size)])
+        plain = rar_aes_bytes(raw, key, iv)
+    if size > len(plain):
+        return None
+    plain = plain[:size]
+    expected = struct.unpack_from('<H', plain, 0)[0]
+    if (zlib.crc32(plain[2:]) & 0xFFFF) != expected:
+        raise Unsupported('the NZB password does not open this RAR archive')
+    return plain, 8 + _pad16(size)
+
+
+def _layout_rar4(data, secret=''):
+    entries, main_end = _entries_rar4(data, secret=secret)
     if not entries:
         raise Unsupported('no file header in the first RAR volume')
     movie = _pick_inner(entries)
@@ -662,80 +945,98 @@ def _layout_rar4(data):
     return movie
 
 
-def _entries_rar5(data, at=None):
+def _entries_rar5(data, at=None, secret=''):
     position = len(RAR5) if at is None else at
     first = True
     volume = 0
     has_volume = False
     main_end = 0
+    header_crypt = None
+    main_plain = 0
+    prefix = 0
     entries = []
     while position + 6 < len(data):
-        crc_at = position
-        position += 4                                      # header CRC32
-        header_size, cursor = _varint(data, position)
-        header_start = cursor
-        kind, cursor = _varint(data, cursor)
-        flags, cursor = _varint(data, cursor)
-        extra = 0
-        data_size = 0
-        if flags & 0x01:
-            extra, cursor = _varint(data, cursor)
-        if flags & 0x02:
-            data_size, cursor = _varint(data, cursor)
-        header_end = header_start + header_size
-        if header_end > len(data):
+        header = _rar5_header(data, position, header_crypt, secret)
+        if header is None:
             break
+        plain = header['plain']
+        kind = header['kind']
+        flags = header['flags']
+        extra = header['extra']
+        data_size = header['data_size']
+        cursor = header['cursor']
+        header_end = header['header_end']
         if kind == 1:                                      # main header
-            archive_flags, cursor = _varint(data, cursor)
+            archive_flags, cursor = _varint(plain, cursor)
             has_volume = bool(archive_flags & 0x02)
             if has_volume:
-                volume, cursor = _varint(data, cursor)
+                volume, cursor = _varint(plain, cursor)
                 first = volume == 0
-            main_end = header_end + data_size
-        elif kind == 4:
-            raise Unsupported('the RAR set has encrypted headers')
+            main_end = header['data_offset'] + data_size
+            main_plain = header_end
+            prefix = header['header_len'] - header_end
+        elif kind == 4:                                    # archive encryption
+            version, cursor = _varint(plain, cursor)
+            if version != 0:
+                raise Unsupported('this RAR encryption method is not supported')
+            crypt_flags, cursor = _varint(plain, cursor)
+            header_crypt = _rar5_crypt_fields(plain, cursor, header_end,
+                                              bool(crypt_flags & 0x01), False)
         elif kind == 2:                                    # file header
-            file_flags, cursor = _varint(data, cursor)
-            unpacked, cursor = _varint(data, cursor)
-            _attributes, cursor = _varint(data, cursor)
+            file_flags, cursor = _varint(plain, cursor)
+            unpacked, cursor = _varint(plain, cursor)
+            _attributes, cursor = _varint(plain, cursor)
             if file_flags & 0x02:
                 cursor += 4
             if file_flags & 0x04:
                 cursor += 4
-            compression, cursor = _varint(data, cursor)
-            _host, cursor = _varint(data, cursor)
-            name_size, cursor = _varint(data, cursor)
-            if cursor + name_size > len(data):
+            compression, cursor = _varint(plain, cursor)
+            _host, cursor = _varint(plain, cursor)
+            name_size, cursor = _varint(plain, cursor)
+            if cursor + name_size > header_end:
                 break
-            name = data[cursor:cursor + name_size].decode('utf-8', 'replace')
-            encrypted = False
-            record = header_end - extra
-            while extra and record < header_end:
-                record_size, record_cursor = _varint(data, record)
-                record_kind, _ = _varint(data, record_cursor)
-                if record_kind == 1:
-                    encrypted = True
-                record = record_cursor + record_size
-            if encrypted:
-                raise Unsupported('this RAR is password protected')
-            entries.append({'fmt': 5, 'offset': header_end, 'length': data_size,
+            name = plain[cursor:cursor + name_size].decode('utf-8', 'replace')
+            crypt = None
+            if extra and extra <= header_end:
+                record = header_end - extra
+                while record < header_end:
+                    try:
+                        record_size, record_cursor = _varint(plain, record)
+                        record_kind, record_cursor = _varint(plain, record_cursor)
+                    except Unsupported:
+                        break
+                    record_end = record_cursor + record_size
+                    if record_size <= 0 or record_end > header_end:
+                        break
+                    if record_kind == 1:
+                        version, at_cursor = _varint(plain, record_cursor)
+                        if version != 0:
+                            raise Unsupported('this RAR encryption method is not supported')
+                        crypt_flags, at_cursor = _varint(plain, at_cursor)
+                        crypt = _rar5_crypt_fields(plain, at_cursor, record_end,
+                                                   bool(crypt_flags & 0x01), True)
+                    record = record_end
+            entries.append({'fmt': 5, 'offset': header['data_offset'],
+                            'length': data_size,
                             'unp_size': unpacked,
                             'store': ((compression >> 7) & 0x07) == 0,
-                            'encrypted': False, 'name': name, 'first': first,
+                            'encrypted': crypt is not None, 'crypt': crypt,
+                            'name': name, 'first': first,
                             'before': bool(flags & 0x08),
                             'volume': volume, 'volfield': has_volume,
-                            'header_len': header_end - crc_at,
-                            'more': bool(flags & 0x10)})
-            position = header_end + data_size
+                            'header_len': header['header_len'],
+                            'more': bool(flags & 0x10),
+                            'main_plain': main_plain, 'prefix': prefix})
+            position = header['data_offset'] + data_size
             continue
         elif kind == 5:
             break
-        position = header_end + data_size
+        position = header['data_offset'] + data_size
     return entries, main_end
 
 
-def _layout_rar5(data):
-    entries, main_end = _entries_rar5(data)
+def _layout_rar5(data, secret=''):
+    entries, main_end = _entries_rar5(data, secret=secret)
     if not entries:
         raise Unsupported('no file header in the first RAR volume')
     movie = _pick_inner(entries)

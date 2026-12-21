@@ -21,6 +21,7 @@ import threading
 import time
 import re
 import os
+import hashlib
 import lzma
 import struct
 import sys
@@ -401,6 +402,10 @@ class Session(object):
         self._workers = None
         self.media_name = ''
         self.inner_name = ''
+        self.subtitles = []
+        self.disc_files = {}
+        self.disc_image = None
+        self.loose_disc = False
         self.pack = {}
         self.last_read = time.time()
         self.prepared = False
@@ -911,6 +916,128 @@ class Session(object):
                             'length': high - low, 'part_size': stride})
         return out
 
+    def _part_bytes(self, part, offset, count):
+        """Bytes of one plan part (used for files on a disc beside the film)."""
+        stride = self._part_size(part)
+        if stride <= 0 or count <= 0:
+            return b''
+        out = []
+        while count > 0:
+            position = part['skip'] + offset
+            number = position // stride
+            if number >= len(part['segments']):
+                break
+            local = position - number * stride
+            chunk = self._segment(part, number, self._generation)
+            piece = chunk[local:local + min(count, stride - local)]
+            if not piece:
+                break
+            out.append(piece)
+            offset += len(piece)
+            count -= len(piece)
+        return b''.join(out)
+
+    def _disc_image_read(self, offset, count):
+        """Bytes of the original disc image, after the feature plan replaced it."""
+        image = self.disc_image
+        if not image:
+            return b''
+        out = []
+        walked = 0
+        for part in image['parts']:
+            if count <= 0:
+                break
+            length = part['length']
+            if offset >= walked + length:
+                walked += length
+                continue
+            inner = max(0, offset - walked)
+            take = min(count, length - inner)
+            piece = self._part_bytes(part, inner, take)
+            if not piece:
+                break
+            out.append(piece)
+            offset += len(piece)
+            count -= len(piece)
+            walked += length
+        return b''.join(out)
+
+    def disc_paths(self):
+        return sorted((self.disc_files or {}).keys())
+
+    def disc_info(self, path):
+        entry = (self.disc_files or {}).get(path)
+        if not entry:
+            return None
+        if entry.get('extents') is not None:
+            return {'size': sum(length for _offset, length in entry['extents'])}
+        item = entry.get('file')
+        size = int(entry.get('size') or nzb.file_size(item) or 0)
+        return {'size': size, 'file': item}
+
+    def disc_read(self, path, start, length, sink, stop=None):
+        """Serve a file that sits beside the feature on the same disc."""
+        entry = (self.disc_files or {}).get(path)
+        if not entry:
+            raise SessionError('not a file on this disc')
+        if entry.get('extents') is not None:
+            extents = entry['extents']
+            total = sum(size for _offset, size in extents)
+            length = min(length, max(0, total - start))
+            if length <= 0:
+                return 0
+            written = 0
+            position = 0
+            for offset, size in extents:
+                if written >= length:
+                    break
+                if start + written >= position + size:
+                    position += size
+                    continue
+                inner = max(0, start + written - position)
+                take = min(length - written, size - inner)
+                piece = self._disc_image_read(offset + inner, take)
+                if not piece:
+                    break
+                sink(piece)
+                written += len(piece)
+                position += size
+            return written
+        item = entry.get('file')
+        size = int(entry.get('size') or nzb.file_size(item) or 0)
+        if size <= 0:
+            raise SessionError('the disc file size is unknown')
+        length = min(length, max(0, size - start))
+        if length <= 0:
+            return 0
+        if size <= 4 * 1024 * 1024:
+            data = entry.get('data')
+            if data is None:
+                data = self._nzb_file_bytes(item, 4 * 1024 * 1024) or b''
+                entry['data'] = data
+            piece = data[start:start + length]
+            if piece:
+                sink(piece)
+            return len(piece)
+        part = entry.get('part')
+        if part is None:
+            part = {'id': 2000 + sum(1 for name in self.disc_files if name < path),
+                    'part_size': 0,
+                    'segments': [segment[2] for segment in item.segments],
+                    'skip': 0, 'length': size}
+            entry['part'] = part
+        written = 0
+        while written < length:
+            if stop and stop():
+                break
+            take = min(length - written, 1024 * 1024)
+            piece = self._part_bytes(part, start + written, take)
+            if not piece:
+                break
+            sink(piece)
+            written += len(piece)
+        return written
+
     def _disc_plan(self):
         """Serve the feature inside a disc image instead of the whole image."""
         image_length = self.length
@@ -921,6 +1048,8 @@ class Session(object):
             raise SessionError('this disc image could not be read (%s)' % str(exc)[:80])
         if not found:
             raise SessionError('this disc image has no playable video inside')
+        self.disc_image = {'parts': list(self.parts)}
+        self.disc_files = found.get('files') or {}
         parts = self._slice_extents(found['extents'])
         if not parts:
             raise SessionError('the film on this disc lies outside the release')
@@ -1742,6 +1871,234 @@ class Session(object):
             error.bad_nzb = True
             raise error
         try:
+            info = self._prepare_files(files)
+        except SessionError as exc:
+            if not self._par2_worth(files, exc):
+                raise
+            changed = self._recover_par2(files)
+            if not changed:
+                raise
+            _log('par2: %d file name(s) recovered from the index' % changed)
+            self._reset_plan()
+            info = self._prepare_files(files)
+        try:
+            self._collect_subtitles(files)
+        except Exception as exc:
+            _log('subtitles skipped: %s' % str(exc)[:90], warning=True)
+        return info
+
+    def _reset_plan(self):
+        self.parts = []
+        self.length = 0
+        self.plan_length = 0
+        self.crypto = None
+        self.container = ''
+        self.inner_name = ''
+        self.media_name = ''
+        self.subtitles = []
+        self.disc_files = {}
+        self.disc_image = None
+        self.loose_disc = False
+        self.pack = {}
+        self.prepared = False
+        self.first_crc_ok = True
+        self._heads = {}
+
+    def _collect_subtitles(self, files):
+        """Standalone subtitle files posted beside the film (same episode)."""
+        wanted = set()
+        for season, episode in ((self.options.get('season'), self.options.get('episode')),
+                                (self.options.get('alt_season'), self.options.get('alt_episode'))):
+            try:
+                wanted.add((int(season), int(episode)))
+            except (TypeError, ValueError):
+                continue
+        selected = []
+        for item in files:
+            if item.kind != 'sub' or not item.segments:
+                continue
+            name = item.name or ''
+            if os.path.splitext(name.lower())[1] not in ('.srt', '.ass', '.ssa', '.vtt', '.sub'):
+                continue
+            if wanted:
+                pairs = nzb.episode_pairs(name)
+                if pairs and not pairs & wanted:
+                    continue
+            selected.append(item)
+            if len(selected) >= 128:
+                break
+        self.subtitles = [{'name': item.name or ('subtitle%d.srt' % (index + 1)),
+                           'lang': _subtitle_lang(item.name or ''),
+                           'file': item}
+                          for index, item in enumerate(selected)]
+        if self.subtitles:
+            _log('subtitles: %d standalone file(s) beside the film' % len(self.subtitles))
+
+    def subtitle_bytes(self, index):
+        if index < 0 or index >= len(self.subtitles):
+            raise SessionError('subtitle not found')
+        entry = self.subtitles[index]
+        kept = entry.get('data')
+        if kept is not None:
+            return kept
+        chunks = []
+        for segment in entry['file'].segments:
+            message_id = segment[2] if isinstance(segment, tuple) else segment
+            article = self._article(message_id)
+            if article is None:
+                raise SessionError('a subtitle article is missing from the provider')
+            try:
+                piece = yenc.decode(article)
+            except yenc.YencError as exc:
+                raise SessionError('the subtitle article could not be decoded (%s)' % exc)
+            chunks.append(piece['data'])
+        data = b''.join(chunks)
+        entry['data'] = data
+        return data
+
+    def _par2_worth(self, files, exc):
+        """A failed selection that PAR2 names may fix: some name is not real."""
+        if getattr(exc, 'bad_nzb', False):
+            return False
+        text = str(exc or '').lower()
+        for phrase in ('gone from the provider', 'compressed', 'password',
+                       'not yenc', 'no usenet provider'):
+            if phrase in text:
+                return False
+        for item in files:
+            low = (item.name or '').lower()
+            if item.kind in ('video', 'rar', '7z', 'sub', 'par2'):
+                continue
+            if item.kind == 'unknown':
+                return True
+            ext = os.path.splitext(low)[1]
+            if not ext or len(ext) > 6:
+                return True
+        return False
+
+    def _par2_head(self, item):
+        """First 16 KiB (or the whole file when shorter) and the exact size."""
+        info = self._decode_first(item.segments)
+        data = info['data']
+        size = int(info.get('size') or item.bytes or 0)
+        need = min(16384, size) if size > 0 else 16384
+        if len(data) < need:
+            chunks = [data]
+            total = len(data)
+            for segment in item.segments[1:]:
+                if total >= need:
+                    break
+                message_id = segment[2] if isinstance(segment, tuple) else segment
+                article = self._article(message_id)
+                if article is None:
+                    return None
+                try:
+                    piece = yenc.decode(article)
+                except yenc.YencError:
+                    return None
+                chunks.append(piece['data'])
+                total += len(piece['data'])
+            data = b''.join(chunks)
+        return data[:need], size
+
+    def _par2_index(self, item, size=0):
+        """The bytes of a PAR2 index file (bounded: recovery volumes get big)."""
+        limit = int(size or item.bytes or 0)
+        if limit <= 0 or limit > 32 * 1024 * 1024:
+            return None
+        chunks = []
+        total = 0
+        for segment in item.segments:
+            if total >= limit:
+                break
+            message_id = segment[2] if isinstance(segment, tuple) else segment
+            article = self._article(message_id)
+            if article is None:
+                return None
+            try:
+                piece = yenc.decode(article)
+            except yenc.YencError:
+                return None
+            chunks.append(piece['data'])
+            total += len(piece['data'])
+        return b''.join(chunks)
+
+    def _recover_par2(self, files):
+        """Rename obfuscated files after the release's PAR2 index.
+
+        The index lists each file's real name, length and the MD5 of its first
+        16 KiB. One article per candidate gives the hash, so files are matched
+        by content and never by position. Returns how many names changed.
+        """
+        named = [item for item in files if item.kind == 'par2' and item.segments]
+        candidates = [item for item in files
+                      if item.kind not in ('par2', 'sub') and item.segments]
+        if not candidates or len(candidates) > 1000:
+            return 0
+        results = {}
+        workers = self._workers_for_reads()
+        futures = {}
+        for index, item in enumerate(candidates):
+            futures[workers.submit(self._par2_head, item)] = index
+        for future in as_completed(futures):
+            index = futures[future]
+            try:
+                results[index] = future.result()
+            except Exception:
+                continue
+        indexes = list(named)
+        for index, item in enumerate(candidates):
+            result = results.get(index)
+            if result and result[0].startswith(nzb.PAR2_MAGIC):
+                indexes.append(item)
+        indexes.sort(key=lambda item: item.bytes)
+        descriptions = []
+        for item in indexes[:3]:
+            index = candidates.index(item) if item in candidates else -1
+            size = results[index][1] if index >= 0 and results.get(index) else item.bytes
+            data = self._par2_index(item, size)
+            if data:
+                descriptions = nzb.parse_par2(data)
+                if descriptions:
+                    break
+        if not descriptions:
+            return 0
+        by_hash = {}
+        for desc in descriptions:
+            by_hash.setdefault(desc['hash16k'], []).append(desc)
+        renamed = 0
+        for index, item in enumerate(candidates):
+            result = results.get(index)
+            if not result:
+                continue
+            head, size = result
+            if head.startswith(nzb.PAR2_MAGIC):
+                continue
+            matches = by_hash.get(hashlib.md5(head).digest())
+            if not matches or len(matches) != 1:
+                continue
+            desc = matches[0]
+            if size and desc['size'] and int(desc['size']) != int(size):
+                continue
+            name = desc['name']
+            if not name or name == '.' or name == item.name:
+                continue
+            item.name = name
+            item.kind = nzb.kind_of(name)
+            item.order = 0
+            renamed += 1
+        return renamed
+
+    def _prepare_files(self, files):
+        try:
+            loose = disc.loose_discs(files)
+        except Exception:
+            loose = None
+        if loose:
+            plan = self._loose_plan(files, loose)
+            if plan:
+                return plan
+        try:
             media, kind = nzb.select_media(
                 files, self.options.get('season'), self.options.get('episode'),
                 self.options.get('alt_season'), self.options.get('alt_episode'))
@@ -1813,21 +2170,31 @@ class Session(object):
                 first = self._decode_first(volumes[0].segments)
                 self.first_crc_ok = bool(first.get('crc_ok', True))
                 head = first['data']
+        secret = nzb.password(self.data)
         try:
-            outer_entries = nzb.rar_entries(head)
+            outer_entries = nzb.rar_entries(head, secret)
         except nzb.Unsupported:
             outer_entries = []
         if outer_entries and self._outer_nested(outer_entries, head):
             self._outer_plan(volumes)
             return self._nested_plan()
         try:
-            layout = nzb.rar_layout(head)
+            layout = nzb.rar_layout(head, secret)
         except nzb.Unsupported as exc:
             raise SessionError(str(exc))
+        crypt = layout.get('crypt')
+        key = iv = None
+        if crypt:
+            try:
+                key, iv = nzb.rar_data_setup(crypt, secret)
+            except nzb.Unsupported as exc:
+                raise SessionError(str(exc))
         wanted = self._wanted_pairs()
         if wanted and len(volumes) > 1:
             pairs = nzb.episode_pairs(layout.get('name') or '')
             if pairs and not set(wanted) & pairs:
+                if crypt:
+                    raise SessionError('this RAR is encrypted and holds several episodes')
                 return self._rar_member(volumes, first, layout, wanted)
         if not layout.get('store'):
             raise SessionError('this RAR is compressed - only stored RAR sets can be streamed')
@@ -1835,8 +2202,20 @@ class Session(object):
             raise SessionError('the RAR header does not say how big the film is')
         self.inner_name = (layout.get('name') or '').strip()
         self._episode_guard(self.inner_name)
-        # Nested archive set: reject so the player rolls over.
-        inner_head = head[layout['offset']:layout['offset'] + 8]
+        plain_probe = b''
+        if crypt:
+            start = layout['offset']
+            plain_probe = nzb.rar_aes_bytes(head[start:start + 512], key, iv)
+            inner_head = plain_probe[:8]
+            inner_sniff = _sniff(plain_probe)
+            low = self.inner_name.lower()
+            if not inner_sniff and low.endswith(('.mkv', '.mp4', '.m4v', '.avi',
+                                                 '.mov', '.webm')):
+                raise SessionError('the NZB password does not open this RAR archive')
+        else:
+            # Nested archive set: reject so the player rolls over.
+            inner_head = head[layout['offset']:layout['offset'] + 8]
+            inner_sniff = _sniff(head, layout['offset'])
         nested = bool(inner_head.startswith(b'Rar!\x1a\x07')
                       or re.search(r'\.(?:rar|r\d{2,3})$', self.inner_name, re.I))
         if inner_head.startswith(b'7z\xbc\xaf\x27\x1c') or re.search(
@@ -1845,15 +2224,18 @@ class Session(object):
             return self._nested_plan()
         if int(layout.get('unp_size') or 0) < nzb.MIN_INNER_VIDEO_BYTES:
             raise SessionError('the file inside the RAR is too small to be the film')
-        inner_sniff = _sniff(head, layout['offset'])
-        if not inner_sniff and _looks_image(head, layout['offset']):
+        if not crypt and not inner_sniff and _looks_image(head, layout['offset']):
             raise SessionError('the file inside this RAR is an image, not the film')
-        self.container = 'iso' if (self.inner_name.lower().endswith('.iso')
-                                   or inner_sniff == 'iso') else 'rar'
+        if self.inner_name.lower().endswith('.iso') or inner_sniff == 'iso':
+            self.container = 'iso'
+        elif crypt and inner_sniff:
+            self.container = inner_sniff
+        else:
+            self.container = 'rar'
         self.length = layout['unp_size']
         self.part_size = 0
         fmt = layout.get('fmt')
-        if fmt == 5 and not layout.get('first', True):
+        if not layout.get('first', True) or layout.get('before'):
             raise SessionError('the first RAR volume is missing from this NZB')
         base_volume = int(layout.get('volume') or 0)
         # Every volume after the first carries a volume-number vint, taken out of its data.
@@ -1900,15 +2282,21 @@ class Session(object):
                     pass
             tail = max(0, volume_size(0) - layout['offset'] - layout['length'])
         exact_sizes = tail <= 1048576
-        remaining = self.length
+        total_payload = ((self.length + 15) // 16 * 16) if crypt else self.length
+        remaining = total_payload
         for index, volume in enumerate(volumes[:400]):
             last = index >= len(volumes) - 1
             # Volume 0 carries the movie offset; later volumes start at headers.
             skip = layout['offset'] if not index else (layout.get('next_offset') or layout['offset'])
             if fmt == 5 and index:
-                skip += _vint_len(base_volume + index)
+                delta = _vint_len(base_volume + index)
                 if layout.get('volfield'):
-                    skip -= _vint_len(base_volume)
+                    delta -= _vint_len(base_volume)
+                if layout.get('prefix'):
+                    plain_len = int(layout.get('main_plain') or 0)
+                    delta = (((plain_len + delta + 15) // 16 * 16)
+                             - ((plain_len + 15) // 16 * 16))
+                skip += delta
             if last:
                 size = remaining
             elif not index:
@@ -1927,6 +2315,13 @@ class Session(object):
             remaining -= size
             if remaining <= 0:
                 break
+        if crypt:
+            if remaining > 0:
+                raise SessionError('this RAR set is missing a volume')
+            self.crypto = {'key': key, 'iv': iv, 'shift': 0}
+            self.plan_length = total_payload
+            _log('encrypted RAR: %s, %.2f GB under AES'
+                 % (self.inner_name, self.length / 1073741824.0))
         if nested:
             return self._nested_plan()
         if self.container == 'iso' and self.options.get('disc'):
@@ -1937,6 +2332,123 @@ class Session(object):
         self._warm_front(volumes[0].segments)
         self.prepared = True
         self._warm_tail()
+        return self.info()
+
+    def _nzb_file_bytes(self, item, limit=2 * 1024 * 1024):
+        size = int(nzb.file_size(item) or 0)
+        if size <= 0 or size > limit:
+            return None
+        chunks = []
+        total = 0
+        for segment in item.segments:
+            if total >= size:
+                break
+            message_id = segment[2] if isinstance(segment, tuple) else segment
+            article = self._article(message_id)
+            if article is None:
+                return None
+            try:
+                piece = yenc.decode(article)
+            except yenc.YencError:
+                return None
+            chunks.append(piece['data'])
+            total += len(piece['data'])
+        return b''.join(chunks)
+
+    def _playlist_items(self, item):
+        data = self._nzb_file_bytes(item)
+        if not data:
+            return None
+        return disc.parse_mpls(data)
+
+    def _loose_plan(self, files, loose):
+        """A Blu-ray season posted file by file: pick the episode from its playlists."""
+        targets = []
+        seen = set()
+        for entry in loose:
+            for item in entry['playlists'] + list(entry['backups'].values()):
+                if id(item) not in seen:
+                    seen.add(id(item))
+                    targets.append(item)
+        playlists = {}
+        if targets:
+            workers = self._workers_for_reads()
+            futures = {workers.submit(self._playlist_items, item): item for item in targets}
+            for future in as_completed(futures):
+                item = futures[future]
+                try:
+                    playlists[item] = future.result()
+                except Exception:
+                    playlists[item] = None
+        for entry in loose:
+            for item, backup in entry['backups'].items():
+                if playlists.get(item) is None and playlists.get(backup):
+                    playlists[item] = playlists[backup]
+        episode = self.options.get('episode')
+        alt_episode = self.options.get('alt_episode')
+        if episode is not None:
+            try:
+                chosen = disc.loose_pick(loose, playlists, episode, alt_episode)
+            except ValueError as exc:
+                raise SessionError(str(exc))
+            selections = [chosen]
+        else:
+            selections = disc.loose_movie(loose, playlists)
+            if not selections:
+                return None
+        by_number = dict((entry['number'], entry) for entry in loose)
+        parts = []
+        for index, chosen in enumerate(selections):
+            entry = by_number.get(chosen['disc'])
+            if not entry:
+                continue
+            item = entry['clips'].get(chosen['clip'])
+            if item is None:
+                continue
+            size = int(nzb.declared_size(item) or 0)
+            if size <= 0:
+                try:
+                    size = int(self._split_size(item) or 0)
+                except Exception:
+                    size = 0
+            if size <= 0:
+                size = int(nzb.file_size(item) or 0)
+            if size <= 0:
+                continue
+            parts.append({'id': index, 'segments': [segment[2] for segment in item.segments],
+                          'skip': 0, 'length': size, 'part_size': 0})
+        if not parts:
+            return None
+        first = selections[0]
+        self.parts = parts
+        self.length = sum(part['length'] for part in parts)
+        self.media_name = 'Disc %d/BDMV/STREAM/%s.m2ts' % (first['disc'], first['clip'])
+        self.inner_name = self.media_name
+        self.container = 'm2ts'
+        self.loose_disc = True
+        self.part_size = 0
+        mapping = {}
+        for entry in loose:
+            root = 'Disc %d/BDMV/' % entry['number']
+            for item in entry['playlists']:
+                mapping[root + 'PLAYLIST/' + (item.name or '')] = {'file': item}
+            for item in entry['clips'].values():
+                mapping[root + 'STREAM/' + (item.name or '')] = {'file': item}
+            for item in entry['clipinfo'].values():
+                mapping[root + 'CLIPINF/' + (item.name or '')] = {'file': item}
+        self.disc_files = mapping
+        head = self._decode_first(parts[0]['segments'])
+        self.first_crc_ok = bool(head.get('crc_ok', True))
+        if not _sniff(head['data']):
+            raise SessionError('the Blu-ray clip is not a video')
+        self._mark_possible_pack(files, False)
+        self._pinned.add((0, 0))
+        self._remember((0, 0), head['data'])
+        self._warm_front(parts[0]['segments'])
+        self.prepared = True
+        self._warm_tail()
+        _log('loose Blu-ray: %s, %d clip(s), %.2f GB'
+             % (self.media_name, len(parts), self.length / 1073741824.0))
         return self.info()
 
     def _prepare_split(self, parts, first=None):
@@ -2790,6 +3302,16 @@ class Session(object):
         with self.lock:
             self.cache.clear()
             self.cache_bytes = 0
+
+
+def _subtitle_lang(name):
+    stem = os.path.splitext(name or '')[0]
+    for cut in ('.', '_', '-'):
+        if cut in stem:
+            tail = stem.rsplit(cut, 1)[-1].lower()
+            if len(tail) in (2, 3) and tail.isalpha():
+                return tail
+    return 'und'
 
 
 def _safe_name(name):

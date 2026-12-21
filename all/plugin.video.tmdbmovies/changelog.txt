@@ -1,3 +1,9 @@
+1.1.392
+- Usenet: fully obfuscated releases recover their real file names from the PAR2 index (MD5 of the first 16 KiB) before opening.
+- Usenet: password-protected RAR archives (RAR4 and RAR5, including encrypted headers) are decrypted on the fly with the password from the NZB.
+- Usenet: standalone subtitles posted in the NZB (.srt/.ass/.ssa/.vtt/.sub) are served beside the film and attached automatically in the player.
+- Usenet: Blu-ray disc images use their playlists and loose Blu-ray season packs (m2ts/mpls/clpi files) are grouped into discs and episodes; disc side files are served by the local server.
+
 1.1.391
 - Usenet: NinjaCentral season packs posted as obfuscated 7z sets (random file names, no extension) are now recognised from the first volume and opened by the Usenet engine.
 - Usenet: AES-encrypted 7z sets are handed to the local server, and stored scene RAR sets inside a 7z are streamed directly by the VFS plan.

@@ -12,6 +12,10 @@ Routes:
                                      confirm the container (also a quick health
                                      check, it reads the first article)
     GET|HEAD /stream/<key>/<name> -> the video, with Range support (seeking)
+    GET /subs/<key>/list          -> JSON: standalone subtitles from the NZB
+    GET|HEAD /subs/<key>/<n>/<f>  -> one subtitle file from the NZB
+    GET /disc/<key>/list          -> JSON: files that sit beside the film on a disc
+    GET|HEAD /disc/<key>/<path>   -> one of those files, with Range support
     GET /close/<key>              -> close the release and its connections
 """
 
@@ -25,7 +29,7 @@ import time
 from concurrent.futures import CancelledError
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import ThreadingMixIn
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 from urllib.request import urlopen
 
 from . import config, engine, indexer, vfs
@@ -34,7 +38,8 @@ PORT_PROPERTY = 'tmdbmovies.usenet.port'
 PORT_RANGE = tuple(range(47321, 47332))
 KEY_RE = re.compile(r'^[0-9a-f]{32}$')
 CONTENT_TYPES = {'mkv': 'video/x-matroska', 'mp4': 'video/mp4', 'avi': 'video/x-msvideo',
-                 'ts': 'video/mp2t', 'rar': 'video/x-matroska', 'iso': 'application/x-iso9660-image'}
+                 'ts': 'video/mp2t', 'm2ts': 'video/mp2t', 'rar': 'video/x-matroska',
+                 'iso': 'application/x-iso9660-image'}
 
 _LOCK = threading.Lock()
 _SESSIONS = {}
@@ -130,7 +135,8 @@ def open_session(token, nzb_key=None, season=None, episode=None,
         _log('opened %s in %.1fs (%d part(s))'
              % (getattr(session, 'media_name', '') or token,
                 time.time() - started, len(session.parts)))
-        if not session.crypto and nzb_key:
+        if (not session.crypto and nzb_key and not getattr(session, 'loose_disc', False)
+                and not getattr(session, 'subtitles', None)):
             # Native add-on reuses this plan: no prepare next time.
             try:
                 if vfs.available():
@@ -287,6 +293,10 @@ class _Handler(BaseHTTPRequestHandler):
             return self._prepare(key)
         if parts[0] == 'stream':
             return self._stream(key, head)
+        if parts[0] == 'subs':
+            return self._subs(parts, head)
+        if parts[0] == 'disc':
+            return self._disc(parts, head)
         if parts[0] == 'close':
             return self._json({'ok': close_session(key)})
         return self._text(404, 'not found')
@@ -340,7 +350,101 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._body(session, start, count)
 
-    def _body(self, session, start, count):
+    def _subs(self, parts, head):
+        key = parts[1]
+        session, info, error = open_session(key)
+        if error:
+            return self._text(503, error)
+        entries = getattr(session, 'subtitles', None) or []
+        if len(parts) == 3 and parts[2] == 'list':
+            return self._json({'subtitles': [
+                {'index': index, 'name': entry.get('name') or '',
+                 'lang': entry.get('lang') or 'und',
+                 'size': int(entry['file'].bytes or 0)}
+                for index, entry in enumerate(entries)]})
+        if len(parts) < 4:
+            return self._text(404, 'not found')
+        try:
+            index = int(parts[2])
+        except ValueError:
+            return self._text(400, 'bad subtitle')
+        try:
+            data = session.subtitle_bytes(index)
+        except engine.SessionError as exc:
+            return self._text(404, str(exc))
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/octet-stream')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        if head:
+            return
+        try:
+            self.wfile.write(data)
+        except Exception:
+            pass
+
+    def _disc(self, parts, head):
+        key = parts[1]
+        session, info, error = open_session(key)
+        if error:
+            return self._text(503, error)
+        if len(parts) == 3 and parts[2] == 'list':
+            files = []
+            for path in session.disc_paths():
+                meta = session.disc_info(path)
+                if not meta:
+                    continue
+                files.append({'path': path, 'size': int(meta.get('size') or 0)})
+            return self._json({'files': files})
+        if len(parts) < 3:
+            return self._text(404, 'not found')
+        path = '/'.join(unquote(piece) for piece in parts[2:])
+        meta = session.disc_info(path)
+        if not meta:
+            return self._text(404, 'not found')
+        length = int(meta.get('size') or 0)
+        ext = path.rsplit('.', 1)[-1].lower() if '.' in path else ''
+        content_type = 'video/mp2t' if ext == 'm2ts' else 'application/octet-stream'
+        if length <= 0:
+            self.send_response(200)
+            self.send_header('Content-Type', content_type)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
+        start, end, status = 0, length - 1, 200
+        header = self.headers.get('Range') or ''
+        if header.lower().startswith('bytes='):
+            spec = header[6:].split(',')[0].strip()
+            first, _, last = spec.partition('-')
+            try:
+                if first:
+                    start = int(first)
+                    if last:
+                        end = min(int(last), length - 1)
+                elif last:
+                    start = max(0, length - int(last))
+            except ValueError:
+                start, end = 0, length - 1
+            if start >= length or start > end:
+                self.send_response(416)
+                self.send_header('Content-Range', 'bytes */%d' % length)
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
+            status = 206
+        count = end - start + 1
+        self.send_response(status)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Accept-Ranges', 'bytes')
+        self.send_header('Content-Length', str(count))
+        if status == 206:
+            self.send_header('Content-Range', 'bytes %d-%d/%d' % (start, end, length))
+        self.end_headers()
+        if head:
+            return
+        self._body(session, start, count, path)
+
+    def _body(self, session, start, count, path=None):
         output = self.wfile
         sent = [0]
 
@@ -368,7 +472,10 @@ class _Handler(BaseHTTPRequestHandler):
         started = time.time()
         problem = ''
         try:
-            session.read(start, count, sink, stop=stop)
+            if path is None:
+                session.read(start, count, sink, stop=stop)
+            else:
+                session.disc_read(path, start, count, sink, stop=stop)
         except (BrokenPipeError, ConnectionResetError):
             problem = 'the player closed the connection'
         except (socket.timeout, TimeoutError):
@@ -391,8 +498,8 @@ class _Handler(BaseHTTPRequestHandler):
         rate = sent[0] / 1024.0 / elapsed
         detail = '%.0f ms/article, %d read error(s), %s' % (
             stats['avg_ms'], stats['read_errors'], stats['provider'])
-        _log('served %d of %d bytes from %d in %.1fs (%.0f KB/s) - %s%s%s'
-             % (sent[0], count, start, elapsed, rate, detail,
+        _log('served %d of %d bytes%s from %d in %.1fs (%.0f KB/s) - %s%s%s'
+             % (sent[0], count, (' of ' + path) if path else '', start, elapsed, rate, detail,
                 (' - %d article(s) missing' % session.missing) if session.missing else '',
                 (' - ' + problem) if problem else ''))
 

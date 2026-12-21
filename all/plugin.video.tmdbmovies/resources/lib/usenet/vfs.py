@@ -25,7 +25,7 @@ ADDON_ID = 'vfs.tmdbm'
 SCHEME = 'tmdbm'
 FOLDER = 'usenet-vfs/'
 KEEP_SECONDS = 12 * 3600
-PLAN_VERSION = 15
+PLAN_VERSION = 16
 
 
 def enabled():
@@ -253,6 +253,15 @@ def write_plan(session, info, token, path, providers, digest=''):
     return '%s://%s/%s' % (SCHEME, token, quote(name))
 
 
+def _has_subtitles(path):
+    try:
+        with open(path, 'rb') as handle:
+            data = handle.read()
+        return any(item.kind == 'sub' for item in nzb.parse(data))
+    except Exception:
+        return False
+
+
 def prepare_stream(nzb_url, season=None, episode=None, alt_season=None, alt_episode=None,
                    should_continue=None, indexer_name=''):
     """(url, error, retry_with_server).
@@ -292,7 +301,7 @@ def prepare_stream(nzb_url, season=None, episode=None, alt_season=None, alt_epis
     try:
         folder = _folder()
         digest = _fingerprint(session, path, providers) if folder else ''
-        if digest:
+        if digest and not _has_subtitles(path):
             name = _plan_reuse(folder + token + '.plan', digest)
             if name:
                 if should_continue and not should_continue():
@@ -348,6 +357,13 @@ def prepare_stream(nzb_url, season=None, episode=None, alt_season=None, alt_epis
         if session.crypto:
             # The native add-on cannot peel AES: the local server can.
             return '', 'this 7z release is encrypted - playing it through the local server', True
+        if getattr(session, 'subtitles', None):
+            # Standalone NZB subtitles are served by the local server beside the film.
+            return '', 'this release carries subtitles - playing it through the local server', True
+        if getattr(session, 'loose_disc', False):
+            # Loose Blu-ray discs are played from the local server: it also
+            # serves the playlists and clip info beside the film.
+            return '', 'this release is a loose Blu-ray set - playing it through the local server', True
         try:
             url = write_plan(session, info, token, path, providers, digest)
         except Exception as exc:

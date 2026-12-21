@@ -3021,6 +3021,58 @@ def _open_loading_dialog(art, info_lines=None, stream=None):
     threading.Thread(target=_watch, daemon=True, name='tmdbmovies-loading-watch').start()
 
 
+def _apply_usenet_subtitles(player_instance, subtitles):
+    """Save the NZB's own subtitles and hand them to Kodi once playing."""
+    try:
+        import urllib.request
+        from resources.lib.usenet import config as _usenet_config
+        folder = _usenet_config.profile_dir() + 'usenet-subs/'
+        if not folder or folder == 'usenet-subs/':
+            return
+        try:
+            os.makedirs(folder, exist_ok=True)
+        except Exception:
+            pass
+        for _ in range(120):
+            try:
+                if player_instance.getTime() > 0:
+                    break
+            except Exception:
+                pass
+            if not player_instance.isPlaying():
+                return
+            xbmc.sleep(250)
+        applied = 0
+        for item in subtitles:
+            url = item.get('url') or ''
+            if not url:
+                continue
+            name = re.sub(r'[^A-Za-z0-9._-]+', '_', item.get('name') or 'subtitle.srt')
+            if not os.path.splitext(name)[1]:
+                name += '.srt'
+            path = folder + name[:90]
+            try:
+                with urllib.request.urlopen(url, timeout=10) as response:
+                    data = response.read()
+                if not data:
+                    continue
+                with open(path, 'wb') as handle:
+                    handle.write(data)
+                player_instance.setSubtitles(path)
+                applied += 1
+                xbmc.sleep(200)
+            except Exception as exc:
+                log(f"[USENET-SUBS] {name}: {exc}", xbmc.LOGWARNING)
+        if applied:
+            try:
+                player_instance.showSubtitles(True)
+            except Exception:
+                pass
+            log(f"[USENET-SUBS] attached {applied} subtitle(s)")
+    except Exception as exc:
+        log(f"[USENET-SUBS] error: {exc}", xbmc.LOGWARNING)
+
+
 def start_playback_monitor(player_instance, dialog=None):
     """Monitor thread care verifica periodic si salveaza la oprire."""
     global _player_monitor
@@ -3078,6 +3130,13 @@ def start_playback_monitor(player_instance, dialog=None):
             try: dialog.close()
             except: pass
         player_instance.playback_start_time = time.time()
+        _usenet_subs = getattr(player_instance, 'usenet_subtitles', None)
+        if _usenet_subs:
+            try:
+                threading.Thread(target=_apply_usenet_subtitles,
+                                 args=(player_instance, list(_usenet_subs)), daemon=True).start()
+            except Exception as _sub_error:
+                log(f"[USENET-SUBS] start failed: {_sub_error}", xbmc.LOGWARNING)
 
         # kodi.log offset at source start (see _nzb_damage_since).
         _log_path = ''
@@ -4110,6 +4169,7 @@ def _play_with_rollover_inner(streams, start_index, tmdb_id, c_type, season, epi
     p_dialog = None
     p2p_aborted = False
     pack_file = ''
+    _usenet_subs = []
 
     # Determine initial source type for rollover grouping
     first_stream = streams[start_index]
@@ -4295,6 +4355,29 @@ def _play_with_rollover_inner(streams, start_index, tmdb_id, c_type, season, epi
                 _record_usenet_outcome(_usenet_indexer, True)
                 url = _usenet_url
                 log(f"[PLAYER] Usenet ready: {url}")
+                _usenet_subs = []
+                try:
+                    from urllib.request import urlopen as _sub_open
+                    _sp = urllib.parse.urlparse(url)
+                    _segs = [piece for piece in _sp.path.split('/') if piece]
+                    if _sp.scheme.startswith('http') and len(_segs) >= 2 and _segs[0] == 'stream':
+                        _base = '%s://%s' % (_sp.scheme, _sp.netloc)
+                        _tok = _segs[1]
+                        with _sub_open(_base + '/subs/%s/list' % _tok, timeout=5) as _answer:
+                            _manifest = json.loads(_answer.read().decode('utf-8'))
+                        for _entry in (_manifest.get('subtitles') or []):
+                            _sub_name = _entry.get('name') or 'subtitle.srt'
+                            _usenet_subs.append({
+                                'name': _sub_name,
+                                'lang': _entry.get('lang') or 'und',
+                                'url': '%s/subs/%s/%d/%s' % (
+                                    _base, _tok, int(_entry.get('index') or 0),
+                                    urllib.parse.quote(_sub_name)),
+                            })
+                        if _usenet_subs:
+                            log(f"[PLAYER] Usenet subtitles: {len(_usenet_subs)} found")
+                except Exception as _sub_error:
+                    log(f"[PLAYER] Usenet subtitles list failed: {_sub_error}", xbmc.LOGWARNING)
                 _pack_record = {}
                 try:
                     from resources.lib.usenet import config as _pack_config
@@ -4524,6 +4607,7 @@ def _play_with_rollover_inner(streams, start_index, tmdb_id, c_type, season, epi
         show_title_extracted = info_tag.get('tvshowtitle', '')
         _active_player = TMDbPlayer(tmdb_id, c_type, season, episode, title=p_title, year=str(p_year), tvshowtitle=show_title_extracted)
         player = _active_player
+        player.usenet_subtitles = list(_usenet_subs)
         player.play_attempt = _attempt
         player.seek_override = seek_override if seek_override in ('seek', 'noseek') else None
         # imdb_id pentru Skip Intro (SegmentScraper cere imdb_id)
