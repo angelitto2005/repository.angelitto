@@ -2927,6 +2927,9 @@ class Session(object):
             wanted = min(wanted, max(2, int(HARD_PREFETCH_BYTES / part_size)))
         else:
             wanted = needed + WORKER_MARGIN
+        # Head, tail and cues stay pinned beside the window: leave them room,
+        # or every fetched article evicts an unread one that is fetched again.
+        wanted = min(wanted, max(2, int(self.cache_limit // part_size) - 10))
         return max(2, min(len(segments), wanted))
 
     def _warm_tail(self):

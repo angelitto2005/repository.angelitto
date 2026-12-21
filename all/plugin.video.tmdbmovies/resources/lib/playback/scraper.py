@@ -8092,6 +8092,8 @@ def scrape_usenet_nzb(imdb_id, content_type, season=None, episode=None, title_qu
     now = _utime.time()
     show_age = usenet_config.age_badge()
     show_grabs = usenet_config.grabs_badge()
+    # Read once: this walks every provider slot through the settings.
+    provider_label = usenet_config.active_provider_name()
     streams = []
     for row in rows:
         title = (row.get('title') or '').strip()
@@ -8121,7 +8123,7 @@ def scrape_usenet_nzb(imdb_id, content_type, season=None, episode=None, title_qu
             'server': row.get('indexer') or 'Indexer',
             'info': {'indexer': row.get('indexer') or 'Indexer', 'age_days': age_days,
                      'age_text': age_text,
-                     'provider_name': usenet_config.active_provider_name(),
+                     'provider_name': provider_label,
                      'releaseGroup': _group_name, 'grabs': grabs},
             'usenet': {'nzb_url': row.get('nzb_url', ''),
                        'indexer': row.get('indexer') or 'Indexer',
@@ -8385,6 +8387,7 @@ def get_stream_data(imdb_id, content_type, season=None, episode=None, progress_c
     # 5. EXECUTIE PARALELA - DAEMON THREADS (Kodi nu asteapta dupa ele)
     try: MAX_TIMEOUT = int(ADDON.getSetting('scraper_timeout'))
     except: MAX_TIMEOUT = 25
+    _grace_used = False
     
     MAX_WORKERS = 20  # Toti providerii pornesc simultan
     
@@ -8402,6 +8405,14 @@ def get_stream_data(imdb_id, content_type, season=None, episode=None, progress_c
         while not _all_done:
             elapsed = time.time() - start_time
             if elapsed > MAX_TIMEOUT:
+                if not _grace_used and not all_streams and any(t.is_alive() for t in _scraper_threads):
+                    # Slow boxes: the first Usenet search can pass the deadline
+                    # with nothing else to show. An empty window is worse than
+                    # one short extra wait.
+                    _grace_used = True
+                    log(f"[SCRAPER] No sources yet at {MAX_TIMEOUT}s - waiting up to 10s more")
+                    MAX_TIMEOUT += 10
+                    continue
                 log(f"[SCRAPER] Global timeout forced ({MAX_TIMEOUT}s)")
                 break
             

@@ -729,15 +729,20 @@ public:
         ScheduleCuesLocked(cues_offset_);
     }
 
-    ScheduleAhead(0, 0, Lookahead(0, plan_->length));
     PinHead();
     WarmTail();
     {
       std::lock_guard<std::mutex> lock(mutex_);
       MaybeDiscoverCuesLocked();
+      // Kept articles (head, tail, cues), the one being read and the hedges
+      // that may be launched for it all share the cache with the read-ahead
+      // window. The window must leave room for them, or every fetched article
+      // evicts an unread one and the next read fetches it again.
+      keep_reserve_ = static_cast<int64_t>(keep_.size()) + 1 + kHedgeMaxActive + 1;
       Log(LogLevel::Info, "cache keeps %d head and %d tail article(s)", head_keep_,
           tail_keep_);
     }
+    ScheduleAhead(0, 0, Lookahead(0, plan_->length));
     return true;
   }
 
@@ -2778,7 +2783,8 @@ private:
     else
       wanted = needed + kWorkerMargin;
     wanted = std::min<int64_t>(wanted, std::max<int64_t>(2, kHardPrefetchBytes / part_size));
-    wanted = std::min<int64_t>(wanted, std::max<int64_t>(2, CacheLimit() / part_size - 1));
+    const int64_t reserve = keep_reserve_ > 0 ? keep_reserve_ : 1;
+    wanted = std::min<int64_t>(wanted, std::max<int64_t>(2, CacheLimit() / part_size - reserve));
     return static_cast<int>(std::max<int64_t>(
         2, std::min<int64_t>(wanted, static_cast<int64_t>(part.articles.size()))));
   }
@@ -3465,6 +3471,7 @@ private:
   std::map<std::string, ProviderStat> provider_stats_;
   StatsSink stats_sink_;
   int64_t cache_limit_ = 0;
+  int64_t keep_reserve_ = 0;
   double started_at_ = 0;
   double seek_started_ = 0;
   double seek_boost_until_ = 0;

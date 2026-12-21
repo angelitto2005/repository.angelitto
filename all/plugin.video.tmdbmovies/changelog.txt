@@ -1,3 +1,8 @@
+1.1.395
+- Usenet (NZB): the first scrape on slow boxes no longer ends with 0 sources - the provider label is read once per scrape instead of once per release (503 releases meant tens of thousands of setting reads), and a scrape that hits the timeout with no sources at all waits up to 10 s more for the slow providers.
+- Usenet (NZB): the VFS read-ahead window now leaves room in the cache for the pinned head, tail and MKV index articles (needs vfs.tmdbm 0.1.14): the evict/refetch loop that kept re-downloading the same articles (10x overfetch) and starved playback is gone.
+- Usenet (NZB): the local HTTP fallback caps its read-ahead by the cache size as well.
+
 1.1.394
 - Classic interface: EasyNews Direct and NZB (Usenet) sources now show the same loading screen as the TV interface (fanart, clearlogo, progress bar, source info and quality flag) until the video starts.
 
