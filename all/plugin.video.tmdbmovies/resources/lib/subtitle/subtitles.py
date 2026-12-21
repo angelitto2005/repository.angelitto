@@ -1,5 +1,5 @@
 import os
-import requests
+from resources.lib.core.config import lazy_requests as requests
 import xbmc
 import xbmcgui
 import xbmcvfs

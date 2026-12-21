@@ -1,3 +1,11 @@
+1.1.390
+- Unified loading, buffering and source scan screens: same header, clearlogo, progress bar and text positions.
+- Quality flag (4K / 1080p / 720p / SD) now also appears while an NZB / Usenet source loads, like P2P.
+- Removed the redundant Loading... line under the progress bar; the bar is enough.
+- TV Interface: episode hero card uses the same right-side artwork card as movies and shows; tab labels are easier to read (soft shadow, no band).
+- TV Interface: sources window and play start faster (no waiting for the hero trailer preview, lazy imports for requests / ResolveURL).
+- Usenet: faster playback on low-memory devices (all 20 connections in Fast profile), faster indexer queries, stored 7z releases prepared directly by the VFS plan.
+
 1.1.389
 - Fixed IMDb trailer seek issue
 

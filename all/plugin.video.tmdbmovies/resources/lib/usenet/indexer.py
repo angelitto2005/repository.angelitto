@@ -1467,7 +1467,7 @@ def find(kind, imdb, season=None, episode=None, title='', year=None, alt_title='
                         packs=not episodes_only, year=year, all_categories=all_categories,
                         search_mode=search_mode, tvdb=tvdb)
 
-        workers = max(1, min(4, len(entries)))
+        workers = max(1, min(len(entries), 8))
         answers = _ask_group(entries, one, GROUP_BUDGET, notes, workers)
         for _entry, (key, found, cached, note) in answers:
             if note:

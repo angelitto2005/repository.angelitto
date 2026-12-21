@@ -7,16 +7,12 @@ import xbmcplugin
 import xbmcvfs
 import threading
 import time
-import requests
 import urllib.parse
 from urllib.parse import urlparse
 import json
-from resources.lib.core.config import get_headers, BASE_URL, API_KEY, IMG_BASE, ADDON, kodi_abort_requested
+from resources.lib.core.config import get_headers, BASE_URL, API_KEY, IMG_BASE, ADDON, kodi_abort_requested, lazy_requests as requests
 from resources.lib.core.utils import log, get_json, extract_details, get_language, clean_text
 from resources.lib.playback.scraper import get_external_ids, get_stream_data, filter_streams_for_display, _extract_release_group, _stream_source_kind, _fake_stream_reason
-from resources.lib.api.tmdb_api import set_metadata
-from resources.lib.providers.watched_provider import dispatch_mark_watched, dispatch_mark_unwatched, dispatch_scrobble, wipe_plugin_bookmarks
-from resources.lib import subtitle as subtitles
 from resources.lib.providers import trakt_sync
 from resources.lib.core.cache import MainCache
 
@@ -32,19 +28,65 @@ _VOE_DOMAINS = None
 _VOE_CANON = {'voe.sx'}
 
 
+def _voe_domains_from_source():
+    # Citim lista 'domains' din voesx.py fara sa importam resolveurl
+    # (importul resolveurl incarca toate pluginurile, ~1s).
+    import ast
+    for base in list(sys.path):
+        if not base:
+            continue
+        path = os.path.join(base, 'resolveurl', 'plugins', 'voesx.py')
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, 'r', encoding='utf-8', errors='ignore') as fh:
+                tree = ast.parse(fh.read())
+        except Exception:
+            return set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign):
+                for tgt in node.targets:
+                    if isinstance(tgt, ast.Name) and tgt.id == 'domains':
+                        try:
+                            vals = ast.literal_eval(node.value)
+                        except Exception:
+                            return set()
+                        return {str(d).lower().strip() for d in (vals or []) if d}
+        return set()
+    return set()
+
+
 def _voe_domains():
     global _VOE_DOMAINS
     if _VOE_DOMAINS is not None:
         return _VOE_DOMAINS
-    doms = set()
-    try:
-        from resolveurl.plugins.voesx import VoeResolver
-        doms = {str(d).lower().strip() for d in (VoeResolver.domains or []) if d}
-    except Exception as e:
-        log(f"[PLAYER] lista de domenii VOE din ResolveURL indisponibila ({e}); "
-            f"folosesc doar domeniile canonice")
+    doms = _voe_domains_from_source()
+    if not doms:
+        try:
+            from resolveurl.plugins.voesx import VoeResolver
+            doms = {str(d).lower().strip() for d in (VoeResolver.domains or []) if d}
+        except Exception as e:
+            log(f"[PLAYER] lista de domenii VOE din ResolveURL indisponibila ({e}); "
+                f"folosesc doar domeniile canonice")
     _VOE_DOMAINS = doms
     return _VOE_DOMAINS
+
+
+_RESOLVEURL = None
+_RESOLVEURL_DONE = False
+
+
+def _get_resolveurl():
+    # Importul resolveurl incarca toate pluginurile (~1s): doar la nevoie.
+    global _RESOLVEURL, _RESOLVEURL_DONE
+    if not _RESOLVEURL_DONE:
+        _RESOLVEURL_DONE = True
+        try:
+            import resolveurl as _ru
+            _RESOLVEURL = _ru
+        except Exception:
+            _RESOLVEURL = None
+    return _RESOLVEURL
 
 
 def _is_voe_url(url):
@@ -199,9 +241,8 @@ def _kodi_resume_bookmark_exists(tmdb_id, c_type, season=None, episode=None):
     except Exception as e:
         log(f"[RESUME] Bookmark check error: {e}")
         return False
-from resources.lib.subtitle import run_wyzie_service
-try: import resolveurl
-except: resolveurl = None
+# run_wyzie_service se importa local la folosire (subtitle.* importa requests).
+# resolveurl se incarca lazy (vezi _get_resolveurl): importul sau incarca toate pluginurile.
 
 _IS_ANDROID = xbmc.getCondVisibility('System.Platform.Android')
 import pprint
@@ -2221,6 +2262,7 @@ class TMDbPlayer(xbmc.Player):
 
     def _send_trakt_scrobble(self, action, progress, duration_seconds=0, position_seconds=0, watched=None, watched_threshold=None):
         try:
+            from resources.lib.providers.watched_provider import dispatch_scrobble
             dispatch_scrobble(action, self.tmdb_id, self.content_type, self.season, self.episode, progress,
                               duration_seconds=duration_seconds, position_seconds=position_seconds,
                               watched=watched, watched_threshold=watched_threshold)
@@ -2780,14 +2822,59 @@ def build_source_info_lines(stream, index):
     return lines
 
 
+def _stream_quality_flag(stream):
+    q = str((stream or {}).get('quality') or '').strip().upper()
+    if q in ('4K', '2160P', '2160', 'UHD'):
+        return '4K'
+    if q in ('1080P', '1080', 'FHD'):
+        return '1080p'
+    if q in ('720P', '720', 'HD'):
+        return '720p'
+    if q:
+        return 'SD'
+    name = ((stream or {}).get('name') or '') + ' ' + ((stream or {}).get('title') or '')
+    n = name.lower()
+    if '2160' in n or '4k' in n:
+        return '4K'
+    if '1080' in n:
+        return '1080p'
+    if '720' in n:
+        return '720p'
+    return 'SD'
+
+
+def _loading_header_suffix(stream):
+    try:
+        pid = str((stream or {}).get('provider_id', ''))
+        if _is_usenet_stream(stream) or pid == 'easynews_direct':
+            return 'USENET'
+        if classify_stream_source(stream) in ('aio', 'stremio'):
+            return 'AIO'
+    except Exception:
+        pass
+    return 'HTTP'
+
+
+def _set_dialog_header(suffix):
+    try:
+        xbmcgui.Window(10000).setProperty(
+            'tmdbmovies.dialog_header',
+            '[B][COLOR FF00CED1]TMDb [COLOR FFCCCCFF]Movies[/COLOR] | %s[/B]' % suffix)
+    except Exception:
+        pass
+
+
 def _loading_text():
-    rows = ['[COLOR gray]Loading...[/COLOR]']
-    rows.extend(_loading_dialog.get('lines') or [])
-    return '[CR]'.join(rows)
+    return '[CR]'.join(_loading_dialog.get('lines') or [])
 
 
-def _set_loading_lines(info_lines):
+def _set_loading_lines(info_lines, flag=None):
     lines = list(info_lines or [])
+    if flag:
+        try:
+            xbmcgui.Window(10000).setProperty('tmdbmovies.torrserver_flag', flag)
+        except Exception:
+            pass
     if lines == (_loading_dialog.get('lines') or []):
         return
     _loading_dialog['lines'] = lines
@@ -2808,10 +2895,14 @@ def _close_loading_dialog(reason=''):
             dlg.close()
         except Exception:
             pass
+    try:
+        xbmcgui.Window(10000).clearProperty('tmdbmovies.torrserver_flag')
+    except Exception:
+        pass
 
 
-def _open_loading_dialog(art, info_lines=None):
-    """Simple fanart + clearlogo + 'Loading...' screen while the picked
+def _open_loading_dialog(art, info_lines=None, stream=None):
+    """Simple fanart + clearlogo + source info screen while the picked
     source prepares (TV-launched plays only). Closed by the watchdog
     at the first frame, or shortly after the whole rollover finishes
     without playback (the 120s cap is only a backstop). No watcher
@@ -2820,6 +2911,10 @@ def _open_loading_dialog(art, info_lines=None):
     _close_loading_dialog('superseded')
     try:
         win = xbmcgui.Window(10000)
+        win.clearProperty('tmdbmovies.scanning_mode')
+        _set_dialog_header(_loading_header_suffix(stream))
+        win.setProperty('tmdbmovies.torrserver_flag',
+                        _stream_quality_flag(stream) if stream else 'SD')
         if art.get('fanart'):
             win.setProperty('tmdbmovies.fanart', art['fanart'])
         if art.get('poster'):
@@ -3012,6 +3107,7 @@ def start_playback_monitor(player_instance, dialog=None):
 
         if ADDON.getSetting('use_osv3_subs') == 'true':
             from resources.lib.subtitle.subtitles import _playback_imdb as subs_ctx
+            from resources.lib.subtitle import run_wyzie_service
             if subs_ctx:
                 log(f"[PLAYER-MONITOR] scheduling subs for {subs_ctx} in 10s")
                 def _delayed_subs():
@@ -3109,6 +3205,7 @@ def start_playback_monitor(player_instance, dialog=None):
         except Exception as e:
             log(f"[PLAYER-MONITOR] Error clearing properties: {e}")
         try:
+            from resources.lib.providers.watched_provider import wipe_plugin_bookmarks
             wipe_plugin_bookmarks()
         except Exception as e:
             log(f"[PLAYER-MONITOR] Error wiping plugin bookmarks: {e}")
@@ -3203,6 +3300,7 @@ def start_playback_monitor(player_instance, dialog=None):
                     xbmcgui.Window(10000).setProperty('tmdbmovies.stop_change', 'watched')
                 except Exception:
                     pass
+                from resources.lib.providers.watched_provider import dispatch_mark_watched
                 dispatch_mark_watched(
                     player_instance.tmdb_id, player_instance.content_type,
                     player_instance.season, player_instance.episode,
@@ -3954,7 +4052,7 @@ def _play_with_rollover_inner(streams, start_index, tmdb_id, c_type, season, epi
             win.setProperty('tmdbmovies.play_resolving', '1')
             _start_stream = streams[start_index] if streams and 0 <= start_index < len(streams) else {}
             if not str((_start_stream or {}).get('provider_id', '')).startswith('p2p_'):
-                _open_loading_dialog(art, build_source_info_lines(_start_stream, start_index))
+                _open_loading_dialog(art, build_source_info_lines(_start_stream, start_index), _start_stream)
             # No watcher thread here (one before PlayFile blocked all opens).
     except Exception:
         pass
@@ -4065,7 +4163,7 @@ def _play_with_rollover_inner(streams, start_index, tmdb_id, c_type, season, epi
                 continue
 
             if not is_p2p and _loading_dialog.get('dlg') is not None:
-                _set_loading_lines(build_source_info_lines(stream, i))
+                _set_loading_lines(build_source_info_lines(stream, i), _stream_quality_flag(stream))
 
             if is_p2p:
                 try:
@@ -4311,10 +4409,10 @@ def _play_with_rollover_inner(streams, start_index, tmdb_id, c_type, season, epi
                     log(f"[PLAYER] Sursa AIO/Debrid detectata -> Bypass verificare.")
                 
                 # VOE resolve via ResolveURL (upstream voesx.py).
-                if _is_voe_url(base_url) and not is_valid and resolveurl:
+                if _is_voe_url(base_url) and not is_valid and _get_resolveurl():
                     try:
                         log(f"[PLAYER] Detectat link VOE: {base_url[:60]}. Incercam ResolveURL...")
-                        final_link = resolveurl.resolve(url)
+                        final_link = _get_resolveurl().resolve(url)
                         if final_link and final_link != url:
                             url = final_link
                             if '|' not in url:
@@ -4340,10 +4438,10 @@ def _play_with_rollover_inner(streams, start_index, tmdb_id, c_type, season, epi
                             base_url = url.split('|')[0]
                             log(f"[PLAYER] PrimeSrc Resolved to: {base_url[:60]}...")
 
-                            if resolveurl:
+                            if _get_resolveurl():
                                 log(f"[PLAYER] Incercam ResolveURL pentru: {url}")
                                 try:
-                                    final_link = resolveurl.resolve(url)
+                                    final_link = _get_resolveurl().resolve(url)
                                     if final_link:
                                         url = final_link
                                         base_url = url.split('|')[0]
@@ -5469,13 +5567,15 @@ def list_sources(params):
         try:
             # Same header variant as the scan branch on every path.
             win.setProperty('tmdbmovies.scanning_mode', 'true')
+            win.clearProperty('tmdbmovies.torrserver_flag')
+            _set_dialog_header('[UPPERCASE]Press BACK to Exit[/UPPERCASE]')
         except Exception:
             pass
         dialog = ScanProgressDialog('resolver_window.xml', ADDON.getAddonInfo('path'), 'Default', '1080i')
         _dialog_thread = threading.Thread(target=dialog.doModal, daemon=True)
         _dialog_thread.start()
         time.sleep(0.2)
-        try: dialog.update('Loading sources...', 50)
+        try: dialog.update('', 0)
         except: pass
         return dialog
 
@@ -5488,6 +5588,10 @@ def list_sources(params):
             _dialog_thread.join(timeout=2.0)
         dialog = None
         _dialog_thread = None
+        try:
+            win.clearProperty('tmdbmovies.scanning_mode')
+        except Exception:
+            pass
 
     def _set_dialog_artwork():
         # Cached path must set dialog artwork too (else it opens on black).

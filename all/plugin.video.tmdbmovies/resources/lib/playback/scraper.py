@@ -1,5 +1,4 @@
 import os
-import requests
 import xbmc
 import xbmcvfs
 import re
@@ -11,21 +10,24 @@ import random
 import datetime
 import threading
 from urllib.parse import urlencode, quote, urlparse
-from resources.lib.core.config import BASE_URL, API_KEY, ADDON, get_headers, get_random_ua
+from resources.lib.core.config import BASE_URL, API_KEY, ADDON, get_headers, get_random_ua, lazy_requests as requests
 from resources.lib.core.utils import get_json, clean_text
-import urllib3
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-
-# Session pooling (reuse TCP connections).
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
 
 # Global constants.
 MAX_WORKERS = 10  # Numarul maxim de thread-uri paralele
 
 def get_session():
     """Returneaza o sesiune requests optimizata cu connection pooling."""
+    # Importurile requests/urllib3 se fac la prima cerere reala (lazy_requests):
+    # deschiderea ferestrei de surse din cache nu plateste acest cost.
+    import urllib3
+    from requests.adapters import HTTPAdapter
+    from urllib3.util.retry import Retry
+    try:
+        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+    except Exception:
+        pass
     session = requests.Session()
     
     # Retry automat pentru erori temporare

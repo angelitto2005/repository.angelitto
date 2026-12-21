@@ -88,7 +88,8 @@ def _get_player_monitor():
 _WINDOW_PROPS = [
     'tmdbmovies.fanart', 'tmdbmovies.clearlogo', 'tmdbmovies.poster',
     'tmdbmovies.torrserver_buffering', 'tmdbmovies.torrserver_details',
-    'tmdbmovies.torrserver_filename', 'tmdbmovies.torrserver_flag'
+    'tmdbmovies.torrserver_filename', 'tmdbmovies.torrserver_flag',
+    'tmdbmovies.dialog_header'
 ]
 
 def _clear_all_window_props():
@@ -765,6 +766,8 @@ def get_torrserver_url(magnet_uri, item_info, bridge_info=None, torrent_b64=None
     def _setup_window_props():
         win = xbmcgui.Window(10000)
         win.clearProperty('tmdbmovies.scanning_mode')
+        win.setProperty('tmdbmovies.dialog_header',
+                        '[B][COLOR FF00CED1]TMDb [COLOR FFCCCCFF]Movies[/COLOR] | TORRSERVER ENGINE[/B]')
         win.setProperty('tmdbmovies.fanart', fanart_prop)
         win.setProperty('tmdbmovies.clearlogo', logo_prop)
         win.setProperty('tmdbmovies.poster', poster_prop)

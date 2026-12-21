@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 
 import xbmcgui
-import requests
+from resources.lib.core.config import lazy_requests as requests
 import threading
 from resources.lib.core.utils import log
 from resources.lib.core.config import get_plot_language_code

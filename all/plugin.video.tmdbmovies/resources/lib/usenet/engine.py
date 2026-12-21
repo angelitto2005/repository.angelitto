@@ -53,7 +53,7 @@ LOW_CORE_CACHE_BYTES = 36 * 1024 * 1024
 # 32-bit boxes cap pinned bytes (TV process + FAST numbers thrash swap).
 LOW_MEMORY_PREFETCH_BYTES = 32 * 1024 * 1024
 LOW_MEMORY_CACHE_BYTES = 64 * 1024 * 1024
-LOW_MEMORY_WORKERS = 10             # 4 cores / 2 GB: 48 TLS sockets only starve each other
+LOW_MEMORY_WORKERS = 20             # fill every primary connection (20): 10 cannot feed a 4K remux
 MIN_FIT_WORKERS = 8                 # keep enough sockets to hide the round trip
 PROFILE_AUTO = 0                    # cores decide (the old behaviour)
 PROFILE_LOW = 1                     # force the small-box numbers
@@ -351,10 +351,13 @@ class Session(object):
             cache = min(cache, LOW_MEMORY_CACHE_BYTES)
         # More articles in flight than the prefetch window only evicts what was
         # just fetched (48 workers x 2 on 32 MB was the old Xiaomi stall).
+        # Fast on a 32-bit box still needs all 20 primary connections busy:
+        # the answer is small prefetch/cache, not fewer connections.
         fit_workers = max(MIN_FIT_WORKERS,
                           int(prefetch // max(1, self.pipeline * PREFETCH_PER_SLOT_BYTES)))
         if low_memory:
-            fit_workers = min(fit_workers, LOW_MEMORY_WORKERS)
+            fit_workers = LOW_MEMORY_WORKERS if profile == PROFILE_FAST \
+                else min(fit_workers, LOW_MEMORY_WORKERS)
         self.worker_target = max(1, min(worker_cap, connections, fit_workers))
         self.prefetch_bytes = max(prefetch, min(HARD_PREFETCH_BYTES,
                                                 self.worker_target * self.pipeline * PREFETCH_PER_SLOT_BYTES))

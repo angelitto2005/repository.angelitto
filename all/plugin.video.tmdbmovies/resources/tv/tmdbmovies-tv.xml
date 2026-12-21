@@ -403,7 +403,8 @@
                     <font>@font:tab@</font>
                     <align>center</align>
                     <aligny>center</aligny>
-                    <textcolor>FFB9C3D6</textcolor>
+                    <textcolor>FFD5DCEA</textcolor>
+                    <shadowcolor>FF000000</shadowcolor>
                     <visible>!String.IsEqual(ListItem.Property(active),1)</visible>
                     <label>$INFO[ListItem.Label]</label>
                 </control>
@@ -417,6 +418,7 @@
                     <align>center</align>
                     <aligny>center</aligny>
                     <textcolor>@colorhex@</textcolor>
+                    <shadowcolor>FF000000</shadowcolor>
                     <visible>String.IsEqual(ListItem.Property(active),1) + [@colorcond@]</visible>
                     <label>$INFO[ListItem.Label]</label>
                 </control>
@@ -441,6 +443,7 @@
                     <align>center</align>
                     <aligny>center</aligny>
                     <textcolor>@colorhex@</textcolor>
+                    <shadowcolor>FF000000</shadowcolor>
                     <visible>[@colorcond@]</visible>
                     <label>$INFO[ListItem.Label]</label>
                 </control>
@@ -466,6 +469,7 @@
                 <height>64</height>
                 <font>@font:tab_active@</font>
                 <textcolor>@colorhex@</textcolor>
+                <shadowcolor>FF000000</shadowcolor>
                 <visible>[@colorcond@]</visible>
                 <align>left</align>
                 <aligny>center</aligny>

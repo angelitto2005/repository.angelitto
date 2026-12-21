@@ -316,9 +316,9 @@ def prepare_stream(nzb_url, season=None, episode=None, alt_season=None, alt_epis
                         % (known.get('name') or token))
             return '', 'this 7z release is encrypted - playing it through the local server', True
         if not known and _is_seven(data, season, episode, alt_season, alt_episode):
-            # 7z opens once via the local server, which writes the plan too.
-            engine._log('7z set - the local server opens it and writes the plan')
-            return '', 'this 7z release is opened by the local server', True
+            # Stored 7z also goes straight to the VFS plan: prepare() reads the
+            # header once and finds every volume size, then the C++ engine plays.
+            engine._log('7z set - preparing the VFS plan directly')
         started = time.time()
         try:
             info = session.prepare()

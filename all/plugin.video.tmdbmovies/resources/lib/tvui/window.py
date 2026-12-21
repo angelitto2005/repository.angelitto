@@ -1005,11 +1005,9 @@ class TVWindow(xbmcgui.WindowXML):
             if still and still in (art['tvshow.poster'], art['season.poster']):
                 still = ''
             fanart = art['fanart'] or art['tvshow.fanart'] or ''
-            if entry.get('poster_row') or li.getProperty('cal_row') == '1':
-                image = ''
-                art_card = still or fanart
-            else:
-                image = still or fanart
+            # Same right-side card as movies and shows, never full-bleed.
+            image = ''
+            art_card = still or fanart
             poster_mode = False
         elif self._hero_art == '1':
             image = art['thumb'] or art['poster'] or art['fanart'] or ''
@@ -2981,41 +2979,50 @@ class TVWindow(xbmcgui.WindowXML):
                          name='tmdbmovies-tv-play', daemon=True).start()
 
     def _play_start(self, url):
-        # Wait out a resolving preview so it cannot replace this playback.
-        locked = self._preview_serial.acquire(timeout=4.0)
+        mode = ''
         try:
-            # Confirm the preview fully stopped before PlayMedia (cap 6s).
-            _had_preview = self._preview_quiet_until > time.time() - 2.0
-            try:
-                _was_playing = xbmc.Player().isPlaying()
-            except Exception:
-                _was_playing = False
-            if _had_preview or _was_playing:
-                _stop_deadline = time.time() + 6.0
-                _confirm_since = None
-                while time.time() < _stop_deadline:
-                    try:
-                        if xbmc.Player().isPlaying() or xbmc.getCondVisibility('Player.HasVideo'):
-                            _confirm_since = None
-                        elif _confirm_since is None:
-                            _confirm_since = time.time()
-                        elif time.time() - _confirm_since >= 0.5:
+            mode = dict(parse_qsl(urlsplit(url).query)).get('mode') or ''
+        except Exception:
+            mode = ''
+        # Sources window only (RunPlugin dialog, nothing plays yet): do not
+        # wait out a resolving trailer preview. The preview worker/gen check
+        # stops it as soon as play() returns, so the dialog opens at once.
+        _dialog_only = mode in ('sources', 'tmdb_resolve')
+        locked = False
+        if _dialog_only:
+            locked = self._preview_serial.acquire(timeout=0.3)
+        else:
+            # Wait out a resolving preview so it cannot replace this playback.
+            locked = self._preview_serial.acquire(timeout=4.0)
+        try:
+            if not _dialog_only:
+                # Confirm the preview fully stopped before PlayMedia (cap 6s).
+                _had_preview = self._preview_quiet_until > time.time() - 2.0
+                try:
+                    _was_playing = xbmc.Player().isPlaying()
+                except Exception:
+                    _was_playing = False
+                if _had_preview or _was_playing:
+                    _stop_deadline = time.time() + 6.0
+                    _confirm_since = None
+                    while time.time() < _stop_deadline:
+                        try:
+                            if xbmc.Player().isPlaying() or xbmc.getCondVisibility('Player.HasVideo'):
+                                _confirm_since = None
+                            elif _confirm_since is None:
+                                _confirm_since = time.time()
+                            elif time.time() - _confirm_since >= 0.5:
+                                break
+                        except Exception:
                             break
-                    except Exception:
-                        break
-                    time.sleep(0.1)
-            wait = self._preview_quiet_until - time.time()
-            if wait > 0:
-                time.sleep(min(wait, 2.0))
+                        time.sleep(0.1)
+                wait = self._preview_quiet_until - time.time()
+                if wait > 0:
+                    time.sleep(min(wait, 2.0))
             self._tv_play_own = False
             self._tv_play_pending = True
             self._tv_play_pending_until = time.time() + 60.0
-            mode = ''
-            try:
-                mode = dict(parse_qsl(urlsplit(url).query)).get('mode') or ''
-            except Exception:
-                mode = ''
-            if mode in ('sources', 'tmdb_resolve'):
+            if _dialog_only:
                 # RunPlugin opens the sources window directly, without Kodi's
                 # PlayMedia busy spinner (the classic list does the same).
                 xbmc.executebuiltin(
