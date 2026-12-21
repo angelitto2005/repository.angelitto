@@ -199,6 +199,12 @@ def _rewrite_hls(text, base, port):
 
 
 _VTT_CENTER_SETTINGS = 'align:center'
+# Kodi renders WebVTT through a 1920x1080 ASS track (SubtitlesStyle.h) and, for
+# bottom cues, pins the text 75px above the bottom edge no matter what the
+# Subtitles margin setting says - which is why these captions sat higher than
+# the subtitles of other add-ons. An explicit ASS position inside the cue text
+# lowers them to ~45px from the edge, only for this add-on's subtitles.
+_VTT_POSITION_TAG = '{\\an2\\pos(960,1035)}'
 _VTT_TIMING_RE = __import__('re').compile(
     r'^((?:\d{2,}:)?\d{2}:\d{2}\.\d{3})\s*-->\s*((?:\d{2,}:)?\d{2}:\d{2}\.\d{3})')
 
@@ -281,7 +287,7 @@ def _sanitize_vtt_text(text):
         if not cleaned:
             continue
         prev_last = cleaned[-1]
-        out.append(timing_line + '\n' + '\n'.join(cleaned))
+        out.append(timing_line + '\n' + _VTT_POSITION_TAG + '\n'.join(cleaned))
     if not out:
         return text
     if not out[0].upper().startswith('WEBVTT'):
