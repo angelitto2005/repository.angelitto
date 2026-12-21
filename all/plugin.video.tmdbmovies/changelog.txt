@@ -1,3 +1,6 @@
+1.1.394
+- Classic interface: EasyNews Direct and NZB (Usenet) sources now show the same loading screen as the TV interface (fanart, clearlogo, progress bar, source info and quality flag) until the video starts.
+
 1.1.393
 - Failed playback starts (dead or cold EasyNews Direct links, HTTP 416 / read timeout) stop silently: Kodi's "Playback failed" dialog is closed automatically by the playback monitor and the loading screen returns to the previous view.
 

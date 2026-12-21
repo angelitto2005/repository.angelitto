@@ -2873,6 +2873,28 @@ def _loading_header_suffix(stream):
     return 'HTTP'
 
 
+def _wants_loading_dialog(stream):
+    """EasyNews Direct / NZB sources open slowly (cold CDN, engine start).
+
+    The TV interface always shows the loading screen; in the classic
+    interface these sources get it too so the wait is not a blank screen.
+    """
+    try:
+        pid = str((stream or {}).get('provider_id') or '')
+        if pid in ('easynews_direct', 'easynewspp', 'usenet', 'usenet_nzb'):
+            return True
+        if _is_usenet_stream(stream):
+            return True
+        info = (stream or {}).get('info') or {}
+        if isinstance(info, dict):
+            if ('easynews' in str(info.get('addon') or '').lower()
+                    or 'easynews' in str(info.get('debrid_service') or '').lower()):
+                return True
+    except Exception:
+        pass
+    return False
+
+
 def _set_dialog_header(suffix):
     try:
         xbmcgui.Window(10000).setProperty(
@@ -4136,11 +4158,15 @@ def _play_with_rollover_inner(streams, start_index, tmdb_id, c_type, season, epi
     
     log('[PLAYER] Window Properties curatate la inceput')
 
-    # TV launches: flag the prepare phase for the TV pill/busy guard.
+    # Loading screen: always on TV launches (flag the prepare phase for the TV
+    # pill/busy guard); in the classic interface only for EasyNews Direct / NZB
+    # sources, which take long to open.
     try:
-        if win.getProperty('tmdbmovies.from_tv') == '1':
+        _from_tv = win.getProperty('tmdbmovies.from_tv') == '1'
+        _start_stream = streams[start_index] if streams and 0 <= start_index < len(streams) else {}
+        if _from_tv:
             win.setProperty('tmdbmovies.play_resolving', '1')
-            _start_stream = streams[start_index] if streams and 0 <= start_index < len(streams) else {}
+        if _from_tv or (not resolve_only and _wants_loading_dialog(_start_stream)):
             if not str((_start_stream or {}).get('provider_id', '')).startswith('p2p_'):
                 _open_loading_dialog(art, build_source_info_lines(_start_stream, start_index), _start_stream)
             # No watcher thread here (one before PlayFile blocked all opens).
