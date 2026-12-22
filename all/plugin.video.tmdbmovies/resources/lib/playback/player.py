@@ -5412,8 +5412,11 @@ def _pack_fallback_search(tmdb_id, c_type, season, episode, info_tag):
         # launch the normal search from a short-lived thread (kept alive by
         # Kodi while the current invocation returns) so the new list_sources
         # finds the lock free and this invocation's finally does not clear it.
+        try:
+            xbmcgui.Window(10000).clearProperty('tmdbmovies_scrape_busy')
+        except Exception:
+            pass
         _PACK_HANDOFF[0] = True
-        _scrape_lock_release()
 
         def _launch():
             time.sleep(0.5)
