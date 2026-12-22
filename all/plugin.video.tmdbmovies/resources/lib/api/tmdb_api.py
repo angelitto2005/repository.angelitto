@@ -24,7 +24,8 @@ from resources.lib.core.config import (
 from resources.lib.core.utils import get_json, get_language, log, paginate_list, read_json, write_json, get_genres_string, set_resume_point, select_ext_info_params, calendar_row_click_params, sort_calendar_items, calendar_context_menu, is_season_fully_watched, prefetch_air_times, get_episode_air_time, get_episode_air_times_map, get_episode_air_stamps, get_episode_air_stamp, air_effective_date, movie_release_air_time, AIR_TIME_TOKEN, apply_air_time, apply_air_times_to_cache_items, style_page_nav_item, next_page_plot, next_page_label, set_calendar_props, PLUGIN_URL, plugin_url, clean_episode_name, air_time_ahead
 from resources.lib.core.cache import cache_object, MainCache, get_fast_cache, set_fast_cache, UP_NEXT_STALE_MAX_S, mark_upnext_cache_built
 from resources.lib.core.list_render import (render_from_fast_cache, _set_views_apply, _safe_set_prop,
-                                            next_episodes_cache_key)
+                                            next_episodes_cache_key, in_progress_cache_key,
+                                            in_progress_empty_item)
 from resources.lib.lists import menus
 from resources.lib.providers import trakt_sync
 from resources.lib.core.config import PAGE_LIMIT, calendar_relative_label
@@ -7723,10 +7724,25 @@ def in_progress_movies(params):
     try: icon = os.path.join(ADDON.getAddonInfo('path'), 'resources', 'media', 'player.png')
     except: icon = 'DefaultIcon.png'
     
-    page = int(params.get('page', '1'))
+    try:
+        page = int(params.get('page', '1'))
+    except Exception:
+        page = 1
     # Source is the active watched provider, not always Trakt.
     from resources.lib.providers.watched_provider import _get_provider_raw
     _prov = _get_provider_raw()
+
+    # 1. Fast RAM cache (per provider + pagina); randarea corecteaza resume-ul
+    #    din DB local si scoate randurile fara resume (Delete Resume instant).
+    cache_key = in_progress_cache_key('movies', provider=_prov, page=page)
+    cached_data = get_fast_cache(cache_key)
+    if cached_data:
+        render_from_fast_cache(cached_data, view_type='movies', drop_unresumed=True,
+                               empty_item=in_progress_empty_item('movies', _prov),
+                               content='movies')
+        log(f"[IN PROGRESS] filme din fast cache: {len(cached_data)} randuri (instant)")
+        return
+
     if _prov == 'mdblist':
         from resources.lib.providers.mdblist_sync import get_in_progress_movies_from_db as _ip_movies
         all_results = _ip_movies()
@@ -7757,6 +7773,8 @@ def in_progress_movies(params):
         return
     
     results, total_pages = paginate_list(all_results, page, PAGE_LIMIT)
+    items_to_add = []
+    cache_list = []
         
     for item in results:
         tmdb_id = str(item.get('id') or item.get('tmdb_id', ''))
@@ -7888,19 +7906,50 @@ def in_progress_movies(params):
         if cm:
             li.addContextMenuItems(cm)
         
-        xbmcplugin.addDirectoryItem(HANDLE, url, li, isFolder=False)
+        items_to_add.append((url, li, False))
+
+        cache_info = dict(info)
+        cache_info['playcount'] = 1 if is_watched_this else 0
+        cache_list.append({
+            'label': display_title_ip,
+            'url': url,
+            'is_folder': False,
+            'art': art_dict,
+            'info': cache_info,
+            'cm': cm,
+            'resume_time': resume_seconds,
+            'total_time': duration,
+            'unique_ids': {'tmdb': tmdb_id, 'imdb': imdb_id},
+            'properties': {},
+        })
     
     if page < total_pages:
-        add_directory(
-            next_page_label(page + 1),
-            {'mode': 'in_progress_movies', 'page': str(page + 1)},
-            icon=NEXT_PAGE_ICON, thumb=NEXT_PAGE_ICON,
-            info={'mediatype': 'video', 'plot': next_page_plot(page + 1)}, folder=True
-        )
+        next_label = next_page_label(page + 1)
+        next_params = {'mode': 'in_progress_movies', 'page': str(page + 1)}
+        next_url = plugin_url(next_params)
+        next_art = {'icon': NEXT_PAGE_ICON, 'thumb': NEXT_PAGE_ICON, 'poster': NEXT_PAGE_ICON}
+        next_info = {'mediatype': 'video', 'plot': next_page_plot(page + 1)}
+        next_li = xbmcgui.ListItem(next_label)
+        next_li.setArt(next_art)
+        set_metadata(next_li, next_info)
+        items_to_add.append((next_url, next_li, True))
+        cache_list.append({
+            'label': next_label,
+            'url': next_url,
+            'is_folder': True,
+            'art': next_art,
+            'info': next_info,
+            'cm': [],
+            'resume_time': 0,
+            'total_time': 0,
+        })
         
+    if items_to_add:
+        xbmcplugin.addDirectoryItems(HANDLE, items_to_add, len(items_to_add))
     xbmcplugin.setContent(HANDLE, 'movies')
-    xbmcplugin.endOfDirectory(HANDLE)
+    xbmcplugin.endOfDirectory(HANDLE, cacheToDisc=True)
     _set_views_apply('movies')
+    set_fast_cache(cache_key, cache_list)
 
 
 
@@ -7924,22 +7973,17 @@ def in_progress_tvshows(params):
 
     from resources.lib.core.utils import skip_ext_info_in_progress as _skip_ip
 
-    # 1. Fast RAM cache (bump LABEL_VERSION on label format changes).
-    LABEL_VERSION = "8"
-    try:
-        _air_time_on = ADDON.getSetting('show_air_time') == 'true'
-    except:
-        _air_time_on = False
-    cache_key = f"in_progress_tvshows_all_future_{use_mdblist}_{use_simkl}_{use_punchplay}_{use_local}_{show_future}_{hide_unaired}_{LABEL_VERSION}_{int(_air_time_on)}"
+    # 1. Fast RAM cache (cheie unica in list_render, folosita si de entry fast path).
+    cache_key = in_progress_cache_key('tvshows', provider=_get_prov())
     cached_data = get_fast_cache(cache_key)
     if cached_data:
-        render_from_fast_cache(cached_data, view_type='tvshows')
+        render_from_fast_cache(cached_data, view_type='tvshows', content='tvshows')
         log(f"[IN PROGRESS] din fast cache: {len(cached_data)} randuri (instant)")
         return
     # Alt proces construieste deja lista -> asteptam cache-ul lui (anti-race)
     cached_data = _list_build_wait(cache_key)
     if cached_data:
-        render_from_fast_cache(cached_data, view_type='tvshows')
+        render_from_fast_cache(cached_data, view_type='tvshows', content='tvshows')
         log(f"[IN PROGRESS] din fast cache: {len(cached_data)} randuri (build preluat de alt proces)")
         return
     # ==================================
@@ -8226,6 +8270,7 @@ def in_progress_tvshows(params):
             'cm'         : cm,
             'resume_time': 0,
             'total_time' : 0,
+            'unique_ids' : {'tmdb': tmdb_id, 'imdb': imdb_id},
             'properties' : {
                 'TotalEpisodes': str(watched_info_dict['total']) if watched_info_dict['total'] > 0 else '0',
                 'WatchedEpisodes': str(watched_info_dict['watched']),
@@ -8263,10 +8308,12 @@ def in_progress_episodes(params):
     use_local = _get_prov() == 'local'
     from resources.lib.core.utils import skip_ext_info_in_progress as _skip_ip
 
-    cache_key = f"in_progress_episodes_all_{use_mdblist}_{use_simkl}_{use_punchplay}_{use_local}"
+    cache_key = in_progress_cache_key('episodes', provider=_get_prov())
     cached_data = get_fast_cache(cache_key)
     if cached_data:
-        render_from_fast_cache(cached_data, view_type='episode_lists')
+        render_from_fast_cache(cached_data, view_type='episode_lists', drop_unresumed=True,
+                               empty_item=in_progress_empty_item('episodes', _get_prov()),
+                               content='episodes')
         return
     
     try: icon = os.path.join(ADDON.getAddonInfo('path'), 'resources', 'media', 'player.png')
@@ -8540,6 +8587,7 @@ def in_progress_episodes(params):
             'cm': cm,
             'resume_time': resume_seconds,
             'total_time': duration,
+            'unique_ids': {'tmdb': str(tmdb_id), 'imdb': show_imdb_id},
             'properties': {
                 'episode_type': ep_type,
                 'TotalEpisodes': str(show_watched_info['total']) if show_watched_info['total'] > 0 else '0',

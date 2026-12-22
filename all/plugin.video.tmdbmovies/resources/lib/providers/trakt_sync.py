@@ -2641,6 +2641,46 @@ def has_local_show_progress(tmdb_id):
         return False
 
 
+def get_local_shows_with_progress_bulk(tmdb_ids):
+    """Set de tmdb_id-uri de seriale care au macar un episod cu resume (o conexiune).
+
+    Folosit la randare (list_render._patch_resume_flags) ca meniul Delete Resume
+    al randurilor de serial sa fie adaugat/scoate fara rebuild de lista.
+    None = citirea a esuat (apelantul lasa meniul din cache neatins).
+    """
+    try:
+        ids = []
+        seen = set()
+        for x in tmdb_ids or []:
+            s = str(x or '')
+            if s and s not in seen:
+                seen.add(s)
+                ids.append(s)
+        if not ids:
+            return set()
+        if not os.path.exists(DB_PATH):
+            return set()
+        conn = get_connection()
+        c = conn.cursor()
+        out = set()
+        try:
+            for _i in range(0, len(ids), 400):
+                chunk = ids[_i:_i + 400]
+                marks = ','.join(['?'] * len(chunk))
+                c.execute("SELECT DISTINCT tmdb_id FROM playback_progress "
+                          "WHERE media_type='episode' AND tmdb_id IN (%s)" % marks, chunk)
+                for row in c.fetchall():
+                    out.add(str(row[0]))
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        return out
+    except Exception:
+        return None
+
+
 def get_local_playback_progress_batch(tmdb_id, content_type, season):
     """Fetch ALL episode progress for a season in one query. Returns dict {ep_num: progress}."""
     result = {}

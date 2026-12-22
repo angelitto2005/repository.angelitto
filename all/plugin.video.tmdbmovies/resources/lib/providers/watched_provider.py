@@ -11,7 +11,7 @@ import xbmc
 import xbmcgui
 import xbmcvfs
 
-from resources.lib.core.config import ADDON, ADDON_PATH, MDBLIST_API_URL, kodi_abort_requested
+from resources.lib.core.config import ADDON, ADDON_PATH, ADDON_DATA_DIR, MDBLIST_API_URL, kodi_abort_requested
 
 # One-time provider index remap v1->v2 (renumber only; see provider_index_v2).
 _PROVIDERS_V1 = ('trakt', 'mdblist', 'simkl', 'punchplay', 'local')
@@ -1563,8 +1563,81 @@ def wipe_plugin_bookmarks_followup():
     except:
         pass
 
-def dispatch_remove_progress(tmdb_id, content_type='movie', season=None, episode=None):
-    """Elimina resume-ul (toate serverele autorizate + tabela locala) si refresheaza."""
+_PROVIDER_PROGRESS_DBS = (
+    ('mdblist_sync.db', 'mdblist_playback_progress'),
+    ('simkl_sync.db', 'simkl_playback_progress'),
+    ('punchplay_sync.db', 'punchplay_playback'),
+)
+
+
+def _delete_provider_playback_rows(tmdb_id, content_type='movie', season=None, episode=None):
+    """Sterge randul de resume din tabelele locale ale providerilor (sqlite direct).
+
+    Fara importurile grele ale modulelor *_sync: pe Android fiecare import in
+    plus se plateste inainte de refresh-ul listei.
+    """
+    try:
+        import sqlite3
+        tid = str(tmdb_id)
+        ct = str(content_type or 'movie').lower()
+        for db_file, table in _PROVIDER_PROGRESS_DBS:
+            db_path = os.path.join(ADDON_DATA_DIR, db_file)
+            if not os.path.exists(db_path):
+                continue
+            conn = None
+            try:
+                conn = sqlite3.connect(db_path, timeout=2)
+                conn.execute("PRAGMA busy_timeout=2000")
+                c = conn.cursor()
+                if ct == 'movie':
+                    c.execute("DELETE FROM %s WHERE tmdb_id=? AND media_type='movie'" % table, (tid,))
+                elif season is not None and episode is not None:
+                    c.execute("DELETE FROM %s WHERE tmdb_id=? AND media_type='episode' "
+                              "AND season=? AND episode=?" % table,
+                              (tid, int(season), int(episode)))
+                elif season is not None:
+                    c.execute("DELETE FROM %s WHERE tmdb_id=? AND media_type='episode' "
+                              "AND season=?" % table, (tid, int(season)))
+                else:
+                    c.execute("DELETE FROM %s WHERE tmdb_id=? AND media_type='episode'" % table,
+                              (tid,))
+                conn.commit()
+            except Exception:
+                pass
+            finally:
+                try:
+                    if conn is not None:
+                        conn.close()
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
+def remove_progress_local(tmdb_id, content_type='movie', season=None, episode=None):
+    """Sterge resume-ul local (instant, fara retea): tabele DB + bookmark Kodi."""
+    # Tabela partajata de resume (cercul din liste + dialogul nativ de resume).
+    # sqlite direct (modulul usor local_resume), ca sa nu importam trakt_sync inainte de refresh.
+    try:
+        from resources.lib.core.local_resume import delete_local_progress as _del_progress
+        _del_progress(tmdb_id, content_type, season, episode)
+    except Exception as e:
+        try:
+            xbmc.log(f"[TMDb Movies] [RESUME] local progress delete error: {e}", xbmc.LOGERROR)
+        except Exception:
+            pass
+    # Tabelele specifice providerilor (in_progress_movies le citeste direct).
+    _delete_provider_playback_rows(tmdb_id, content_type, season, episode)
+    # Bookmark Kodi (dialogul nativ de resume nu mai trebuie sa apara la click).
+    _kodi_delete_resume_bookmark(tmdb_id, content_type, season, episode)
+
+
+def remove_progress_remote(tmdb_id, content_type='movie', season=None, episode=None):
+    """Sterge resume-ul de pe serverele autorizate (retea).
+
+    Ruleaza DUPA stergerea locala si dupa ce refresh-ul listei a fost pornit,
+    ca sa nu tina interfata pe loc cat asteapta raspunsurile serverelor.
+    """
     # 1. Server MDBList (daca e autorizat) - 404 = sesiune inexistenta, nu e eroare
     try:
         from resources.lib.providers.mdblist_api import MDBListAPI
@@ -1589,14 +1662,29 @@ def dispatch_remove_progress(tmdb_id, content_type='movie', season=None, episode
             _api.playback_remove(content_type, tmdb_id, season, episode)
     except Exception:
         pass
-    # 2. Server Trakt + stergere locala + clear fast cache + Container.Refresh
-    from resources.lib.api.trakt_api import remove_from_progress
-    remove_from_progress(tmdb_id, content_type, season, episode)
-    # 3. Bookmark Kodi (dialogul nativ de resume nu mai trebuie sa apara la click)
-    _kodi_delete_resume_bookmark(tmdb_id, content_type, season, episode)
-    # 4. Home widget refresh is the caller's step (see widget_refresh_after).
-    _invalidate_fast_cache(keep_upnext=_is_movie_change(content_type))
-    refresh_ui()
+    # 2. Server Trakt + notificarea de final (fara clear de cache global).
+    try:
+        from resources.lib.api.trakt_api import remove_from_progress
+        remove_from_progress(tmdb_id, content_type, season, episode)
+    except Exception as e:
+        try:
+            xbmc.log(f"[TMDb Movies] [RESUME] remote progress delete error: {e}", xbmc.LOGERROR)
+        except Exception:
+            pass
+
+
+def dispatch_remove_progress(tmdb_id, content_type='movie', season=None, episode=None, do_refresh=True):
+    """Elimina resume-ul: local intai, refresh din cache, apoi serverele.
+
+    Nu se mai goleste cache-ul de liste/metadate: randarea din cache corecteaza
+    cercul si meniul Delete Resume din baza locala (list_render._patch_resume_flags),
+    iar listele In Progress scot randurile fara resume. Pe Android, rebuild-ul
+    complet al listei insemna 5-8s de BusyDialog.
+    """
+    remove_progress_local(tmdb_id, content_type, season, episode)
+    if do_refresh:
+        refresh_ui()
+    remove_progress_remote(tmdb_id, content_type, season, episode)
 
 def get_watched_counts_map(tmdb_ids):
     """Count-uri pe mai multe seriale, dintr-o singura conexiune (per provider activ).

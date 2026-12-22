@@ -1625,8 +1625,10 @@ def remove_from_progress(tmdb_id, content_type, season=None, episode=None):
 
     xbmcgui.Dialog().notification("[B][COLOR FF00CED1]TMDb [COLOR FFCCCCFF]Movies[/COLOR][/B]", f"[B][COLOR lime]{_item_title(tmdb_id, 'movie' if content_type == 'movie' else 'tv')}[/COLOR][/B] removed from [B][COLOR FF33CCFF]Progress[/COLOR][/B]", TRAKT_ICON, 2000, False)
     
-    from resources.lib.core.cache import clear_all_fast_cache
-    clear_all_fast_cache()
+    # Nu golim cache-ul global aici: bumpa si cache-ul de metadate si pornea
+    # pre-randarea Up Next in fundal exact in timpul refresh-ului listei
+    # (5-8s de BusyDialog pe Android). Cercul si meniul Delete Resume sunt
+    # corectate la randare din baza locala (list_render._patch_resume_flags).
     # Never Container.Refresh here (menu still closing); entry.py refreshes.
 
 # ===================== CONTEXT MENUS =====================

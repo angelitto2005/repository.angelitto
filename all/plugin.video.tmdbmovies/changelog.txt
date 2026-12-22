@@ -1,16 +1,21 @@
+1.1.398
+- Classic interface: Faster “Delete Resume” on Android, with instant local deletion, a single list refresh and background server cleanup.
+- In Progress Movies: Now uses the same fast per-provider, per-page cache as TV Shows and Episodes.
+- Faster list rendering: Resume progress is loaded through a lightweight SQLite helper instead of the heavy sync module.
+
 1.1.397
-- Binge watching: the next episode dialog opens right after Stop in both interfaces - in the TV interface it no longer waits about 4 s for a post-stop list refresh that has no plugin list to refresh there, and in the classic interface the list refresh now runs right after the dialog closes (Not Now / Back / timeout) instead of blocking the dialog; the service also picks up the prompt four times faster.
-- Binge watching: the next episode continued from the same Usenet pack still skips the source search and starts straight from the pack plan, now about 4 s sooner.
+- Binge Watching: The next-episode dialog now opens immediately after Stop in both interfaces. List refreshes no longer block the dialog, and prompt detection is 4× faster.
+- Binge Watching: Continuing to the next episode from the same Usenet pack skips source search and starts playback about 4 seconds faster.
 
 1.1.396
-- Binge watching: an episode whose NZB is a single-episode release is no longer taken for a season pack - the failed pack try now clears the guess and searches sources normally instead of ending on "No valid source".
-- Playback: a source that closes before its first frame (EasyNews Direct read timeout, empty stream) now rolls over to the next source of the same group instead of returning silently to the list.
-- Usenet (NZB): the local server shutdown log lists the threads left after stopping the server, not the ones still winding down.
+- Binge Watching: Single-episode NZBs are no longer mistaken for season packs. Failed pack attempts now trigger a normal source search.
+- Playback: Sources that fail before the first frame now automatically retry the next source in the same group.
+- Usenet (NZB): Server shutdown logs now correctly show threads remaining after shutdown.
 
 1.1.395
-- Usenet (NZB): the first scrape on slow boxes no longer ends with 0 sources - the provider label is read once per scrape instead of once per release (503 releases meant tens of thousands of setting reads), and a scrape that hits the timeout with no sources at all waits up to 10 s more for the slow providers.
-- Usenet (NZB): the VFS read-ahead window now leaves room in the cache for the pinned head, tail and MKV index articles (needs vfs.tmdbm 0.1.14): the evict/refetch loop that kept re-downloading the same articles (10x overfetch) and starved playback is gone.
-- Usenet (NZB): the local HTTP fallback caps its read-ahead by the cache size as well.
+- Usenet (NZB): More reliable first scrapes on slower devices, with fewer setting reads and up to 10 extra seconds for slow providers.
+- Usenet (NZB): Optimized VFS caching eliminates repeated article downloads and playback starvation. Requires vfs.tmdbm 0.1.14.
+- Usenet (NZB): Local HTTP fallback now respects the cache size when reading ahead.
 
 1.1.394
 - Classic interface: EasyNews Direct and NZB (Usenet) sources now show the same loading screen as the TV interface (fanart, clearlogo, progress bar, source info and quality flag) until the video starts.

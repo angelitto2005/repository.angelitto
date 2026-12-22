@@ -1490,6 +1490,15 @@ def run_plugin():
     if mode == 'noop':
         return
 
+    if mode in ('in_progress_movies', 'in_progress_tvshows', 'in_progress_episodes'):
+        # Fast path: randare din fast cache fara import tmdb_api (refresh instant).
+        try:
+            from resources.lib.core.list_render import try_render_cached_in_progress
+            if try_render_cached_in_progress(mode, params):
+                return
+        except Exception:
+            pass
+
     if mode == 'in_progress_movies':
         from resources.lib.api import tmdb_api
         tmdb_api.in_progress_movies(params)
@@ -2304,7 +2313,10 @@ def run_plugin():
         return
 
     if mode == 'remove_progress':
-        from resources.lib.providers.watched_provider import dispatch_remove_progress
+        from resources.lib.providers.watched_provider import (
+            remove_progress_local as _remove_local,
+            remove_progress_remote as _remove_remote,
+        )
         content_type = params.get('type', 'movie')
         tmdb_id = params.get('tmdb_id')
         season = params.get('season')
@@ -2330,15 +2342,23 @@ def run_plugin():
             except Exception as _e:
                 xbmc.log(f"[TMDb Movies] [RESUME] Eroare la construirea URL episoade: {_e}", xbmc.LOGERROR)
 
-        # 1. Stergem progresul local si de pe servere
-        dispatch_remove_progress(tmdb_id, content_type, season, episode)
+        # 1. Stergem DOAR local intai (instant, fara retea): tabele DB + bookmark Kodi.
+        _remove_local(tmdb_id, content_type, season, episode)
         
-        # 2. Refresh agresiv in background
+        # 2. Un SINGUR refresh, pornit inainte de apelurile de retea: lista se
+        #    randeaza din fast cache (fara rebuild si fara BusyDialog).
         def delayed_refresh(folder_path):
             # Asteptam ca meniul contextual sa se inchida complet
             xbmc.sleep(500)
             try:
                 if folder_path.startswith('plugin://'):
+                    try:
+                        _now = xbmc.getInfoLabel('Container.FolderPath') or ''
+                    except Exception:
+                        _now = folder_path
+                    if _now and _now != folder_path:
+                        xbmc.log(f"[TMDb Movies] [RESUME] refresh sarit (folder schimbat): {_now}", xbmc.LOGINFO)
+                        return
                     # In the plugin container: refresh in place (Back preserved).
                     xbmc.log(f"[TMDb Movies] [RESUME] Container.Refresh (in-place) path={folder_path}", xbmc.LOGINFO)
                     xbmc.executebuiltin("Container.Refresh")
@@ -2347,10 +2367,17 @@ def run_plugin():
                     xbmc.executebuiltin(f'Container.Update("{folder_path}",replace)')
             except Exception as e:
                 xbmc.log(f"[TMDb Movies] [RESUME] Eroare la refresh: {e}", xbmc.LOGERROR)
-                xbmc.executebuiltin("Container.Refresh")
+                try:
+                    xbmc.executebuiltin("Container.Refresh")
+                except Exception:
+                    pass
 
         threading.Thread(target=delayed_refresh, args=(refresh_path,), daemon=True).start()
-        # Home widgets ignore Container.Refresh: wait, then force UpdateLibrary.
+        
+        # 3. Sincronizarea cu serverele ruleaza DUPA refresh-ul local (poate fi lenta).
+        _remove_remote(tmdb_id, content_type, season, episode)
+        
+        # 4. Home widgets ignore Container.Refresh: wait, then force UpdateLibrary.
         try:
             from resources.lib.providers.watched_provider import widget_refresh_after
             widget_refresh_after()

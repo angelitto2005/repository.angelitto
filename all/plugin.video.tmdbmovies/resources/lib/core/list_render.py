@@ -74,18 +74,28 @@ def _patch_watched_flags(items):
             mt = info.get('mediatype')
             if mt not in ('movie', 'episode'):
                 continue
-            u = it.get('url') or ''
+            u = str(it.get('url') or '')
             m = re.search(r'tmdb_id=(\d+)', u)
-            if not m:
+            tid = m.group(1) if m else ''
+            if not tid:
+                try:
+                    tid = str((it.get('unique_ids') or {}).get('tmdb') or '')
+                except Exception:
+                    tid = ''
+            if not tid:
                 continue
-            tid = m.group(1)
             if mt == 'movie':
                 movies.append((it, tid))
             else:
                 s_m = re.search(r'season=(\d+)', u)
                 e_m = re.search(r'episode=(\d+)', u)
-                if s_m and e_m:
-                    episodes.append((it, tid, int(s_m.group(1)), int(e_m.group(1))))
+                try:
+                    # Extended Info poate redirecta catre pagina serialului (fara season/episode in URL).
+                    se = int(s_m.group(1)) if s_m else int(info.get('season'))
+                    ep = int(e_m.group(1)) if e_m else int(info.get('episode'))
+                except Exception:
+                    continue
+                episodes.append((it, tid, se, ep))
         if not movies and not episodes:
             return
         watched_movies = get_watched_movies_set_batch([t for _, t in movies]) if movies else set()
@@ -172,42 +182,59 @@ def _patch_watched_flags(items):
             continue
 
 
-def _patch_resume_flags(items):
+def _patch_resume_flags(items, drop_unresumed=False):
     """Reciteste pozitia de resume din baza locala si o aplica randarii.
 
     Cache-ul pastreaza resume_time de la construire. O oprire sub 85% nu
     invalideaza lista, deci cercul ar lipsi pana la urmatorul rebuild.
     Meniul contextual a fost construit inainte de oprire, asa ca intrarea
     Delete Resume se adauga/scoate tot aici.
+
+    drop_unresumed=True: listele In Progress isi scot randurile al caror
+    resume a fost sters (altfel randul ar ramane fara cerc pana la rebuild).
     """
     try:
         import re
-        from resources.lib.providers.trakt_sync import get_local_resume_progress_bulk
+        # Modul usor (doar sqlite3): nu importa trakt_sync pe calea de randare.
+        from resources.lib.core.local_resume import get_local_resume_progress_bulk
     except Exception:
         return
     movies = []
     episodes = []
+    shows = []
     try:
         for it in items:
             info = it.get('info') or {}
             mt = info.get('mediatype')
-            if mt not in ('movie', 'episode'):
+            if mt not in ('movie', 'episode', 'tvshow', 'tv', 'show'):
                 continue
             u = str(it.get('url') or '')
             m = re.search(r'tmdb_id=(\d+)', u)
-            if not m:
+            tid = m.group(1) if m else ''
+            if not tid:
+                try:
+                    tid = str((it.get('unique_ids') or {}).get('tmdb') or '')
+                except Exception:
+                    tid = ''
+            if not tid:
                 continue
-            tid = m.group(1)
             if mt == 'movie':
                 movies.append((it, tid))
-            else:
+            elif mt == 'episode':
                 s_m = re.search(r'season=(\d+)', u)
                 e_m = re.search(r'episode=(\d+)', u)
-                if s_m and e_m:
-                    episodes.append((it, tid, int(s_m.group(1)), int(e_m.group(1))))
+                try:
+                    # Extended Info poate redirecta catre pagina serialului (fara season/episode in URL).
+                    se = int(s_m.group(1)) if s_m else int(info.get('season'))
+                    ep = int(e_m.group(1)) if e_m else int(info.get('episode'))
+                except Exception:
+                    continue
+                episodes.append((it, tid, se, ep))
+            else:
+                shows.append((it, tid))
     except Exception:
         return
-    if not movies and not episodes:
+    if not movies and not episodes and not shows:
         return
     data = get_local_resume_progress_bulk([t for _, t in movies],
                                           [(t, s, e) for _, t, s, e in episodes])
@@ -243,8 +270,9 @@ def _patch_resume_flags(items):
                 continue
             kept.append(entry)
         changed = removed
-        if wanted and mt in ('movie', 'episode') and tid:
-            params = {'mode': 'remove_progress', 'tmdb_id': str(tid), 'type': mt}
+        if wanted and mt in ('movie', 'episode', 'tv', 'tvshow', 'show') and tid:
+            params = {'mode': 'remove_progress', 'tmdb_id': str(tid),
+                      'type': 'tv' if mt in ('tv', 'tvshow', 'show') else mt}
             if mt == 'episode':
                 params['season'] = str(season)
                 params['episode'] = str(episode)
@@ -285,11 +313,35 @@ def _patch_resume_flags(items):
                 it['total_time'] = int(total)
         _set_resume_menu(it, mt, tid, season, episode,
                          progress >= 1000000 or 0 < progress < 90)
+        return progress > 0 or resume > 0
 
-    for it, tid in movies:
-        _apply(it, mv.get(tid, 0), 'movie', tid)
-    for it, tid, s, e in episodes:
-        _apply(it, eps.get((tid, s, e), 0), 'episode', tid, s, e)
+    if drop_unresumed:
+        # Doar randurile de film/episod fara resume se scot; restul (ex. randul
+        # de paginare) raman pe loc, in ordinea originala.
+        drop_ids = set()
+        for it, tid in movies:
+            if not _apply(it, mv.get(tid, 0), 'movie', tid):
+                drop_ids.add(id(it))
+        for it, tid, s, e in episodes:
+            if not _apply(it, eps.get((tid, s, e), 0), 'episode', tid, s, e):
+                drop_ids.add(id(it))
+        if drop_ids:
+            items[:] = [it for it in items if id(it) not in drop_ids]
+    else:
+        for it, tid in movies:
+            _apply(it, mv.get(tid, 0), 'movie', tid)
+        for it, tid, s, e in episodes:
+            _apply(it, eps.get((tid, s, e), 0), 'episode', tid, s, e)
+
+    if shows:
+        try:
+            from resources.lib.core.local_resume import get_local_shows_with_progress_bulk
+            show_wp = get_local_shows_with_progress_bulk([t for _, t in shows])
+        except Exception:
+            show_wp = None
+        if show_wp is not None:
+            for it, tid in shows:
+                _set_resume_menu(it, 'tv', tid, None, None, tid in show_wp)
 
 
 def _abs_url(u):
@@ -355,10 +407,13 @@ def _notify_links_repaired(n):
         pass
 
 
-def render_from_fast_cache(items, view_type=None):
+def render_from_fast_cache(items, view_type=None, drop_unresumed=False, empty_item=None, content=None):
     """Deseneaza lista instantaneu din datele cached folosind Batch Add.
 
     view_type: override Set Views pentru aceasta listare (ex. 'episode_lists').
+    drop_unresumed: listele In Progress scot randurile fara resume (dupa Delete Resume).
+    empty_item: randul informativ afisat cand lista ramane goala dupa filtrare.
+    content: content-ul Kodi fortat (ex. 'movies' chiar daca a ramas doar randul Next Page).
     """
     # Cached air-time token replaced with the real time from sqlite.
     items = apply_air_times_to_cache_items(items)
@@ -367,7 +422,7 @@ def render_from_fast_cache(items, view_type=None):
     except Exception:
         pass
     try:
-        _patch_resume_flags(items)
+        _patch_resume_flags(items, drop_unresumed=drop_unresumed)
     except Exception:
         pass
     handle = _handle()
@@ -493,14 +548,28 @@ def render_from_fast_cache(items, view_type=None):
         log(f"[LIST] Reparate {_repaired} linkuri relative din cache")
         _notify_links_repaired(_repaired)
 
-    xbmcplugin.addDirectoryItems(handle, items_to_add, len(items_to_add))
+    _content = content or ''
+    if not items_to_add and empty_item:
+        # Lista In Progress ramasa goala dupa Delete Resume: acelasi rand informativ ca la build.
+        try:
+            _li = xbmcgui.ListItem(str(empty_item.get('label') or ''))
+            _icon = empty_item.get('icon') or 'DefaultIconInfo.png'
+            _li.setArt({'icon': _icon, 'thumb': _icon})
+            _url = empty_item.get('url') or ('%s?mode=noop' % PLUGIN_URL)
+            items_to_add.append((_url, _li, bool(empty_item.get('is_folder'))))
+            _content = _content or empty_item.get('content') or ''
+        except Exception:
+            pass
 
-    _content = ''
-    if items:
+    if items_to_add:
+        xbmcplugin.addDirectoryItems(handle, items_to_add, len(items_to_add))
+
+    if items and not _content:
         try:
             _content = (items[0]['info'].get('mediatype', 'movies') or 'movies') + 's'
         except Exception:
             _content = 'movies'
+    if _content:
         xbmcplugin.setContent(handle, _content)
     xbmcplugin.endOfDirectory(handle, cacheToDisc=True)
     # View only from explicit override (content cannot distinguish the lists).
@@ -791,4 +860,114 @@ def try_render_cached_next_episodes(params=None, view_type='episode_lists'):
         return True
     except Exception as e:
         log(f"[LIST] cache-hit Up Next esuat: {e}")
+        return False
+
+
+_IN_PROGRESS_TVSHOWS_LABEL_VERSION = "8"
+
+
+def in_progress_cache_key(kind, provider=None, page=1):
+    """Cheia de fast cache pentru listele In Progress (sursa unica entry/tmdb_api)."""
+    if provider is None:
+        try:
+            from resources.lib.providers.watched_provider import _get_provider_raw
+            provider = _get_provider_raw()
+        except Exception:
+            provider = 'trakt'
+    if kind == 'movies':
+        return f"in_progress_movies_all_{provider}_p{int(page)}"
+    use_mdblist = provider == 'mdblist'
+    use_simkl = provider == 'simkl'
+    use_punchplay = provider == 'punchplay'
+    use_local = provider == 'local'
+    if kind == 'episodes':
+        return f"in_progress_episodes_all_{use_mdblist}_{use_simkl}_{use_punchplay}_{use_local}"
+    try:
+        show_future = _cfg.ADDON.getSetting('upnext_show_future') == 'true'
+    except Exception:
+        show_future = False
+    try:
+        hide_unaired = _cfg.ADDON.getSetting('hide_unaired_episodes') == 'true'
+    except Exception:
+        hide_unaired = False
+    try:
+        air_time_on = _cfg.ADDON.getSetting('show_air_time') == 'true'
+    except Exception:
+        air_time_on = False
+    return ("in_progress_tvshows_all_future_%s_%s_%s_%s_%s_%s_%s_%d" % (
+        use_mdblist, use_simkl, use_punchplay, use_local,
+        show_future, hide_unaired, _IN_PROGRESS_TVSHOWS_LABEL_VERSION,
+        int(air_time_on)))
+
+
+def in_progress_empty_item(kind, provider='trakt'):
+    """Randul informativ afisat de listele In Progress cand nu au randuri."""
+    if kind == 'movies':
+        if provider == 'mdblist':
+            label, mode = "[COLOR cyan]No movies started. Sync MDBList.[/COLOR]", 'mdblist_sync'
+        elif provider == 'simkl':
+            label, mode = "[COLOR cyan]No movies started. Sync Simkl.[/COLOR]", 'simkl_sync'
+        elif provider == 'punchplay':
+            label, mode = "[COLOR cyan]No movies started. Sync PunchPlay.[/COLOR]", 'punchplay_sync'
+        elif provider == 'local':
+            label, mode = ("[COLOR cyan]No movies started yet - play something or mark a "
+                           "movie as watched (Kodi Local).[/COLOR]"), 'main'
+        else:
+            label, mode = "[COLOR cyan]No movies started. Sync Trakt.[/COLOR]", 'trakt_sync_db'
+        content = 'movies'
+    else:
+        if provider == 'mdblist':
+            label, mode = "[COLOR cyan]No episodes paused midway. Sync MDBList.[/COLOR]", 'mdblist_sync'
+        elif provider == 'simkl':
+            label, mode = "[COLOR cyan]No episodes paused midway. Sync Simkl.[/COLOR]", 'simkl_sync'
+        elif provider == 'punchplay':
+            label, mode = "[COLOR cyan]No episodes paused midway. Sync PunchPlay.[/COLOR]", 'punchplay_sync'
+        elif provider == 'local':
+            label, mode = ("[COLOR cyan]No episodes paused midway yet - play something or mark "
+                           "an episode as watched (Kodi Local).[/COLOR]"), 'main'
+        else:
+            label, mode = "[COLOR cyan]No episodes paused midway. Sync Trakt.[/COLOR]", 'trakt_sync_db'
+        content = 'episodes'
+    return {'label': label, 'icon': 'DefaultIconInfo.png',
+            'url': '%s?%s' % (PLUGIN_URL, urlencode({'mode': mode})),
+            'is_folder': False, 'content': content}
+
+
+def try_render_cached_in_progress(mode, params=None):
+    """Randare instant din fast cache pentru In Progress, fara import tmdb_api.
+
+    Intoarce True daca lista a fost randata din cache (inclusiv cazul in care
+    Delete Resume a golit-o si a ramas doar randul informativ).
+    """
+    try:
+        kind = {'in_progress_movies': 'movies',
+                'in_progress_tvshows': 'tvshows',
+                'in_progress_episodes': 'episodes'}.get(mode)
+        if not kind:
+            return False
+        params = params or {}
+        try:
+            page = int(params.get('page') or 1)
+        except Exception:
+            page = 1
+        try:
+            from resources.lib.providers.watched_provider import _get_provider_raw
+            prov = _get_provider_raw()
+        except Exception:
+            prov = 'trakt'
+        from resources.lib.core.cache import get_fast_cache
+        cached = get_fast_cache(in_progress_cache_key(kind, provider=prov, page=page))
+        if not cached:
+            return False
+        view = {'movies': 'movies', 'tvshows': 'tvshows',
+                'episodes': 'episode_lists'}[kind]
+        if kind == 'tvshows':
+            render_from_fast_cache(cached, view_type=view, content='tvshows')
+        else:
+            render_from_fast_cache(cached, view_type=view, drop_unresumed=True,
+                                   empty_item=in_progress_empty_item(kind, prov),
+                                   content=kind)
+        return True
+    except Exception as e:
+        log(f"[LIST] cache-hit In Progress esuat ({mode}): {e}")
         return False
