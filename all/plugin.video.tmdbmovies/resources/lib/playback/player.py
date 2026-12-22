@@ -104,8 +104,13 @@ def _is_voe_url(url):
     return any(d in bare for d in _voe_domains())
 
 
+_DIRECT_PLAY = {'on': False}
+
+
 def _current_handle():
     """Get the current Kodi plugin handle dynamically (avoids stale HANDLE from config)."""
+    if _DIRECT_PLAY['on']:
+        return -1
     try:
         return int(sys.argv[1])
     except Exception:
@@ -257,6 +262,9 @@ TMDbmovies_ICON = os.path.join(ADDON_PATH, 'icon.png')
 PLAYER_CHECK_TIMEOUT = 10  # Secunde pentru verificare sursa (mareste daca surse mari)
 PLAYER_AUDIO_CHECK_ONLY_SD = True  # True = verifica audio-only doar pe SD/720p, False = verifica toate
 # Post-stop budget: waits share it, they do not add up (Kodi waits on threads).
+NEXT_PREP_FILE = 'next_prep.json'
+NEXT_PREP_PROP = 'tmdbmovies.next_prep'
+NEXT_PREP_MAX_AGE = 6 * 3600
 POST_STOP_BUDGET = 6.0
 POST_STOP_WAIT = 2.5      # plafon pentru o singura asteptare (prebuild, modal, varianta)
 # PLAYER_KEEP_DUPLICATES toggle (kept/dropped duplicates).
@@ -344,6 +352,12 @@ _AIO_STREMIO_IDS = {'aiostreams', 'torrentio', 'mediafusion', 'comet', 'meteor',
 def _provider_ready(pid):
     if pid != 'easynews_direct':
         return True
+    try:
+        if ((ADDON.getSetting('easynews_direct_user') or '').strip()
+                and ADDON.getSetting('easynews_direct_pass')):
+            return True
+    except Exception:
+        pass
     try:
         from resources.lib.api import easynews_direct
         return easynews_direct.configured()
@@ -2427,6 +2441,512 @@ def _silent_scrape_next_episode(player):
         log(f"[AUTO-SCRAPE] Error Fatala: {e}", xbmc.LOGERROR)
 
 
+def _next_prep_path():
+    try:
+        from resources.lib.core.config import ADDON_DATA_DIR
+        return os.path.join(ADDON_DATA_DIR, NEXT_PREP_FILE)
+    except Exception:
+        return ''
+
+
+def _write_next_prep(payload):
+    path = _next_prep_path()
+    if not path:
+        return False
+    try:
+        temp = path + '.tmp'
+        with open(temp, 'w', encoding='utf-8') as handle:
+            json.dump(payload, handle)
+        os.replace(temp, path)
+        try:
+            xbmcgui.Window(10000).setProperty(NEXT_PREP_PROP, str(payload.get('at') or time.time()))
+        except Exception:
+            pass
+        return True
+    except Exception as err:
+        log('[BINGE-PREP] write error: %s' % str(err)[:100])
+        return False
+
+
+def load_next_prep(tmdb_id, season, episode):
+    """The next episode prepared during playback, if it is still valid."""
+    try:
+        path = _next_prep_path()
+        if not path or not os.path.exists(path):
+            return None
+        with open(path, 'r', encoding='utf-8') as handle:
+            payload = json.load(handle)
+        if not isinstance(payload, dict):
+            return None
+        if str(payload.get('tmdb_id') or '') != str(tmdb_id or ''):
+            return None
+        if int(payload.get('season')) != int(season) or int(payload.get('episode')) != int(episode):
+            return None
+        if time.time() - float(payload.get('at') or 0) > NEXT_PREP_MAX_AGE:
+            return None
+        streams = payload.get('streams') or []
+        index = int(payload.get('start_index') or 0)
+        if not streams or index < 0 or index >= len(streams):
+            return None
+        if not payload.get('info_tag'):
+            return None
+        return payload
+    except Exception:
+        return None
+
+
+def _clear_next_prep():
+    try:
+        path = _next_prep_path()
+        if path and os.path.exists(path):
+            os.remove(path)
+    except Exception:
+        pass
+    try:
+        xbmcgui.Window(10000).clearProperty(NEXT_PREP_PROP)
+    except Exception:
+        pass
+
+
+def _prepared_stream_index(streams, prep):
+    """Index of the prepared source inside the (re-sorted) list, or -1."""
+    try:
+        nzb_url = prep.get('nzb_url') or ''
+        name = prep.get('name') or ''
+        pid = str(prep.get('provider_id') or '')
+        if nzb_url:
+            for index, stream in enumerate(streams):
+                if ((stream.get('usenet') or {}).get('nzb_url') or '') == nzb_url:
+                    return index
+        if name:
+            for index, stream in enumerate(streams):
+                if (stream.get('name') or '') == name and (
+                        not pid or str(stream.get('provider_id') or '') == pid):
+                    return index
+    except Exception:
+        pass
+    return -1
+
+
+def _next_prep_prev(player_instance):
+    return {
+        'quality': getattr(player_instance, 'prev_quality', ''),
+        'group': getattr(player_instance, 'prev_group', ''),
+        'is_sdr': getattr(player_instance, 'prev_is_sdr', True),
+        'debrid': getattr(player_instance, 'prev_debrid', ''),
+        'provider': getattr(player_instance, 'prev_provider', ''),
+        'codec': getattr(player_instance, 'prev_codec', ''),
+        'source': getattr(player_instance, 'prev_source', ''),
+        'ctx': getattr(player_instance, 'prev_ctx', None) or {},
+    }
+
+
+def _build_next_play_meta(tmdb_id, season, episode, n_info):
+    """info_tag / art / ids for the next episode, built ahead of the click."""
+    n_info = n_info or {}
+    poster_url = 'DefaultVideo.png'
+    details = None
+    try:
+        from resources.lib.api.tmdb_api import get_tmdb_item_details
+        details = get_tmdb_item_details(str(tmdb_id), 'tv')
+    except Exception:
+        details = None
+    final_imdb_id = ''
+    show_title = n_info.get('show_title') or ''
+    year = ''
+    meta = {'title': n_info.get('title') or show_title, 'plot': '', 'rating': 0.0, 'votes': 0}
+    fanart = n_info.get('fanart') or ''
+    clearlogo = n_info.get('clearlogo') or ''
+    try:
+        if details:
+            if details.get('name'):
+                show_title = details['name']
+            if details.get('poster_path'):
+                poster_url = 'https://image.tmdb.org/t/p/w500%s' % details['poster_path']
+            ext = details.get('external_ids') or {}
+            final_imdb_id = ext.get('imdb_id') or details.get('imdb_id') or ''
+            if final_imdb_id and not str(final_imdb_id).startswith('tt'):
+                final_imdb_id = ''
+            if details.get('first_air_date'):
+                year = str(details['first_air_date'])[:4]
+            if details.get('backdrop_path'):
+                fanart = 'https://image.tmdb.org/t/p/w1280%s' % details['backdrop_path']
+            if details.get('clearlogo'):
+                clearlogo = 'https://image.tmdb.org/t/p/w500%s' % details['clearlogo']
+            meta['plot'] = details.get('overview') or ''
+            meta['rating'] = details.get('vote_average') or 0.0
+            meta['votes'] = details.get('vote_count') or 0
+            if details.get('genres'):
+                meta['genre'] = [g.get('name') for g in details['genres'] if g.get('name')]
+            if details.get('networks'):
+                meta['studio'] = [n.get('name') for n in details['networks'] if n.get('name')]
+            if details.get('tagline'):
+                meta['tagline'] = details['tagline']
+            rt = details.get('runtime')
+            if rt:
+                try:
+                    meta['duration'] = int(rt) * 60
+                except Exception:
+                    pass
+            elif details.get('episode_run_time'):
+                try:
+                    meta['duration'] = int(details['episode_run_time'][0]) * 60
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    try:
+        from resources.lib.api.tmdb_api import get_smart_season_details
+        season_data = get_smart_season_details(tmdb_id, season)
+        if season_data:
+            for ep in season_data.get('episodes', []):
+                if int(ep.get('episode_number', -1)) == int(episode):
+                    if ep.get('name'):
+                        meta['title'] = ep['name']
+                    if ep.get('overview'):
+                        meta['plot'] = ep['overview']
+                    if ep.get('vote_average'):
+                        meta['rating'] = ep['vote_average']
+                    if ep.get('runtime'):
+                        try:
+                            meta['duration'] = int(ep['runtime']) * 60
+                        except Exception:
+                            pass
+                    if ep.get('air_date'):
+                        meta['premiered'] = ep['air_date']
+                    break
+    except Exception:
+        pass
+    title = meta.get('title') or n_info.get('title') or show_title
+    info_tag = {
+        'title': title,
+        'mediatype': 'episode',
+        'year': int(year) if str(year).isdigit() else 0,
+        'plot': meta.get('plot') or '',
+        'rating': float(meta.get('rating') or 0.0),
+        'votes': int(meta.get('votes') or 0),
+        'tvshowtitle': show_title,
+        'season': int(season),
+        'episode': int(episode),
+    }
+    for key in ('genre', 'studio', 'premiered', 'mpaa', 'tagline', 'duration'):
+        if meta.get(key):
+            info_tag[key] = meta[key]
+    if final_imdb_id:
+        info_tag['imdbnumber'] = final_imdb_id
+    unique_ids = {'tmdb': str(tmdb_id)}
+    if final_imdb_id:
+        unique_ids['imdb'] = final_imdb_id
+    art = {'poster': poster_url, 'thumb': poster_url}
+    if fanart:
+        art['fanart'] = fanart
+    if clearlogo:
+        art['clearlogo'] = clearlogo
+        art['tvshow.clearlogo'] = clearlogo
+    properties = {'tmdb_id': str(tmdb_id)}
+    if final_imdb_id:
+        properties['tvshow.imdb_id'] = final_imdb_id
+        properties['imdb_id'] = final_imdb_id
+        properties['ImdbNumber'] = final_imdb_id
+    return {'info_tag': info_tag, 'unique_ids': unique_ids, 'art': art,
+            'properties': properties}
+
+
+def _preprepare_next_episode(player_instance):
+    """Prepare the next episode's source while the current one is still playing.
+
+    Runs once after the watched threshold: tries the current pack first, then
+    the cached sources the ghost scraper already stored. The VFS plan is built
+    without activating it, so the playing source keeps the VFS; clicking
+    Auto-Play only activates the ready plan and starts at once.
+    """
+    started = time.time()
+    try:
+        if ADDON.getSetting('auto_scrape_next_episode') == 'false':
+            return
+        tmdb_id = str(getattr(player_instance, 'tmdb_id', '') or '')
+        if not tmdb_id:
+            return
+        info = None
+        wait_end = time.time() + 90.0
+        while time.time() < wait_end:
+            if kodi_abort_requested() or not player_instance.isPlaying():
+                return
+            info = getattr(player_instance, 'next_ep_info', None)
+            if info:
+                break
+            xbmc.sleep(500)
+        if not info:
+            return
+        try:
+            next_s = int(info.get('season'))
+            next_e = int(info.get('episode'))
+        except (TypeError, ValueError):
+            return
+        log('[BINGE-PREP] start S%02dE%02d (from S%sE%s)'
+            % (next_s, next_e, getattr(player_instance, 'season', '?'),
+               getattr(player_instance, 'episode', '?')))
+
+        def _still_playing():
+            try:
+                if kodi_abort_requested() or not player_instance.isPlaying():
+                    return False
+            except Exception:
+                return False
+            return True
+
+        def _publish(streams, index, kind, prepared, nzb_url='', name='',
+                     provider_id='', quality='', indexer='', size=0):
+            meta = _build_next_play_meta(tmdb_id, next_s, next_e, info)
+            payload = {
+                'at': time.time(),
+                'tmdb_id': tmdb_id,
+                'season': next_s,
+                'episode': next_e,
+                'streams': streams,
+                'start_index': int(index),
+                'kind': kind,
+                'prepared': bool(prepared),
+                'nzb_url': nzb_url,
+                'name': name,
+                'provider_id': provider_id,
+                'quality': quality,
+                'indexer': indexer,
+                'size': int(size or 0),
+                'prev': _next_prep_prev(player_instance),
+            }
+            payload.update(meta)
+            if _write_next_prep(payload):
+                log('[BINGE-PREP] S%02dE%02d ready in %.1fs (%s, prepared=%s, source=%s)'
+                    % (next_s, next_e, time.time() - started, kind, prepared,
+                       (name or '')[:60]))
+
+        # 1. The release that is playing now, when it is a pack (or an open pack guess).
+        try:
+            import json as _pj
+            from resources.lib.usenet import config as _pc
+            cur = _pj.loads(xbmcgui.Window(10000).getProperty('tmdbmovies.usenet_continue') or '{}')
+            cur_url = cur.get('url') or ''
+            if cur_url and str(cur.get('tmdb') or '') == tmdb_id:
+                key = _pc.nzb_key(cur_url)
+                record = _pc.release_records().get(key) or {}
+                pair = 'S%02dE%02d' % (next_s, next_e)
+                if record.get('pack') and (pair in (record.get('per_episode') or {})
+                                           or record.get('open_pack')):
+                    path = _pc.nzb_path(key)
+                    if path and os.path.exists(path):
+                        from resources.lib.usenet import vfs as _vfs
+                        if _vfs.enabled() and _vfs.available():
+                            log('[BINGE-PREP] trying the current pack for S%02dE%02d' % (next_s, next_e))
+                            url, why, _retry = _vfs.prepare_stream(
+                                cur_url, season=next_s, episode=next_e,
+                                should_continue=_still_playing, activate=False,
+                                indexer_name=cur.get('indexer') or '')
+                            if url:
+                                record2 = _pc.release_records().get(key) or record
+                                stream = _pack_stream_dict(cur, record2, next_s, next_e)
+                                if stream:
+                                    _publish([stream], 0, 'pack', True, nzb_url=cur_url,
+                                             name=stream.get('name') or '',
+                                             provider_id='usenet_nzb',
+                                             quality=stream.get('quality') or '',
+                                             indexer=stream.get('server') or '',
+                                             size=int((stream.get('usenet') or {}).get('size') or 0))
+                                    return
+                            else:
+                                log('[BINGE-PREP] current pack did not open S%02dE%02d: %s'
+                                    % (next_s, next_e, str(why)[:100]))
+                                if ('could not be located' in str(why).lower()
+                                        or 'not carry' in str(why).lower()):
+                                    _clear_pack_open({'usenet': {'nzb_url': cur_url}})
+        except Exception as pack_err:
+            log('[BINGE-PREP] pack prep error: %s' % str(pack_err)[:120])
+
+        # 2. Cached sources for the next episode (the ghost scraper at 80%).
+        try:
+            cache = MainCache()
+            search_id = 'src_%s_tv_s%de%d' % (tmdb_id, next_s, next_e)
+            cached = None
+            cache_end = time.time() + 120.0
+            while time.time() < cache_end:
+                if not _still_playing():
+                    return
+                try:
+                    cached, _, _, _, _ = cache.get_source_cache(search_id)
+                except Exception:
+                    cached = None
+                if cached:
+                    break
+                xbmc.sleep(1000)
+            if not cached:
+                log('[BINGE-PREP] no cached sources yet for S%02dE%02d' % (next_s, next_e))
+                return
+            active_providers = []
+            http_master_enabled = ADDON.getSetting('enable_http_scrapers') == 'true'
+            p2p_master_enabled = ADDON.getSetting('enable_p2p_providers') == 'true'
+            debrid_ids = ['aiostreams', 'torrentio', 'mediafusion', 'comet', 'meteor', 'torz', 'usenet', 'easynewspp', 'easynews_direct', 'usenet_nzb', 'custom1', 'custom2', 'custom3', 'custom4', 'custom5']
+            p2p_ids = ['p2p_yts', 'p2p_torrentio', 'p2p_comet', 'p2p_mediafusion', 'p2p_filelist', 'p2p_speedapp', 'p2p_seedpool', 'p2p_knaben', 'p2p_thepiratebay', 'p2p_claw', 'p2p_till', 'p2p_vela', 'p2p_viptorrent', 'p2p_torz', 'p2p_custom1', 'p2p_custom2', 'p2p_custom3', 'p2p_custom4', 'p2p_custom5']
+            for pid in ALL_KNOWN_PROVIDERS:
+                is_enabled = ADDON.getSetting(f'use_{pid}') == 'true' or (pid == 'aiostreams' and ADDON.getSetting('aiostreams') == 'true')
+                if not is_enabled or not _provider_ready(pid):
+                    continue
+                if pid in debrid_ids:
+                    active_providers.append(pid)
+                elif pid in p2p_ids:
+                    if p2p_master_enabled:
+                        active_providers.append(pid)
+                else:
+                    if http_master_enabled:
+                        active_providers.append(pid)
+            streams = []
+            for stream in cached:
+                s_pid = stream.get('provider_id')
+                if not s_pid:
+                    s_pid = get_fallback_provider_id(stream.get('name', ''))
+                if s_pid and s_pid not in active_providers:
+                    continue
+                streams.append(stream)
+            if not streams:
+                log('[BINGE-PREP] cached sources for S%02dE%02d filtered out' % (next_s, next_e))
+                return
+            streams = deduplicate_streams(streams)
+            streams = sort_streams_by_quality(streams)
+            try:
+                _inject_known_packs(streams, cache, tmdb_id, next_s, next_e)
+            except Exception:
+                pass
+            filtered, _stats = filter_streams_for_display(streams)
+            if not filtered:
+                return
+            prev = _next_prep_prev(player_instance)
+            remaining = list(filtered)
+            attempts = 0
+            while remaining and attempts < 4:
+                if not _still_playing():
+                    return
+                attempts += 1
+                try:
+                    index, _deferred = _pick_binge_index(
+                        remaining, prev.get('quality', ''), prev.get('group', ''),
+                        bool(prev.get('is_sdr', True)), prev.get('debrid', ''),
+                        prev.get('provider', ''), prev.get('codec', ''),
+                        prev.get('source', ''), prev.get('ctx') or None)
+                except Exception:
+                    index = -1
+                if index < 0 or index >= len(remaining):
+                    break
+                cand = remaining[index]
+                usenet_meta = cand.get('usenet') or {}
+                nzb_url = usenet_meta.get('nzb_url') or ''
+                if nzb_url:
+                    try:
+                        from resources.lib.usenet import vfs as _vfs
+                        if not (_vfs.enabled() and _vfs.available()):
+                            break
+                        log('[BINGE-PREP] preparing cached source for S%02dE%02d (%d/%d)'
+                            % (next_s, next_e, attempts, len(remaining)))
+                        url, why, _retry = _vfs.prepare_stream(
+                            nzb_url, season=next_s, episode=next_e,
+                            should_continue=_still_playing, activate=False,
+                            indexer_name=(usenet_meta.get('indexer')
+                                          or cand.get('server') or ''))
+                        if url:
+                            _publish(remaining, index, 'usenet', True, nzb_url=nzb_url,
+                                     name=cand.get('name') or '',
+                                     provider_id=str(cand.get('provider_id') or 'usenet_nzb'),
+                                     quality=cand.get('quality') or '',
+                                     indexer=usenet_meta.get('indexer') or '',
+                                     size=int(usenet_meta.get('size') or 0))
+                            return
+                        log('[BINGE-PREP] source failed to prepare: %s' % str(why)[:100])
+                        if 'could not be located' in str(why).lower():
+                            _clear_pack_open(cand)
+                    except Exception as prep_err:
+                        log('[BINGE-PREP] prepare error: %s' % str(prep_err)[:100])
+                    remaining.pop(index)
+                    continue
+                _publish(remaining, index, 'source', False,
+                         name=cand.get('name') or '',
+                         provider_id=str(cand.get('provider_id') or ''),
+                         quality=cand.get('quality') or '')
+                return
+        except Exception as cache_err:
+            log('[BINGE-PREP] cached prep error: %s' % str(cache_err)[:120])
+    except Exception as err:
+        log('[BINGE-PREP] error: %s' % str(err)[:120])
+
+
+def start_prepared_playback(payload, fallback_url=''):
+    """Start the prepared next episode straight from the service (no new plugin invoker)."""
+    try:
+        try:
+            xbmcgui.Window(10000).setProperty('tmdbmovies.binge_auto_next',
+                                              json.dumps({'prev': payload.get('prev') or {}}))
+        except Exception:
+            pass
+
+        def _run():
+            _DIRECT_PLAY['on'] = True
+            try:
+                play_with_rollover(
+                    payload.get('streams') or [], int(payload.get('start_index') or 0),
+                    str(payload.get('tmdb_id')), 'tv',
+                    int(payload.get('season')), int(payload.get('episode')),
+                    payload.get('info_tag') or {}, payload.get('unique_ids') or {},
+                    payload.get('art') or {}, payload.get('properties') or {}, 0)
+            except Exception as err:
+                log('[BINGE-PREP] direct playback error: %s' % str(err)[:120])
+                if fallback_url:
+                    try:
+                        xbmc.executebuiltin('RunPlugin(%s)' % fallback_url)
+                    except Exception:
+                        pass
+            finally:
+                _DIRECT_PLAY['on'] = False
+
+        threading.Thread(target=_run, name='tmdbmovies-next-play', daemon=True).start()
+        return True
+    except Exception as err:
+        log('[BINGE-PREP] direct playback start failed: %s' % str(err)[:120])
+        return False
+
+
+def _pack_stream_dict(data, record, season, episode):
+    """Stream dict for one episode of a pack already on disk (None if missing)."""
+    try:
+        pair = 'S%02dE%02d' % (int(season), int(episode))
+        per_episode = (record or {}).get('per_episode') or {}
+        size = int(per_episode.get(pair) or 0)
+        size_text = ('%.2f GB' % (size / 1073741824.0)) if size >= 1073741824 else (
+            ('%.0f MB' % (size / 1048576.0)) if size else '')
+        try:
+            total = int(data.get('size') or 0)
+        except (TypeError, ValueError):
+            total = 0
+        total_text = ('%.2f GB' % (total / 1073741824.0)) if total >= 1073741824 else ''
+        name = data.get('name') or 'Usenet pack'
+        url = data.get('url') or ''
+        return {
+            'name': name,
+            'title': name + (('\n' + size_text) if size_text else ''),
+            'url': '',
+            'quality': data.get('quality') or '',
+            'size': size_text,
+            'pack_size': total_text,
+            'provider': 'NZB',
+            'provider_id': 'usenet_nzb',
+            'server': data.get('indexer') or 'Indexer',
+            'info': {'indexer': data.get('indexer') or 'Indexer',
+                     'quality': data.get('quality') or ''},
+            'usenet': {'nzb_url': url, 'indexer': data.get('indexer') or 'Indexer',
+                       'size': size},
+            'direct': False,
+            '_continue_pack': True,
+        }
+    except Exception:
+        return None
+
+
 def _upnext_update_in_flight():
     """True cit tim lista Up Next e pe cale sa fie randata sau rescrisa.
 
@@ -3248,6 +3768,13 @@ def start_playback_monitor(player_instance, dialog=None):
                                 log("[PLAYER-MONITOR] 80% reached. Triggering Ghost Scraper.")
                                 threading.Thread(target=_silent_scrape_next_episode, args=(player_instance,), daemon=True).start()
                     # ------------------------------------------------------------------------------
+
+                    if is_ep and progress >= 90 and not getattr(player_instance, 'next_prep_started', False):
+                        if ADDON.getSetting('auto_scrape_next_episode') != 'false':
+                            player_instance.next_prep_started = True
+                            log("[PLAYER-MONITOR] 90% reached. Preparing the next episode in the background.")
+                            threading.Thread(target=_preprepare_next_episode, args=(player_instance,),
+                                             daemon=True, name='tmdbmovies-next-prep').start()
 
                     if not player_instance.watched_marked and progress >= 90:
                         log(f"[PLAYER-MONITOR] 90% reached. Will mark on stop.")
@@ -4208,6 +4735,10 @@ def _play_with_rollover_inner(streams, start_index, tmdb_id, c_type, season, epi
 
     try:
         win.clearProperty('tmdbmovies.usenet_continue')
+    except Exception:
+        pass
+    try:
+        _clear_next_prep()
     except Exception:
         pass
 
@@ -5487,6 +6018,23 @@ def _pack_fallback_search(tmdb_id, c_type, season, episode, info_tag):
         if c_type == 'tv':
             params['season'] = str(season if season is not None else '')
             params['episode'] = str(episode if episode is not None else '')
+        try:
+            _auto = json.loads(xbmcgui.Window(10000).getProperty('tmdbmovies.binge_auto_next') or '{}') or {}
+        except Exception:
+            _auto = {}
+        _prev = _auto.get('prev') if isinstance(_auto, dict) else None
+        if isinstance(_prev, dict) and _prev:
+            params.update({
+                'auto_play_next': 'true',
+                'prev_quality': _prev.get('quality', ''),
+                'prev_group': _prev.get('group', ''),
+                'prev_is_sdr': 'true' if _prev.get('is_sdr', True) else 'false',
+                'prev_debrid': _prev.get('debrid', ''),
+                'prev_provider': _prev.get('provider', ''),
+                'prev_codec': _prev.get('codec', ''),
+                'prev_source': _prev.get('source', ''),
+                'prev_ctx': json.dumps(_prev.get('ctx') or {}),
+            })
         url = plugin_url(params)
         log("[BINGE-WATCH] Pack failed - searching sources normally")
         # The scrape lock belongs to this invocation: release it first, then
@@ -5540,32 +6088,7 @@ def _continue_pack_source(tmdb_id, season, episode, streams):
         for stream in streams:
             if ((stream.get('usenet') or {}).get('nzb_url') or '') == url:
                 return None
-        size = int(per_episode.get(pair) or 0)
-        size_text = ('%.2f GB' % (size / 1073741824.0)) if size >= 1073741824 else (
-            ('%.0f MB' % (size / 1048576.0)) if size else '')
-        try:
-            total = int(data.get('size') or 0)
-        except (TypeError, ValueError):
-            total = 0
-        total_text = ('%.2f GB' % (total / 1073741824.0)) if total >= 1073741824 else ''
-        name = data.get('name') or 'Usenet pack'
-        return {
-            'name': name,
-            'title': name + (('\n' + size_text) if size_text else ''),
-            'url': '',
-            'quality': data.get('quality') or '',
-            'size': size_text,
-            'pack_size': total_text,
-            'provider': 'NZB',
-            'provider_id': 'usenet_nzb',
-            'server': data.get('indexer') or 'Indexer',
-            'info': {'indexer': data.get('indexer') or 'Indexer',
-                     'quality': data.get('quality') or ''},
-            'usenet': {'nzb_url': url, 'indexer': data.get('indexer') or 'Indexer',
-                       'size': size},
-            'direct': False,
-            '_continue_pack': True,
-        }
+        return _pack_stream_dict(data, record, season, episode)
     except Exception:
         return None
 
@@ -5643,6 +6166,23 @@ def list_sources(params):
     override_title = params.get('custom_title') or None
     override_year = params.get('custom_year') or None
     resolve_only = params.get('resolve_only') == 'true'
+    try:
+        if params.get('auto_play_next') == 'true':
+            import json as _bj_auto
+            xbmcgui.Window(10000).setProperty('tmdbmovies.binge_auto_next', _bj_auto.dumps({'prev': {
+                'quality': params.get('prev_quality', ''),
+                'group': params.get('prev_group', ''),
+                'is_sdr': params.get('prev_is_sdr') == 'true',
+                'debrid': params.get('prev_debrid', ''),
+                'provider': params.get('prev_provider', ''),
+                'codec': params.get('prev_codec', ''),
+                'source': params.get('prev_source', ''),
+                'ctx': _bj_auto.loads(params.get('prev_ctx') or '{}') or {},
+            }}))
+        else:
+            xbmcgui.Window(10000).clearProperty('tmdbmovies.binge_auto_next')
+    except Exception:
+        pass
     
     # Daca e mod interactiv, cerem valorile acum
     if params.get('custom_interactive') == 'true':
@@ -5819,19 +6359,26 @@ def list_sources(params):
     cache_db = MainCache()
     cached_streams, error_providers_history, empty_providers_history, scanned_providers_history, cached_sort_opt = None, [], [], [], None
 
-    # Pack autoplay: NZB on disk already holds it (skips listing/indexers).
+    # Binge autoplay: the next episode prepared during playback wins.
+    _next_prep = None
     _pack_stream = None
     if params.get('auto_play_next') == 'true':
-        _pack_candidate = _continue_pack_source(tmdb_id, season, episode, [])
-        if _pack_candidate:
-            try:
-                _pack_kept, _ = filter_streams_for_display([_pack_candidate])
-            except Exception:
-                _pack_kept = [_pack_candidate]
-            if _pack_kept:
-                _pack_stream = _pack_candidate
+        _next_prep = load_next_prep(tmdb_id, season, episode)
+        if _next_prep:
+            log("[BINGE-WATCH] S%02dE%02d prepared ahead (%s) - no source search"
+                % (int(season), int(episode), _next_prep.get('kind') or 'source'))
+        else:
+            # Pack autoplay: NZB on disk already holds it (skips listing/indexers).
+            _pack_candidate = _continue_pack_source(tmdb_id, season, episode, [])
+            if _pack_candidate:
+                try:
+                    _pack_kept, _ = filter_streams_for_display([_pack_candidate])
+                except Exception:
+                    _pack_kept = [_pack_candidate]
+                if _pack_kept:
+                    _pack_stream = _pack_candidate
 
-    if use_cache and not _pack_stream:
+    if use_cache and not _pack_stream and not _next_prep:
         cached_streams, error_providers_history, empty_providers_history, scanned_providers_history, cached_sort_opt = cache_db.get_source_cache(search_id)
 
     if scanned_providers_history is None: scanned_providers_history = []
@@ -5841,12 +6388,15 @@ def list_sources(params):
     streams = []
     providers_to_scan = [] 
 
-    if _pack_stream:
+    if _next_prep:
+        cached_streams = []
+        streams = list(_next_prep.get('streams') or [])
+    elif _pack_stream:
         cached_streams = []
         streams = [_pack_stream]
         log("[BINGE-WATCH] S%02dE%02d plays straight from the pack - no source search"
             % (int(season), int(episode)))
-    if cached_streams is not None and not _pack_stream:
+    if cached_streams is not None and not _pack_stream and not _next_prep:
         valid_cached_streams = []
         for s in cached_streams:
             s_pid = s.get('provider_id')
@@ -5967,7 +6517,7 @@ def list_sources(params):
                 rows.append(fmt_row(label, color, d))
         return "[CR]".join(rows)
 
-    if cached_streams is None or providers_to_scan:
+    if not _next_prep and (cached_streams is None or providers_to_scan):
         ids = get_external_ids(c_type, tmdb_id)
         imdb_id = ids.get('imdb_id')
         if not imdb_id: imdb_id = f"tmdb:{tmdb_id}"
@@ -6174,7 +6724,7 @@ def list_sources(params):
         except: pass
 
     _known_packs = 0
-    if not _pack_stream:
+    if not _pack_stream and not _next_prep:
         _known_packs = _inject_known_packs(streams, cache_db, tmdb_id, season, episode)
         if _continue_pack_source(tmdb_id, season, episode, streams):
             _known_packs += 1
@@ -6368,10 +6918,15 @@ def list_sources(params):
             _bctx = {}
 
         # C1 absolute: uncached debrid torrents never enter the pool.
-        _pack_index = _continue_pack_index(filtered_streams, tmdb_id, season, episode)
+        _prep_index = _prepared_stream_index(filtered_streams, _next_prep) if _next_prep else -1
+        _pack_index = _prep_index if _prep_index >= 0 else _continue_pack_index(filtered_streams, tmdb_id, season, episode)
         if _pack_index >= 0:
             ret, _deferred_n = _pack_index, 0
-            log("[BINGE-WATCH] Continuing the current pack (source %d)" % (ret + 1))
+            if _prep_index >= 0:
+                log("[BINGE-WATCH] S%02dE%02d prepared during playback - starting source %d"
+                    % (int(season), int(episode), ret + 1))
+            else:
+                log("[BINGE-WATCH] Continuing the current pack (source %d)" % (ret + 1))
         else:
             ret, _deferred_n = _pick_binge_index(filtered_streams, prev_quality, prev_group, prev_is_sdr,
                                                  prev_debrid, prev_provider, prev_codec, prev_source,

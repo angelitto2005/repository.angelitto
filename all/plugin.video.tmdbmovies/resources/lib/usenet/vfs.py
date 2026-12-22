@@ -222,8 +222,12 @@ def _is_seven(data, season=None, episode=None, alt_season=None, alt_episode=None
     return kind == '7z'
 
 
-def write_plan(session, info, token, path, providers, digest=''):
-    """The plan, its first/warm articles and the active marker, all or error."""
+def write_plan(session, info, token, path, providers, digest='', activate=True):
+    """The plan, its first/warm articles and the active marker, all or error.
+
+    activate=False prepares the plan for a later play (next episode during
+    playback): the marker stays on the source that is playing right now.
+    """
     folder = _folder()
     if not folder:
         raise IOError('the profile folder is not writable')
@@ -248,7 +252,8 @@ def write_plan(session, info, token, path, providers, digest=''):
         except Exception:
             pass
     _write(folder + token + '.plan', _plan_text(session, info, providers, digest))
-    _write_active(folder, token)
+    if activate:
+        _write_active(folder, token)
     name = info.get('name') or 'video.mkv'
     return '%s://%s/%s' % (SCHEME, token, quote(name))
 
@@ -263,7 +268,7 @@ def _has_subtitles(path):
 
 
 def prepare_stream(nzb_url, season=None, episode=None, alt_season=None, alt_episode=None,
-                   should_continue=None, indexer_name=''):
+                   should_continue=None, indexer_name='', activate=True):
     """(url, error, retry_with_server).
 
     retry_with_server is True only when the plan itself could not be produced,
@@ -273,6 +278,10 @@ def prepare_stream(nzb_url, season=None, episode=None, alt_season=None, alt_epis
     should_continue is checked before the slow work and again before the active
     marker is written: an abandoned attempt must not take the VFS away from the
     source that is already playing.
+
+    activate=False builds the plan and its caches for a later play (the next
+    episode prepared during playback) without touching the active marker and
+    without cleaning the NZBs that are still needed.
     """
     if should_continue and not should_continue():
         return '', 'cancelled', False
@@ -280,7 +289,8 @@ def prepare_stream(nzb_url, season=None, episode=None, alt_season=None, alt_epis
         return '', 'this source has no NZB link', False
     try:
         cleanup()
-        config.cleanup_nzb()
+        if activate:
+            config.cleanup_nzb()
     except Exception:
         pass
     key = config.nzb_key(nzb_url)
@@ -301,13 +311,25 @@ def prepare_stream(nzb_url, season=None, episode=None, alt_season=None, alt_epis
     try:
         folder = _folder()
         digest = _fingerprint(session, path, providers) if folder else ''
-        if digest and not _has_subtitles(path):
+        subs = None
+        try:
+            subs = (config.release_records().get(key) or {}).get('subs')
+        except Exception:
+            subs = None
+        if subs is None:
+            subs = 1 if _has_subtitles(path) else 0
+            try:
+                config.remember_release(key, {'subs': subs}, played=False)
+            except Exception:
+                pass
+        if digest and not subs:
             name = _plan_reuse(folder + token + '.plan', digest)
             if name:
                 if should_continue and not should_continue():
                     return '', 'cancelled', False
                 engine._log('plan reused for %s' % token)
-                _write_active(folder, token)
+                if activate:
+                    _write_active(folder, token)
                 return '%s://%s/%s' % (SCHEME, token, quote(name)), '', False
         try:
             with open(path, 'rb') as handle:
@@ -351,7 +373,7 @@ def prepare_stream(nzb_url, season=None, episode=None, alt_season=None, alt_epis
         if should_continue and not should_continue():
             return '', 'cancelled', False
         try:
-            config.remember_release(key, session.pack, played=True)
+            config.remember_release(key, session.pack, played=activate)
         except Exception:
             pass
         if session.crypto:
@@ -365,7 +387,7 @@ def prepare_stream(nzb_url, season=None, episode=None, alt_season=None, alt_epis
             # serves the playlists and clip info beside the film.
             return '', 'this release is a loose Blu-ray set - playing it through the local server', True
         try:
-            url = write_plan(session, info, token, path, providers, digest)
+            url = write_plan(session, info, token, path, providers, digest, activate=activate)
         except Exception as exc:
             return '', 'the VFS plan could not be written (%s)' % str(exc)[:90], True
         return url, '', False

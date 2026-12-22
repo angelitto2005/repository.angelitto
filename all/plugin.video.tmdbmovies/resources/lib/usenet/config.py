@@ -159,7 +159,7 @@ def remember_release(key, info, played=True):
     with _RELEASE_LOCK:
         records = release_records()
         record = dict(records.get(key) or {})
-        for name in ('pack', 'episodes', 'per_episode', 'nested', 'open_pack'):
+        for name in ('pack', 'episodes', 'per_episode', 'nested', 'open_pack', 'subs'):
             if name in info:
                 record[name] = info[name]
         record['at'] = now

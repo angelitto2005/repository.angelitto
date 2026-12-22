@@ -1,3 +1,9 @@
+1.1.399
+- Binge Watching: The next episode is now prepared in the background once the watched threshold is reached (when Auto-scrape next episode is enabled), so clicking Auto-Play starts it instantly instead of opening the sources window.
+- Binge Watching: While the current episode plays, the next one is warmed up ahead - from the Usenet pack on disk when it carries the episode, otherwise from the best cached source (NZB plan prepared without touching the source that is playing).
+- Binge Watching: If the pack turns out not to carry the next episode, the cached sources are used for the preparation and the fallback source search keeps the Auto-Play context instead of dropping to the sources window.
+- Usenet (NZB): Release records cache the subtitle flag, avoiding a full NZB re-read on every prepare.
+
 1.1.398
 - Classic interface: Faster “Delete Resume” on Android, with instant local deletion, a single list refresh and background server cleanup.
 - In Progress Movies: Now uses the same fast per-provider, per-page cache as TV Shows and Episodes.

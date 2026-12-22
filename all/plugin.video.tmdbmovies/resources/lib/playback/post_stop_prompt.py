@@ -225,7 +225,9 @@ def _run_binge(info):
     if not n_info:
         return False
     # Heavy imports paid once here (service warm-import usually has them).
-    from resources.lib.playback.player import AutoPlayWindow, _show_modal_abortable
+    from resources.lib.playback.player import (AutoPlayWindow, _clear_next_prep,
+                                               _show_modal_abortable, load_next_prep,
+                                               start_prepared_playback)
     from resources.lib.core.utils import plugin_url
 
     _wait_for_refresh()
@@ -251,6 +253,11 @@ def _run_binge(info):
         pass
     _log('binge: buton %s' % result)
     if result not in (1, 2):
+        # Not Now / timeout: the prepared next episode is no longer wanted.
+        try:
+            _clear_next_prep()
+        except Exception:
+            pass
         return False
     # Tell the safety pass an episode was chosen: it skips the list refresh.
     try:
@@ -281,12 +288,29 @@ def _run_binge(info):
         # Choose Source needs no_auto (autoplay would ignore the pick).
         params['no_auto'] = '1'
     url = plugin_url(params)
+    _prep = None
+    if result == 1:
+        try:
+            _prep = load_next_prep(info.get('tmdb_id'), n_info.get('season'), n_info.get('episode'))
+        except Exception:
+            _prep = None
+    else:
+        # Choose Source: drop the autoplay prep, the user picks by hand.
+        try:
+            _clear_next_prep()
+        except Exception:
+            pass
     try:
         if xbmc.Player().isPlaying():
             xbmc.Player().stop()
             xbmc.sleep(500)
     except Exception:
         pass
+    if _prep and start_prepared_playback(_prep, fallback_url=url):
+        _log('binge: pornesc S%sE%s (pregatit din timp, %s, prepared=%s)'
+             % (params['season'], params['episode'], _prep.get('kind') or 'source',
+                _prep.get('prepared')))
+        return True
     xbmc.executebuiltin('RunPlugin(%s)' % url)
     _log('binge: pornesc S%sE%s' % (params['season'], params['episode']))
     return True
