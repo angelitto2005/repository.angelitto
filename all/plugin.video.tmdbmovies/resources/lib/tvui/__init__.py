@@ -6,6 +6,14 @@ import xbmcaddon
 import xbmcgui
 
 
+def alive(max_age=3.0):
+    try:
+        beat = float(xbmcgui.Window(10000).getProperty('tmdbmovies_tv_beat') or 0)
+    except Exception:
+        return False
+    return beat > 0 and (time.time() - beat) < max_age
+
+
 def open_window(tv_only=False, close_busy=False):
     from resources.lib.tvui import skin
     from resources.lib.tvui.window import (

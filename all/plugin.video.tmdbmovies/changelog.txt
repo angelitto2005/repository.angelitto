@@ -1,3 +1,7 @@
+1.1.397
+- Binge watching: the next episode dialog opens right after Stop in both interfaces - in the TV interface it no longer waits about 4 s for a post-stop list refresh that has no plugin list to refresh there, and in the classic interface the list refresh now runs right after the dialog closes (Not Now / Back / timeout) instead of blocking the dialog; the service also picks up the prompt four times faster.
+- Binge watching: the next episode continued from the same Usenet pack still skips the source search and starts straight from the pack plan, now about 4 s sooner.
+
 1.1.396
 - Binge watching: an episode whose NZB is a single-episode release is no longer taken for a season pack - the failed pack try now clears the guess and searches sources normally instead of ending on "No valid source".
 - Playback: a source that closes before its first frame (EasyNews Direct read timeout, empty stream) now rolls over to the next source of the same group instead of returning silently to the list.

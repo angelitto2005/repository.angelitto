@@ -3618,6 +3618,22 @@ def start_playback_monitor(player_instance, dialog=None):
                     xbmcgui.Window(10000).clearProperty('tmdbmovies.binge_open')
                 except Exception:
                     pass
+            # Classic: the binge dialog owns the list refresh - it opens first,
+            # and the safety pass refreshes the list after it closes.
+            try:
+                _w_prompt = xbmcgui.Window(10000)
+                _w_prompt.clearProperty('tmdbmovies.prompt_owns_refresh')
+                _w_prompt.clearProperty('tmdbmovies.binge_choice')
+                if _prompt_sent and _binge_payload:
+                    try:
+                        from resources.lib.tvui import alive as _tv_alive_now
+                        _tv_prompt = _tv_alive_now()
+                    except Exception:
+                        _tv_prompt = False
+                    if not _tv_prompt:
+                        _w_prompt.setProperty('tmdbmovies.prompt_owns_refresh', '1')
+            except Exception:
+                pass
 
             if (player_instance.watched_marked or last_known_progress >= 90) and last_known_total >= MIN_REAL_VIDEO_SECONDS:
                 try:
@@ -3649,10 +3665,72 @@ def start_playback_monitor(player_instance, dialog=None):
                 return max(0.0, min(cap, _budget_end - time.time()))
 
             def _safety_refresh():
+                nonlocal _budget_end
                 try:
+                    try:
+                        from resources.lib.tvui import alive as _tv_alive
+                        if _tv_alive():
+                            log("[PLAYER-MONITOR] Safety refresh sarit (TV interface)")
+                            return
+                    except Exception:
+                        pass
+                    # Classic with a post-stop prompt: the dialog opens first and
+                    # this pass refreshes the list only after it closes. If the
+                    # user picked the next episode, skip the refresh - the next
+                    # stop brings its own pass.
+                    _prompt_first = False
+                    try:
+                        _prompt_first = (xbmcgui.Window(10000).getProperty(
+                            'tmdbmovies.prompt_owns_refresh') == '1')
+                    except Exception:
+                        _prompt_first = False
+                    if _prompt_first:
+                        _prompt_seen = False
+                        _seen_end = time.time() + 3.0
+                        while time.time() < _seen_end:
+                            if kodi_abort_requested():
+                                return
+                            try:
+                                if xbmcgui.Window(10000).getProperty(
+                                        'tmdbmovies.post_stop_prompt_open'):
+                                    _prompt_seen = True
+                                    break
+                            except Exception:
+                                break
+                            _nap(100)
+                        if not _prompt_seen:
+                            log("[PLAYER-MONITOR] Safety pass: promptul nu a pornit - refresh normal")
+                            _prompt_first = False
+                    if _prompt_first:
+                        _closed_end = time.time() + 150.0
+                        while time.time() < _closed_end:
+                            if kodi_abort_requested():
+                                return
+                            try:
+                                if not xbmcgui.Window(10000).getProperty(
+                                        'tmdbmovies.post_stop_prompt_open'):
+                                    break
+                            except Exception:
+                                break
+                            _nap(200)
+                        try:
+                            _choice = (xbmcgui.Window(10000).getProperty(
+                                'tmdbmovies.binge_choice') or '').strip()
+                        except Exception:
+                            _choice = ''
+                        if _choice:
+                            log("[PLAYER-MONITOR] Safety refresh sarit (episod urmator ales: %s)"
+                                % _choice)
+                            return
+                        log("[PLAYER-MONITOR] Safety pass: dialog inchis fara episod - refresh lista")
+                        _budget_end = time.time() + POST_STOP_BUDGET
                     # Budget counted from the stop; keep at least 1s settle.
                     _elapsed = max(0.0, time.time() - _stopped_at)
-                    _wait_budget = _left(max(1.0, 3.0 - _elapsed))
+                    if _prompt_first:
+                        # Dialog already sat over the re-initialized window.
+                        _wait_budget = _left(0.3)
+                    else:
+                        _wait_budget = _left(max(1.0, 3.0 - _elapsed))
                     _settle_end = time.time() + _wait_budget
                     while time.time() < _settle_end:
                         if kodi_abort_requested():
@@ -3906,7 +3984,10 @@ def start_playback_monitor(player_instance, dialog=None):
                     pass
                 finally:
                     try:
-                        xbmcgui.Window(10000).clearProperty('tmdbmovies.stop_refresh_pending')
+                        _w_end = xbmcgui.Window(10000)
+                        _w_end.clearProperty('tmdbmovies.stop_refresh_pending')
+                        _w_end.clearProperty('tmdbmovies.prompt_owns_refresh')
+                        _w_end.clearProperty('tmdbmovies.binge_choice')
                     except Exception:
                         pass
             _spawn_thread(target=_safety_refresh, daemon=True).start()

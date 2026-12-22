@@ -13,9 +13,10 @@ Reguli:
   * un singur prompt o data (`post_stop_prompt_open` e luat inainte de dialog);
   * o cerere mai veche de MAX_AGE secunde e ignorata - daca service-ul a lipsit
     la stop, nu are rost sa sara un dialog peste 10 minute;
-  * dialogul asteapta stingerea `stop_refresh_pending`, ca safety pass-ul din
-    invocare sa isi faca refreshul de lista primul (altfel il vede ca modal si
-    il amina, lasind lista veche);
+  * pe TV interface dialogul se deschide imediat (nu exista lista de plugin
+    de reimprospatat); in interfata clasica promptul detine refreshul de lista
+    (`prompt_owns_refresh`), deci dialogul se deschide primul, iar safety
+    pass-ul din invocare face Container.Refresh dupa ce dialogul se inchide;
   * `binge_open` (citit de watched_provider ca garda de randare) e stins de aici
     la final, nu de invocare.
 """
@@ -44,7 +45,7 @@ BINGE_PROP = 'tmdbmovies.binge_open'             # garda citita de watched_provi
 MAX_AGE = 30.0        # cerere mai veche = ignorata
 REFRESH_WAIT = 8.0    # cit asteptam refreshul de lista inainte de dialog
 OPEN_STALE = 300.0    # un "dialog deschis" mai vechi de atit e o proprietate ramasa
-POLL_SECONDS = 1.0
+POLL_SECONDS = 0.25
 
 _monitor = None
 _running = {'flag': False}
@@ -193,6 +194,19 @@ def _wait_for_refresh():
     e sus, un dialog de-al nostru ar fi vazut ca modal si pass-ul ar amina
     refreshul - adica lista ar ramine veche dupa ce se inchide dialogul.
     """
+    try:
+        from resources.lib.tvui import alive as _tv_alive
+        if _tv_alive():
+            return
+    except Exception:
+        pass
+    # Classic with a post-stop prompt: the dialog opens first and the safety
+    # pass refreshes the list only after the dialog closes.
+    try:
+        if xbmcgui.Window(10000).getProperty('tmdbmovies.prompt_owns_refresh') == '1':
+            return
+    except Exception:
+        pass
     deadline = time.time() + REFRESH_WAIT
     while time.time() < deadline:
         try:
@@ -238,6 +252,12 @@ def _run_binge(info):
     _log('binge: buton %s' % result)
     if result not in (1, 2):
         return False
+    # Tell the safety pass an episode was chosen: it skips the list refresh.
+    try:
+        xbmcgui.Window(10000).setProperty('tmdbmovies.binge_choice',
+                                          'play' if result == 1 else 'choose')
+    except Exception:
+        pass
 
     params = {
         'mode': 'sources', 'tmdb_id': info.get('tmdb_id'), 'type': 'tv',
