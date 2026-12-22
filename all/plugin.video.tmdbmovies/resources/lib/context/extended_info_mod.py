@@ -7,6 +7,8 @@ import requests
 import sys
 import os
 import html
+import math
+import re
 import threading
 import random
 import time
@@ -415,7 +417,16 @@ def _yt_is_short(node, url=''):
     return False
 
 
-def search_youtube_innertube(query, max_results=25):
+# Sortarea rezultatelor in Innertube (sp = filter YouTube, fara API key):
+# view_count = cele mai vizionate, rating = cele mai apreciate (likes).
+_YT_SORT_PARAMS = {
+    'view_count': 'CAMSAhAB',
+    'rating': 'CAESAhAB',
+    'upload_date': 'CAISAhAB',
+}
+
+
+def search_youtube_innertube(query, max_results=25, sort=None):
     if not query:
         return []
     try:
@@ -435,6 +446,9 @@ def search_youtube_innertube(query, max_results=25):
             'cpn': cpn,
             'query': query,
         }
+        _sp = _YT_SORT_PARAMS.get(sort)
+        if _sp:
+            payload['params'] = _sp
         headers = {
             'Origin': 'https://m.youtube.com',
             'User-Agent': _YT_IOS_UA,
@@ -879,6 +893,333 @@ def get_youtube_video_meta(video_id):
     except:
         pass
     return meta
+
+
+# --- SEASON RECAP (YouTube keyless, prin Innertube) ---
+_RECAP_CACHE = {}
+_RECAP_TTL = 604800
+_RECAP_META_CACHE = {}
+
+_RECAP_POS_RE = re.compile(
+    r"\brecap\b|previously on|catch[- ]?up|refresher|story so far"
+    r"|everything you need to (?:know|remember)|what happened"
+    r"|in \d+ minutes?\b",
+    re.I,
+)
+_RECAP_NEG_RE = re.compile(
+    r"\breaction\b|\breacts?\b|\breacting\b|\breview\b|\bexplained\b|\btheor(?:y|ies)\b"
+    r"|\btrailer\b|\bteaser\b|\bpromo\b|sneak peek|\binterview\b|behind the scenes"
+    r"|\bbloopers?\b|deleted scenes|\bparody\b|honest trailer|\bending\b|\bbreakdown\b"
+    r"|\btiktok\b|\bshorts?\b|\bclip\b|\bfull episode\b|\blive ?stream\b"
+    r"|\bepisode\s*\d+|\bep\.?\s*\d+|\bs\d+\s*e\d+\b|\bcompilation\b|\bfan edit\b"
+    r"|\bmeme\b|\bpodcast\b|\bwatch ?along\b|\branking\b|\btier list\b"
+    r"|\bsong\b|\bmusical\b|\bsezonul\b|\brezumat\b",
+    re.I,
+)
+_RECAP_STOPWORDS = {'the', 'and', 'of', 'a', 'an', 'to', 'in', 'on', 'for', 'with', 'at', 'by', 'or', 'de', 'la', 'el'}
+_RECAP_NUMWORDS = {'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5,
+                   'six': 6, 'seven': 7, 'eight': 8, 'nine': 9, 'ten': 10}
+_RECAP_BEFORE_RE = re.compile(
+    r"\b(?:before|ahead of|prior to|until|till)\s+(?:you\s+)?(?:watch(?:ing)?\s+)?"
+    r"(?:the\s+)?(?:new\s+)?season\s*(\d{1,2})\b",
+    re.I,
+)
+_RECAP_SEASON_RE = re.compile(
+    r"\bseason\s*(one|two|three|four|five|six|seven|eight|nine|ten|\d{1,2})\b", re.I)
+_RECAP_RANGE_RE = re.compile(
+    r"\bseasons?\s*(\d{1,2})\s*(?:-|\u2013|\u2014|to|&|and|through)\s*(\d{1,2})\b", re.I)
+
+
+def _recap_words(text):
+    return [w for w in re.sub(r"[^a-z0-9]+", " ", str(text or "").lower()).split() if w]
+
+
+def _recap_show_tokens(show):
+    toks = [w for w in _recap_words(show) if len(w) > 1]
+    sig = [w for w in toks if w not in _RECAP_STOPWORDS]
+    return sig or toks
+
+
+def _recap_title_has_show(title, show):
+    toks = _recap_show_tokens(show)
+    if not toks:
+        return True
+    tw = set(_recap_words(title))
+    hits = sum(1 for w in toks if w in tw)
+    if len(toks) <= 2:
+        return hits == len(toks)
+    return hits >= max(2, int(len(toks) * 0.75 + 0.999))
+
+
+def _recap_parse_views(text):
+    """'1.2M views' / '325K views' / '12,345 views' -> numar."""
+    try:
+        t = str(text or "").lower().replace(",", "").replace(" ", "")
+        m = re.search(r"(\d+(?:\.\d+)?)([kmb])?", t)
+        if not m:
+            return 0
+        n = float(m.group(1))
+        suf = m.group(2)
+        if suf == "k":
+            n *= 1000
+        elif suf == "m":
+            n *= 1000000
+        elif suf == "b":
+            n *= 1000000000
+        return int(n)
+    except Exception:
+        return 0
+
+
+def _recap_duration_sec(ts):
+    try:
+        parts = [int(x) for x in str(ts or "").strip().split(":")]
+        if len(parts) == 2:
+            return parts[0] * 60 + parts[1]
+        if len(parts) == 3:
+            return parts[0] * 3600 + parts[1] * 60 + parts[2]
+    except Exception:
+        pass
+    return 0
+
+
+def _recap_seasons_in_title(title):
+    """Sezoanele pe care le acopera titlul unui recap.
+
+    'Before Season 2' / 'ahead of season 2' se refera la sezonul care urmeaza,
+    nu la continutul recapitularii, asa ca sintagma e scoasa intai din titlu
+    (altfel 'Season 1 Recap | Must Watch Before Season 2' ar parea spoiler).
+    """
+    work = _RECAP_BEFORE_RE.sub(" ", str(title or ""))
+    nums = set()
+    for m in _RECAP_SEASON_RE.finditer(work):
+        tok = m.group(1).lower()
+        if tok.isdigit():
+            nums.add(int(tok))
+        elif tok in _RECAP_NUMWORDS:
+            nums.add(_RECAP_NUMWORDS[tok])
+    for m in _RECAP_RANGE_RE.finditer(work):
+        a, b = int(m.group(1)), int(m.group(2))
+        if 0 < a <= b <= 30:
+            nums.update(range(a, b + 1))
+    nums.discard(0)
+    return nums
+
+
+def _recap_title_key(title, channel):
+    """Titlul fara cuvintele numelui canalului (pentru duplicate intre canale)."""
+    tw = _recap_words(title)
+    cw = set(_recap_words(channel))
+    if cw:
+        tw = [w for w in tw if w not in cw]
+    return " ".join(tw)
+
+
+def _recap_publish_date(video_id):
+    """Data incarcarii (YYYY-MM-DD), din raspunsul player WEB (fara API key)."""
+    if not video_id:
+        return ""
+    try:
+        hit = _RECAP_META_CACHE.get(video_id)
+        if hit and time.time() - hit[0] < _RECAP_TTL:
+            return hit[1]
+    except Exception:
+        pass
+    try:
+        from resources.lib.core.cache import MainCache
+        cached = MainCache().get("ytpub_" + video_id)
+        if cached is not None:
+            _RECAP_META_CACHE[video_id] = (time.time(), cached)
+            return cached
+    except Exception:
+        pass
+    date_str = ""
+    try:
+        payload = {
+            "context": {"client": {"clientName": "WEB", "clientVersion": "2.20240101.00.00", "hl": "en", "gl": "US"}},
+            "videoId": video_id,
+            "contentCheckOk": True,
+            "racyCheckOk": True,
+        }
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+            "Content-Type": "application/json",
+        }
+        r = requests.post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+                          data=json.dumps(payload), headers=headers, timeout=6)
+        body = r.json()
+        mf = (body.get("microformat") or {}).get("playerMicroformatRenderer") or {}
+        for k in ("publishDate", "uploadDate"):
+            if mf.get(k):
+                date_str = str(mf[k])[:10]
+                break
+    except Exception as e:
+        log(f"[Recap] publish date error {video_id}: {e}")
+    try:
+        _RECAP_META_CACHE[video_id] = (time.time(), date_str)
+    except Exception:
+        pass
+    try:
+        from resources.lib.core.cache import MainCache
+        MainCache().set("ytpub_" + video_id, date_str, expiration=168)
+    except Exception:
+        pass
+    return date_str
+
+
+def get_season_recaps(tv_id, show_name, season_num, air_date="", max_items=5):
+    """Pana la 5 recap-uri YouTube pentru sezoanele de dinaintea celui selectat.
+
+    Cautare fara chei API (Innertube, exact ca randurile de trailere), cache
+    o saptamana in MainCache. Data premierei sezonului selectat e folosita ca
+    filtru anti-spoiler: recap-urile incarcate dupa premiera care nu spun ce
+    sezon acopera sunt eliminate, celelalte sunt clasificate mai jos.
+    """
+    try:
+        season_num = int(season_num)
+    except Exception:
+        return []
+    if season_num <= 1:
+        return []
+    prev = season_num - 1
+    show = (show_name or "").strip() or _show_name(tv_id)
+    if not show:
+        return []
+
+    cache_key = f"recapv1_{tv_id}_{season_num}"
+    try:
+        hit = _RECAP_CACHE.get(cache_key)
+        if hit and time.time() - hit[0] < _RECAP_TTL:
+            return hit[1]
+    except Exception:
+        pass
+    try:
+        from resources.lib.core.cache import MainCache
+        cached = MainCache().get(cache_key)
+        if cached is not None:
+            _RECAP_CACHE[cache_key] = (time.time(), cached)
+            return cached
+    except Exception:
+        pass
+
+    queries = [(f"{show} season {prev} recap", None)]
+    if prev >= 2:
+        queries.append((f"{show} seasons 1-{prev} recap", None))
+    queries.append((f"{show} season {prev} recap", "view_count"))
+
+    candidates, seen = [], set()
+    for q, sort in queries:
+        try:
+            for it in search_youtube_innertube(q, 25, sort=sort):
+                vid = it.get("id") or ""
+                if not vid or vid in seen:
+                    continue
+                seen.add(vid)
+                candidates.append(it)
+        except Exception as e:
+            log(f"[Recap] search error '{q}': {e}")
+
+    networks = _show_networks(tv_id)
+    scored = []
+    for it in candidates:
+        title = it.get("title") or ""
+        if not _RECAP_POS_RE.search(title) or _RECAP_NEG_RE.search(title):
+            continue
+        if not _recap_title_has_show(title, show):
+            continue
+        dur = _recap_duration_sec(it.get("duration"))
+        if dur and (dur < 45 or dur > 3600):
+            continue
+        seasons = _recap_seasons_in_title(title)
+        if seasons and max(seasons) > prev:
+            continue  # acopera sezonul pe care urmeaza sa il vizionezi -> spoiler
+        views = _recap_parse_views(it.get("views"))
+        score = math.log10(views + 10)
+        if seasons:
+            if prev in seasons or max(seasons) == prev:
+                score += 2.0
+            else:
+                score -= 2.5  # doar sezoane mai vechi, nu pana la cel anterior
+        else:
+            score -= 0.5
+        tl = title.lower()
+        if re.search(r"\b(?:before|ahead of)\s+(?:you\s+)?(?:watch\s+)?(?:the\s+)?(?:new\s+)?season\s*%d\b" % season_num, tl):
+            score += 0.8
+        if "official" in tl:
+            score += 0.8
+        ch = (it.get("channel") or "").lower()
+        if ch and any(n and n.lower() in ch for n in networks):
+            score += 1.8
+        scored.append({"score": score, "views_num": views, "raw": it, "seasons": seasons, "dur": dur})
+
+    scored.sort(key=lambda x: (-x["score"], -x["views_num"]))
+
+    # Verificare anti-spoiler pe scurtlista: data incarcarii vs premiera sezonului.
+    air = str(air_date or "")[:10]
+    enriched = []
+    for cand in scored[:12]:
+        it = cand["raw"]
+        pub = _recap_publish_date(it.get("id"))
+        score = cand["score"]
+        if pub and air:
+            if pub <= air:
+                score += 0.6
+            else:
+                if not cand["seasons"]:
+                    continue  # fara sezon in titlu + incarcat dupa premiera -> sarim
+                score -= 1.5
+        cand["score"] = score
+        cand["pub"] = pub
+        enriched.append(cand)
+    enriched.sort(key=lambda x: (-x["score"], -x["views_num"]))
+
+    # Duplicate intre canale (ex. Netflix + Netflix India): titlu de baza + durata la fel.
+    final, seen_keys = [], []
+    for cand in enriched:
+        it = cand["raw"]
+        key = _recap_title_key(it.get("title"), it.get("channel"))
+        dur = cand["dur"]
+        dup = False
+        for k, d in seen_keys:
+            if k == key and (not dur or not d or abs(dur - d) <= 2):
+                dup = True
+                break
+        if dup:
+            continue
+        seen_keys.append((key, dur))
+        final.append(cand)
+        if len(final) >= max_items:
+            break
+
+    items = []
+    for cand in final:
+        it = cand["raw"]
+        ch = it.get("channel") or ""
+        items.append({
+            "name": it.get("title") or "Recap",
+            "key": it.get("id"),
+            "type": "Recap",
+            "official": bool(ch and any(n and n.lower() in ch.lower() for n in networks)),
+            "thumb": it.get("thumb") or f"https://img.youtube.com/vi/{it.get('id')}/mqdefault.jpg",
+            "published_at": cand.get("pub") or "",
+            "lang": "en",
+            "source": "youtube",
+            "views_text": it.get("views") or "",
+            "duration": it.get("duration") or "",
+            "channel": ch,
+            "season_hint": sorted(cand["seasons"]),
+        })
+    log(f"[Recap] {show} S{season_num}: {len(items)} recaps from {len(candidates)} results")
+    try:
+        _RECAP_CACHE[cache_key] = (time.time(), items)
+    except Exception:
+        pass
+    try:
+        from resources.lib.core.cache import MainCache
+        MainCache().set(cache_key, items, expiration=168)
+    except Exception:
+        pass
+    return items
 
 
 def format_money(val):
@@ -1462,6 +1803,17 @@ class SeasonInfo(xbmcgui.WindowXMLDialog):
         t = threading.Thread(target=self.load_youtube_async)
         t.daemon = True  # <--- LINIE NOUA: Opreste thread-ul la iesire
         t.start()
+
+        # --- RECAP (sezoanele anterioare) ---
+        try:
+            _snum = int(self.season_num)
+        except Exception:
+            _snum = 0
+        if _snum > 1:
+            self.setProperty('recap.label', "Recap • Season 1" if _snum == 2 else f"Recap • Seasons 1-{_snum - 1}")
+            t_recap = threading.Thread(target=self.load_recaps_async)
+            t_recap.daemon = True
+            t_recap.start()
         
         cast = self.meta.get('credits', {}).get('cast', [])[:20]
         self.fill_cast_list(1000, cast)
@@ -1480,6 +1832,53 @@ class SeasonInfo(xbmcgui.WindowXMLDialog):
         except: pass
         
     
+    def load_recaps_async(self):
+        """Randul Recap: 2-3 recap-uri YouTube pentru sezoanele anterioare (fara chei API)."""
+        try:
+            from resources.lib.core.config import ADDON as _cfg_addon
+            if _cfg_addon.getSetting('season_recap') == 'false':
+                return
+            try:
+                snum = int(self.season_num)
+            except Exception:
+                return
+            if snum <= 1:
+                return
+            show = self.tv_name or self.title_text or ''
+            recaps = get_season_recaps(self.tv_id, show, snum,
+                                       air_date=self.meta.get('air_date') or '')
+            if recaps:
+                self.fill_recap_list(1160, recaps)
+        except Exception as e:
+            log(f"[SeasonInfo] Recap load error: {e}")
+
+    def fill_recap_list(self, list_id, videos):
+        try:
+            if not control_exists(self, list_id):
+                return
+            ctl = self.getControl(list_id)
+            ctl.reset()
+            list_items = []
+            for v in videos:
+                label = v.get('name', 'Recap')
+                views = v.get('views_text', '')
+                dur = v.get('duration', '')
+                channel = v.get('channel', '')
+                meta = " • ".join([x for x in (views, dur) if x])
+                li = xbmcgui.ListItem(label)
+                li.setLabel2(" • ".join([x for x in (meta, channel) if x]))
+                icon = v.get('thumb') or f"https://img.youtube.com/vi/{v.get('key')}/mqdefault.jpg"
+                li.setArt({'thumb': icon, 'icon': icon})
+                li.setProperty('youtube_id', v.get('key') or '')
+                li.setProperty('video_source_badge', BADGE_YOUTUBE)
+                li.setProperty('recap_meta', meta)
+                li.setProperty('recap_channel', channel)
+                li.setProperty('Type', 'Recap')
+                list_items.append(li)
+            ctl.addItems(list_items)
+        except Exception as e:
+            log(f"[SeasonInfo] Error filling recap list: {e}")
+
     def fill_episode_list(self, list_id, episodes):
         try:
             if not control_exists(self, list_id): return
@@ -1659,6 +2058,14 @@ class SeasonInfo(xbmcgui.WindowXMLDialog):
                 self.next_info = ('episode', ep_num)
                 self.close()
         
+        elif controlId == 1160: # Recap (previous seasons)
+            item = self.getControl(1160).getSelectedItem()
+            yt_id = item.getProperty('youtube_id') if item else ''
+            if yt_id:
+                # Trimitem si titlul clipului ca OSD-ul playerului sa arate ce se joaca.
+                self.next_info = ('youtube_play', (yt_id, item.getLabel()))
+                self.close()
+
         elif controlId == 1150 or controlId == 350: # Videos (Official & Standard)
             item = self.getControl(controlId).getSelectedItem()
             yt_id = item.getProperty('youtube_id')
@@ -3121,9 +3528,15 @@ def run_extended_info(tmdb_id, media_type='movie', clear_stack=True, season=None
                     if _gn and not meta.get('genres'):
                         meta['genres'] = [{'name': x.strip()} for x in _gn.split(',')]
                     t = meta.get('title') or meta.get('name') or current.get('tv_name')
+                    # Recaps trimit (video_id, titlu) ca OSD-ul sa arate titlul clipului.
+                    _yt_id = next_data
+                    if isinstance(next_data, tuple) and next_data:
+                        _yt_id = next_data[0]
+                        if len(next_data) > 1 and next_data[1]:
+                            t = next_data[1]
                     g = ' / '.join([x['name'] for x in meta.get('genres', [])]) if meta.get('genres') else None
                     del wd
-                    play_youtube_and_return(next_data, title=t, genre=g,
+                    play_youtube_and_return(_yt_id, title=t, genre=g,
                                             plot=_trailer_info_plot(meta, g)[0], studio=_trailer_info_plot(meta, g)[1] or None,
                                             tmdb_id=current.get('tv_id'),
                                             dbtype='tv' if current.get('type') == 'season' else None)
@@ -3187,6 +3600,30 @@ def _show_tagline_genres(tv_id):
         return tg, gn
     except Exception:
         return '', ''
+
+
+def _season_show_meta(tv_id):
+    """Meta serialului (cache per sesiune), pentru tagline/genuri/networks/nume."""
+    try:
+        if tv_id not in _season_show_cache:
+            _season_show_cache[tv_id] = get_tmdb_data(f"tv/{tv_id}") or {}
+        return _season_show_cache[tv_id] or {}
+    except Exception:
+        return {}
+
+
+def _show_networks(tv_id):
+    try:
+        return [n.get('name') for n in (_season_show_meta(tv_id).get('networks') or []) if n.get('name')]
+    except Exception:
+        return []
+
+
+def _show_name(tv_id):
+    try:
+        return _season_show_meta(tv_id).get('name') or ''
+    except Exception:
+        return ''
 
 
 def _trailer_info_plot(meta, genres_str):

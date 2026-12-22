@@ -1,3 +1,10 @@
+1.1.400
+- Extended Info (Season): new Recap row with up to 5 YouTube recaps of the previous seasons (Season 2 shows Season 1 recaps, Season 3 shows Seasons 1-2 recaps), ordered by views and official channel; all 5 fit in the row without scrolling.
+- Recaps are found with the keyless YouTube search (Innertube, same as the trailer rows) and cached for 7 days; a spoiler filter skips videos covering the season you are about to watch.
+- Recaps play in the chosen trailer player (subtitles work through TMDbM Trailers / YouTube plugin). The row only appears on seasons, never on episodes or shows, and can be disabled from Settings > Menu > Season recap.
+- Recap tiles have room for a 3-line title and a small gap between the views/duration line and the channel name.
+- Extended Info: the YouTube videos row now shows the source badge on thumbnails (red YT for YouTube clips, TMDb for TMDb clips), like the Official videos row.
+
 1.1.399
 - Binge Watching: The next episode is now prepared in the background once the watched threshold is reached (when Auto-scrape next episode is enabled), so clicking Auto-Play starts it instantly instead of opening the sources window.
 - Binge Watching: While the current episode plays, the next one is warmed up ahead - from the Usenet pack on disk when it carries the episode, otherwise from the best cached source (NZB plan prepared without touching the source that is playing).
