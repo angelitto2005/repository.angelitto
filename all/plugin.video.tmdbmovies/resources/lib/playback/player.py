@@ -3343,6 +3343,19 @@ def start_playback_monitor(player_instance, dialog=None):
             _monitor_release(_claim_token)
             player_instance.trigger_rollover(allow_started=True)
             return
+
+        # A source that closed before the first frame (EasyNews Direct timeout,
+        # empty stream) never fires onPlayBackError, so the rollover has to
+        # start here or the viewer is left in the list with nothing playing.
+        if (_never_started and not getattr(player_instance, 'user_stopped', False)
+                and not getattr(player_instance, 'rollover_triggered', False)
+                and getattr(player_instance, 'source_type', None) != 'p2p'
+                and getattr(player_instance, 'streams', None)
+                and getattr(player_instance, 'rollover_args', None) is not None):
+            log("[PLAYER-MONITOR] Playback never started - trying the next source")
+            _monitor_release(_claim_token)
+            player_instance.trigger_rollover(allow_started=True)
+            return
         
         # VALIDARE DATE PENTRU SALVARE
         if last_known_progress <= 0 or last_known_total <= 0:
@@ -4384,6 +4397,8 @@ def _play_with_rollover_inner(streams, start_index, tmdb_id, c_type, season, epi
                             else:
                                 log(f"[PLAYER] Usenet VFS failed: {_usenet_why}", xbmc.LOGWARNING)
                                 _record_usenet_outcome(_usenet_indexer, False)
+                                if stream.get('_continue_pack'):
+                                    _clear_pack_open(stream)
                                 if i + 1 < total_streams:
                                     _show_usenet_failover(_usenet_why)
                                 continue
@@ -4403,6 +4418,8 @@ def _play_with_rollover_inner(streams, start_index, tmdb_id, c_type, season, epi
                 if not _usenet_url:
                     _record_usenet_outcome(_usenet_indexer, False)
                     log(f"[PLAYER] Usenet release skipped: {_usenet_why}", xbmc.LOGWARNING)
+                    if stream.get('_continue_pack'):
+                        _clear_pack_open(stream)
                     if i + 1 < total_streams:
                         _show_usenet_failover(_usenet_why)
                     continue
@@ -4952,6 +4969,16 @@ def _play_with_rollover_inner(streams, start_index, tmdb_id, c_type, season, epi
             p_dialog.close()
             p_dialog = None
         log(f"[PLAYER] FAIL - No valid source din {total_streams}")
+        if total_streams == 1 and streams and streams[0].get('_continue_pack'):
+            # The episode was meant to come straight from the pack on disk and
+            # the pack does not hold it: search sources the normal way instead
+            # of ending on "No valid source".
+            _clear_pack_open(streams[0])
+            _pack_fallback_search(tmdb_id, c_type, season, episode, info_tag)
+            if resolve_only:
+                xbmcplugin.setResolvedUrl(_current_handle(), False, xbmcgui.ListItem())
+            log("[PLAYER] === PLAYBACK COMMAND SENT ===")
+            return
         if resolve_only:
             xbmcplugin.setResolvedUrl(_current_handle(), False, xbmcgui.ListItem())
         elif p2p_aborted or initial_type == 'p2p':
@@ -5236,7 +5263,15 @@ def _scrape_lock_acquire():
     except:
         return True
 
+_PACK_HANDOFF = [False]
+
+
 def _scrape_lock_release():
+    if _PACK_HANDOFF[0]:
+        # The search was handed to a fresh invocation (pack fallback) which
+        # already released the lock; do not clear the lock it takes next.
+        _PACK_HANDOFF[0] = False
+        return
     try:
         xbmcgui.Window(10000).clearProperty('tmdbmovies_scrape_busy')
     except:
@@ -5333,6 +5368,62 @@ class ScanProgressDialog(xbmcgui.WindowXMLDialog):
                     pass
             self.is_canceled = True
             self.close()
+
+def _clear_pack_open(stream):
+    """Drop the open_pack guess for a release that did not carry the episode.
+
+    A single-episode NZB whose inner file says SxxExx is marked as a possible
+    pack until the next episode is tried; when that try fails the record must
+    stop offering the NZB for the following episodes.
+    """
+    try:
+        from resources.lib.usenet import config as _pack_config
+        url = ((stream or {}).get('usenet') or {}).get('nzb_url') or ''
+        if not url:
+            return
+        key = _pack_config.nzb_key(url)
+        record = _pack_config.release_records().get(key) or {}
+        if record.get('open_pack'):
+            _pack_config.remember_release(key, {'open_pack': False}, played=False)
+            log("[BINGE-WATCH] Release does not carry the next episode - open_pack cleared")
+    except Exception:
+        pass
+
+
+def _pack_fallback_search(tmdb_id, c_type, season, episode, info_tag):
+    """The pack on disk could not open this episode: list sources normally."""
+    try:
+        from resources.lib.core.utils import plugin_url
+        info_tag = info_tag or {}
+        params = {
+            'mode': 'sources',
+            'tmdb_id': str(tmdb_id),
+            'type': c_type or '',
+            'title': info_tag.get('title') or '',
+            'tv_show_title': info_tag.get('tvshowtitle') or '',
+            'year': str(info_tag.get('year') or ''),
+        }
+        if c_type == 'tv':
+            params['season'] = str(season if season is not None else '')
+            params['episode'] = str(episode if episode is not None else '')
+        url = plugin_url(params)
+        log("[BINGE-WATCH] Pack failed - searching sources normally")
+        # The scrape lock belongs to this invocation: release it first, then
+        # launch the normal search from a short-lived thread (kept alive by
+        # Kodi while the current invocation returns) so the new list_sources
+        # finds the lock free and this invocation's finally does not clear it.
+        _PACK_HANDOFF[0] = True
+        _scrape_lock_release()
+
+        def _launch():
+            time.sleep(0.5)
+            xbmc.executebuiltin('RunPlugin(%s)' % url)
+
+        threading.Thread(target=_launch, name='tmdbmovies-pack-handoff').start()
+    except Exception as exc:
+        _PACK_HANDOFF[0] = False
+        log("[BINGE-WATCH] pack fallback search failed: %s" % exc)
+
 
 def _continue_pack_source(tmdb_id, season, episode, streams):
     """The next episode, straight from the pack still on disk, or None.

@@ -119,6 +119,19 @@ _LIVE_ID_RE = re.compile(r'special://temp/yt_([A-Za-z0-9_-]+)\.')
 _WATCH = {'id': '', 'pct': 0, 'last': 0.0}
 
 
+def _playing_path():
+    """Path of the playing item, read without asking the player object.
+
+    xbmc.Player.getPlayingFile() raises once Kodi closed the player, and Kodi
+    logs that raise as "EXCEPTION: Kodi is not playing any file" even when the
+    caller catches it (the end-of-file callback runs after the player closed).
+    The info label is empty at the same moment and never raises."""
+    try:
+        return xbmc.getInfoLabel('Player.Filenameandpath') or ''
+    except Exception:
+        return ''
+
+
 def _playing_video_id(path):
     path = str(path or '')
     match = _VIDEO_ID_RE.search(path) or _LIVE_ID_RE.search(path)
@@ -142,10 +155,7 @@ def _track_watch(player):
     """Remember how far the current clip was played, for Hide watched. The
     file is written at most every 20 seconds; the last sample covers a stop
     in between."""
-    try:
-        path = player.getPlayingFile()
-    except Exception:
-        path = ''
+    path = _playing_path()
     vid = _playing_video_id(path)
     if not vid:
         if _WATCH['id']:
@@ -175,11 +185,7 @@ def _track_watch(player):
 
 
 def _watch_finish(observer):
-    try:
-        vid = _playing_video_id(observer.getPlayingFile())
-    except Exception:
-        vid = ''
-    vid = vid or _WATCH['id']
+    vid = _playing_video_id(_playing_path()) or _WATCH['id']
     if vid:
         try:
             import store
@@ -204,7 +210,7 @@ def _sponsor_start(player):
         import sponsorblock
         if not sponsorblock.enabled():
             return
-        path = player.getPlayingFile()
+        path = _playing_path()
     except Exception:
         return
     vid = _playing_video_id(path)
@@ -232,7 +238,7 @@ def _sponsor_watch(player, video_id, path):
     try:
         while segments or muted:
             try:
-                if not player.isPlaying() or player.getPlayingFile() != path:
+                if not player.isPlaying() or _playing_path() != path:
                     break
                 now = float(player.getTime())
             except Exception:

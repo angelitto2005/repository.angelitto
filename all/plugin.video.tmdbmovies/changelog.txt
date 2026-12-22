@@ -1,3 +1,8 @@
+1.1.396
+- Binge watching: an episode whose NZB is a single-episode release is no longer taken for a season pack - the failed pack try now clears the guess and searches sources normally instead of ending on "No valid source".
+- Playback: a source that closes before its first frame (EasyNews Direct read timeout, empty stream) now rolls over to the next source of the same group instead of returning silently to the list.
+- Usenet (NZB): the local server shutdown log lists the threads left after stopping the server, not the ones still winding down.
+
 1.1.395
 - Usenet (NZB): the first scrape on slow boxes no longer ends with 0 sources - the provider label is read once per scrape instead of once per release (503 releases meant tens of thousands of setting reads), and a scrape that hits the timeout with no sources at all waits up to 10 s more for the slow providers.
 - Usenet (NZB): the VFS read-ahead window now leaves room in the cache for the pinned head, tail and MKV index articles (needs vfs.tmdbm 0.1.14): the evict/refetch loop that kept re-downloading the same articles (10x overfetch) and starved playback is gone.

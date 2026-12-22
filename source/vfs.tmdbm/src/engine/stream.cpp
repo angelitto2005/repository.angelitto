@@ -339,19 +339,29 @@ public:
     standby = false;
     if (dead_.load())
       return false;
-    if (may_reserve && !standby_.empty() && (!protect_last || standby_.size() > 1))
+    const auto now = std::chrono::steady_clock::now();
+    if (may_reserve)
     {
-      connection = std::move(standby_.back());
-      standby_.pop_back();
-      active_.push_back(connection);
-      reserved = false;
-      standby = true;
-      return true;
+      while (!standby_.empty() && (!protect_last || standby_.size() > 1))
+      {
+        Pooled item = std::move(standby_.back());
+        standby_.pop_back();
+        if (StaleLocked(item, now))
+          continue;
+        connection = std::move(item.connection);
+        active_.push_back(connection);
+        reserved = false;
+        standby = true;
+        return true;
+      }
     }
-    if (!idle_.empty())
+    while (!idle_.empty())
     {
-      connection = std::move(idle_.back());
+      Pooled item = std::move(idle_.back());
       idle_.pop_back();
+      if (StaleLocked(item, now))
+        continue;
+      connection = std::move(item.connection);
       active_.push_back(connection);
       reserved = false;
       return true;
@@ -417,12 +427,13 @@ public:
       count_ = std::max(0, count_ - 1);
       return;
     }
+    Pooled item{connection, std::chrono::steady_clock::now()};
     if (static_cast<int>(standby_.size()) < reserve_)
     {
-      standby_.push_back(connection);
+      standby_.push_back(std::move(item));
       return;
     }
-    idle_.push_back(connection);
+    idle_.push_back(std::move(item));
   }
 
   void Narrow()
@@ -443,12 +454,13 @@ public:
       count_ = std::max(0, count_ - 1);
       return;
     }
+    Pooled item{connection, std::chrono::steady_clock::now()};
     if (warm && static_cast<int>(standby_.size()) < reserve_)
     {
-      standby_.push_back(connection);
+      standby_.push_back(std::move(item));
       return;
     }
-    idle_.push_back(connection);
+    idle_.push_back(std::move(item));
   }
 
   void Discard(const std::shared_ptr<NntpConnection>& connection)
@@ -460,23 +472,23 @@ public:
 
   void FlushIdle()
   {
-    std::vector<std::shared_ptr<NntpConnection>> idle;
+    std::vector<Pooled> idle;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       idle.swap(idle_);
       count_ = std::max(0, count_ - static_cast<int>(idle.size()));
     }
-    for (auto& connection : idle)
-      connection->Abort();
+    for (auto& item : idle)
+      item.connection->Abort();
     if (!idle.empty())
       Trace("pool %d flushed %zu idle connection(s)", index_, idle.size());
   }
 
   void Shutdown()
   {
-    std::vector<std::shared_ptr<NntpConnection>> idle;
+    std::vector<Pooled> idle;
+    std::vector<Pooled> standby;
     std::vector<std::shared_ptr<NntpConnection>> active;
-    std::vector<std::shared_ptr<NntpConnection>> standby;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       dead_.store(true);
@@ -487,12 +499,12 @@ public:
     }
     Trace("pool %d shutdown, %zu idle, %zu active, %zu standby", index_, idle.size(),
           active.size(), standby.size());
-    for (auto& connection : idle)
-      connection->Abort();
+    for (auto& item : idle)
+      item.connection->Abort();
     for (auto& connection : active)
       connection->Abort();
-    for (auto& connection : standby)
-      connection->Abort();
+    for (auto& item : standby)
+      item.connection->Abort();
     Trace("pool %d shutdown done", index_);
   }
 
@@ -500,6 +512,29 @@ public:
   const int index_;
 
 private:
+  // A pooled connection and the moment it last carried traffic (or was opened).
+  // NNTP servers drop sockets left idle for long; reusing one of those costs a
+  // failed fetch plus the 200 ms pause before the reconnect, so stale entries
+  // are dropped here and the caller opens a fresh connection instead.
+  struct Pooled
+  {
+    std::shared_ptr<NntpConnection> connection;
+    std::chrono::steady_clock::time_point since;
+  };
+
+  static constexpr int kMaxPooledAgeSeconds = 40;
+
+  bool StaleLocked(const Pooled& item, std::chrono::steady_clock::time_point now)
+  {
+    if (!item.connection)
+      return true;
+    if (now - item.since <= std::chrono::seconds(kMaxPooledAgeSeconds))
+      return false;
+    count_ = std::max(0, count_ - 1);
+    item.connection->Abort();
+    return true;
+  }
+
   void EraseActive(NntpConnection* connection)
   {
     active_.erase(std::remove_if(active_.begin(), active_.end(),
@@ -518,9 +553,9 @@ private:
   }
 
   std::mutex mutex_;
-  std::vector<std::shared_ptr<NntpConnection>> idle_;
+  std::vector<Pooled> idle_;
   std::vector<std::shared_ptr<NntpConnection>> active_;
-  std::vector<std::shared_ptr<NntpConnection>> standby_;
+  std::vector<Pooled> standby_;
   int count_ = 0;
   int limit_;
   int reserve_ = 0;

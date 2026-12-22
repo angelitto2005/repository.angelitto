@@ -526,9 +526,10 @@ def _cleanup(reason):
     if _CLEANUP_DONE[0]:
         return
     _CLEANUP_DONE[0] = True
+    stop()
     try:
         running = [thread for thread in threading.enumerate()
-                   if thread is not threading.current_thread()]
+                   if thread is not threading.current_thread() and thread.is_alive()]
         alive = [thread.name for thread in running if not thread.daemon]
         daemons = len(running) - len(alive)
         # every one of them, with its id: the log then names the thread Kodi waits for
@@ -537,7 +538,6 @@ def _cleanup(reason):
                   for thread in running]
     except Exception:
         alive, daemons, detail = [], 0, []
-    stop()
     _log('cleanup (%s) - non-daemon threads left: %s (%d daemon threads still winding down)'
          % (reason, ', '.join(sorted(alive)) or 'none', daemons))
     if detail:
