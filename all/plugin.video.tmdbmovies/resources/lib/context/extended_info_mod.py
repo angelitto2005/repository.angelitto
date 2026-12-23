@@ -362,6 +362,18 @@ _YT_SEARCH_CACHE = {}
 _YT_SEARCH_TTL = 604800
 
 
+def _yt_thumb_16x9(video_id):
+    """Thumbnail YouTube 16:9 (320x180), fara dungi negre.
+
+    Innertube intoarce hqdefault.jpg (480x360, 4:3) cu benzi negre sus/jos, care in
+    tile-ul 320x200 se vad ca doua dungi; mqdefault.jpg e 16:9 curat si umple tile-ul.
+    """
+    vid = (video_id or '').strip()
+    if not vid:
+        return ''
+    return f"https://img.youtube.com/vi/{vid}/mqdefault.jpg"
+
+
 def _yt_cache_get(query):
     try:
         hit = _YT_SEARCH_CACHE.get(query)
@@ -511,7 +523,7 @@ def search_youtube_innertube(query, max_results=25, sort=None):
                         views, published = [x.strip() for x in det.split('\u00b7', 1)]
                     th = vd.get('thumbnail') or {}
                     srcs = th.get('image', {}).get('sources') or []
-                    thumb = srcs[0].get('url') if srcs else ''
+                    thumb = _yt_thumb_16x9(vid) or (srcs[0].get('url') if srcs else '')
                     cvm_title = vt if isinstance(vt, str) else ''
                     if push({'id': vid, 'title': vt, 'channel': md.get('byline') or '',
                              'views_text': det, 'views': views, 'published': published,
@@ -1067,6 +1079,18 @@ def _recap_publish_date(video_id):
     return date_str
 
 
+def _recap_fix_thumbs(items):
+    """Forta thumbnail 16:9 pe recap-urile din cache (cache-ul vechi avea hqdefault 4:3)."""
+    for it in items or []:
+        try:
+            t = _yt_thumb_16x9(it.get('key'))
+            if t:
+                it['thumb'] = t
+        except Exception:
+            pass
+    return items
+
+
 def get_season_recaps(tv_id, show_name, season_num, air_date="", max_items=5):
     """Pana la 5 recap-uri YouTube pentru sezoanele de dinaintea celui selectat.
 
@@ -1090,13 +1114,14 @@ def get_season_recaps(tv_id, show_name, season_num, air_date="", max_items=5):
     try:
         hit = _RECAP_CACHE.get(cache_key)
         if hit and time.time() - hit[0] < _RECAP_TTL:
-            return hit[1]
+            return _recap_fix_thumbs(hit[1])
     except Exception:
         pass
     try:
         from resources.lib.core.cache import MainCache
         cached = MainCache().get(cache_key)
         if cached is not None:
+            cached = _recap_fix_thumbs(cached)
             _RECAP_CACHE[cache_key] = (time.time(), cached)
             return cached
     except Exception:
@@ -1200,7 +1225,7 @@ def get_season_recaps(tv_id, show_name, season_num, air_date="", max_items=5):
             "key": it.get("id"),
             "type": "Recap",
             "official": bool(ch and any(n and n.lower() in ch.lower() for n in networks)),
-            "thumb": it.get("thumb") or f"https://img.youtube.com/vi/{it.get('id')}/mqdefault.jpg",
+            "thumb": _yt_thumb_16x9(it.get("id")) or it.get("thumb") or "",
             "published_at": cand.get("pub") or "",
             "lang": "en",
             "source": "youtube",
@@ -1662,7 +1687,7 @@ class SeasonInfo(xbmcgui.WindowXMLDialog):
                     'key': video_id,
                     'type': 'Trailer' if is_trailer else 'Clip',
                     'official': is_trailer,
-                    'thumb': snippet.get('thumbnails', {}).get('high', {}).get('url', ''),
+                    'thumb': _yt_thumb_16x9(video_id),
                     'published_at': snippet.get('publishedAt', ''),
                     'source': 'youtube'
                 })
@@ -1867,7 +1892,7 @@ class SeasonInfo(xbmcgui.WindowXMLDialog):
                 meta = " • ".join([x for x in (views, dur) if x])
                 li = xbmcgui.ListItem(label)
                 li.setLabel2(" • ".join([x for x in (meta, channel) if x]))
-                icon = v.get('thumb') or f"https://img.youtube.com/vi/{v.get('key')}/mqdefault.jpg"
+                icon = _yt_thumb_16x9(v.get('key')) or v.get('thumb') or 'DefaultVideo.png'
                 li.setArt({'thumb': icon, 'icon': icon})
                 li.setProperty('youtube_id', v.get('key') or '')
                 li.setProperty('video_source_badge', BADGE_YOUTUBE)
@@ -2526,7 +2551,7 @@ class ExtendedInfo(xbmcgui.WindowXMLDialog):
                     'key': video_id,
                     'type': 'Trailer' if is_trailer else 'Clip',
                     'official': is_trailer,
-                    'thumb': snippet.get('thumbnails', {}).get('high', {}).get('url', ''),
+                    'thumb': _yt_thumb_16x9(video_id),
                     'published_at': snippet.get('publishedAt', ''),
                     'source': 'youtube'
                 })
@@ -3298,8 +3323,7 @@ class ActorInfo(xbmcgui.WindowXMLDialog):
                     label2 = f"{v_type}"
                     if date_str: label2 += f" • {date_str}"
                     
-                    icon = snippet.get('thumbnails', {}).get('high', {}).get('url', '')
-                    if not icon: icon = f"https://img.youtube.com/vi/{video_id}/mqdefault.jpg"
+                    icon = _yt_thumb_16x9(video_id) or snippet.get('thumbnails', {}).get('high', {}).get('url', '')
                     
                     li = xbmcgui.ListItem(title)
                     li.setLabel2(label2)

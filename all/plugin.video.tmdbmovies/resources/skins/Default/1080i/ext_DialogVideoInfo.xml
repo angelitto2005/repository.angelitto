@@ -1211,7 +1211,7 @@
 					<!-- Season recap (seasons before the selected one, YouTube) -->
 					<control type="group">
 						<visible>Integer.IsGreater(Container(1160).NumItems,0)</visible>
-						<height>420</height>
+						<height>448</height>
 						<control type="label">
 							<posx>25</posx>
 							<posy>6</posy>
