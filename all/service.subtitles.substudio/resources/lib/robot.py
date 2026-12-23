@@ -4,6 +4,12 @@ import os, sys, re, json, time
 import urllib.parse, urllib.request, urllib.error
 import threading
 
+try:
+    from utils import repair_mojibake
+except Exception:
+    def repair_mojibake(text):
+        return text.lstrip('\ufeff') if isinstance(text, str) else text
+
 # ═══════════════════════════════════════════════════════════════════
 #  CONFIGURATION
 # ═══════════════════════════════════════════════════════════════════
@@ -118,8 +124,9 @@ def _reset_blocked():
 # ═══════════════════════════════════════════════════════════════════
 def parse_srt(content):
     if isinstance(content, bytes):
-        content = content.decode('utf-8', errors='replace')
+        content = content.decode('utf-8-sig', errors='replace')
 
+    content = repair_mojibake(content)
     content = content.replace('\r\n', '\n').replace('\r', '\n').replace('\x00', '')
     if content.startswith('\ufeff'):
         content = content[1:]
@@ -374,8 +381,8 @@ Ugh, Uh, Uhh, Uhm, Um, Umm, Whew, Whoa, Wow, Yikes.
 #  GEMINI API CALL (Adapted for Kodi, emulates google.genai)
 # ═══════════════════════════════════════════════════════════════════
 def translate_gemini(texts_dict, target_lang, api_key, model_name, timeout=API_TIMEOUT, thinking_level=None, temperature=None):
-    # 3.0 models require the v1alpha endpoint. The rest work on v1beta.
-    api_version = "v1alpha" if "gemini-3" in model_name else "v1beta"
+    # All current models (including gemini-3-flash-preview and gemini-helium) work on v1beta.
+    api_version = "v1beta"
     url = (
         f"https://generativelanguage.googleapis.com/{api_version}/models/"
         f"{model_name}:generateContent?key={api_key}"
@@ -400,11 +407,15 @@ def translate_gemini(texts_dict, target_lang, api_key, model_name, timeout=API_T
         }
     }
 
-    # If the model is Gemini 3 and we have thinking_level, add it to generationConfig
-    is_gemini_3 = any(ver in model_name for ver in ["3.0", "3.5", "gemini-3"])
-    if is_gemini_3 and thinking_level:
+    # Add thinkingLevel for all models that support thinking_level (Gemini 3.x/4.x + Helium)
+    model_name_l = model_name.lower()
+    supports_thinking_level = model_name_l.startswith(("gemini-3", "gemini-4")) or model_name_l == "gemini-helium"
+    if supports_thinking_level and thinking_level:
+        level = str(thinking_level).lower()
+        if level == "xhigh" and model_name_l != "gemini-helium":
+            level = "high"
         generation_config["thinkingConfig"] = {
-            "thinkingLevel": thinking_level.upper()
+            "thinkingLevel": level.upper()
         }
 
     payload = {
@@ -1386,7 +1397,8 @@ def _write_and_activate(output_path, all_chunks, target_lang="ro", activate=True
         except Exception as e:
             _log_error(f"Error adjusting durations: {e}")
 
-    raw_bytes = b'\xef\xbb\xbf' + srt_content.encode('utf-8')
+    srt_content = repair_mojibake(srt_content)
+    raw_bytes = srt_content.encode('utf-8')
 
     try:
         fh = xbmcvfs.File(output_path, 'wb')
@@ -1574,7 +1586,7 @@ def run_translation(sub_addon_id, mode="fast"):
     try:
         # Read the thinking level setting from Kodi
         thinking_idx = _addon.getSettingInt('gemini_thinking_level')
-        thinking_levels = ["minimal", "low", "medium", "high"]
+        thinking_levels = ["minimal", "low", "medium", "high", "xhigh"]
         selected_thinking_level = thinking_levels[thinking_idx] if 0 <= thinking_idx < len(thinking_levels) else "medium"
     except Exception:
         selected_thinking_level = "medium"
@@ -1637,6 +1649,24 @@ def run_translation(sub_addon_id, mode="fast"):
             NEXT_BATCH_SIZE = 300
             
         _log_info(f"SLOW mode (Flash 3.6) activated: First batch={FIRST_BATCH_SIZE}, Next={NEXT_BATCH_SIZE}, Temperature={temperature}.")
+
+    elif robot_idx == 7:
+        # --- OPTION: Gemini Slow (Helium) ---
+        MODEL_PREFERAT = ["gemini-helium"]
+        FIRST_BATCH_MODEL = "gemini-helium"
+        FIRST_BATCH_TIMEOUT = 300
+        FIRST_BATCH_SIZE = 200
+
+        try:
+            slow_idx = _addon.getSettingInt('gemini_slow_batch')
+            if slow_idx == 0: NEXT_BATCH_SIZE = 300
+            elif slow_idx == 1: NEXT_BATCH_SIZE = 400
+            elif slow_idx == 2: NEXT_BATCH_SIZE = 500
+            else: NEXT_BATCH_SIZE = 300
+        except Exception:
+            NEXT_BATCH_SIZE = 300
+
+        _log_info(f"SLOW mode (Helium) activated: First batch={FIRST_BATCH_SIZE}, Next={NEXT_BATCH_SIZE}, Temperature={temperature}.")
 
     elif robot_idx == 6 or mode == "slow":
         # --- OPTION: Gemini Slow (Flash 3.7) ---
@@ -1824,6 +1854,8 @@ def run_translation(sub_addon_id, mode="fast"):
         suffix = "(3.6)"
     elif robot_idx == 6:
         suffix = "(3.7)"
+    elif robot_idx == 7:
+        suffix = "(helium)"
     else:
         suffix = ""
     output_name = _make_output_name(original_name, target_lang, suffix)

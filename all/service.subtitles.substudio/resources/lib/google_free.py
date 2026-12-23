@@ -1,0 +1,552 @@
+# -*- coding: utf-8 -*-
+import xbmc, xbmcgui, xbmcvfs, xbmcaddon
+import os, re, json, time
+import urllib.parse, urllib.request, urllib.error
+
+try:
+    from utils import repair_mojibake
+except Exception:
+    def repair_mojibake(text):
+        return text.lstrip('\ufeff') if isinstance(text, str) else text
+
+try:
+    import robot as _robot
+except Exception:
+    _robot = None
+
+ADDON_NAME = '[B][COLOR FFB048B5]Sub[/COLOR][COLOR FF00BFFF]Studio[/COLOR][/B]'
+
+GOOGLE_ENDPOINT = 'https://translate.googleapis.com/translate_a/t'
+GOOGLE_CLIENT = 'dict-chrome-ex'
+REQUEST_TIMEOUT = 35
+MAX_RETRIES = 3              # transient network / 5xx retries
+REQUEST_DELAY = 12.0         # 12s pause between batches: ~5 requests/minute max
+MAX_BATCH_CHARS = 12000      # safe per-request text budget (multiple q params)
+MAX_BATCH_SEGMENTS = 120     # max subtitle blocks per request
+MAX_BATCH_ENCODED_BYTES = 30000  # encoded POST body budget (tested well above this)
+BALANCE_LIMIT = 42
+
+# Google's anonymous endpoint returns HTTP 429 ("unusual traffic"/CAPTCHA)
+# when requests are too fast. Stop sending traffic during these cooldowns.
+# Google says the block clears "after those requests stop"; in practice it can
+# last minutes to hours, so start high and never hammer it.
+RATE_LIMIT_COOLDOWNS = (300, 600, 1200, 2400, 3600, 3600, 3600, 3600)
+
+_last_request_time = 0.0
+_current_request_delay = REQUEST_DELAY
+_status_callback = None
+
+
+def _log(msg, level=None):
+    try:
+        if level is None:
+            level = xbmc.LOGINFO
+        xbmc.log(f"GOOGLE FREE: {msg}", level)
+    except Exception:
+        pass
+
+
+def _get_addon_icon():
+    try:
+        return os.path.join(xbmcaddon.Addon().getAddonInfo('path'), 'icon.png')
+    except Exception:
+        return ''
+
+
+def _notify(msg, duration=4000, error=False):
+    try:
+        icon = _get_addon_icon()
+        if not icon:
+            icon = xbmcgui.NOTIFICATION_ERROR if error else xbmcgui.NOTIFICATION_INFO
+        xbmcgui.Dialog().notification(ADDON_NAME, msg, icon, duration)
+    except Exception:
+        pass
+
+
+def _player_has_media():
+    try:
+        return bool(xbmc.getCondVisibility('Player.HasMedia') or xbmc.getCondVisibility('Player.Paused'))
+    except Exception:
+        return False
+
+
+def _status(message):
+    callback = _status_callback
+    if callback is not None:
+        try:
+            callback(message)
+        except Exception:
+            pass
+
+
+def _wait_with_status(seconds, reason):
+    """Sleep in 1s steps; stop early if the player/media is closed."""
+    remaining = int(max(0, seconds))
+    while remaining > 0:
+        if not _player_has_media():
+            return False
+        _status(f'{reason} - {remaining}s')
+        try:
+            time.sleep(1)
+        except Exception:
+            return False
+        remaining -= 1
+    return _player_has_media()
+
+
+def _make_batches(segments):
+    batches = []
+    current = []
+    current_chars = 0
+    current_bytes = 0
+    for idx, text in enumerate(segments):
+        cost_chars = len(text)
+        cost_bytes = len(urllib.parse.quote_plus(text).encode('ascii')) + 2  # q=
+        if current and (
+            len(current) >= MAX_BATCH_SEGMENTS
+            or current_chars + cost_chars > MAX_BATCH_CHARS
+            or current_bytes + cost_bytes > MAX_BATCH_ENCODED_BYTES
+        ):
+            batches.append(current)
+            current = []
+            current_chars = 0
+            current_bytes = 0
+        current.append(idx)
+        current_chars += cost_chars
+        current_bytes += cost_bytes
+    if current:
+        batches.append(current)
+    return batches
+
+
+def _parse_batch_response(data, expected_count):
+    if not isinstance(data, list) or len(data) != expected_count:
+        return None
+    results = []
+    for item in data:
+        if isinstance(item, str):
+            value = item
+        elif isinstance(item, list) and item and isinstance(item[0], str):
+            value = item[0]
+        else:
+            return None
+        results.append(value)
+    return results
+
+
+def _request_google_batch(texts, target_lang):
+    global _last_request_time, _current_request_delay
+    if not texts:
+        return []
+    if not any(t and t.strip() for t in texts):
+        return list(texts)
+
+    query = urllib.parse.urlencode({
+        'client': GOOGLE_CLIENT,
+        'sl': 'auto',
+        'tl': target_lang,
+    })
+    url = f'{GOOGLE_ENDPOINT}?{query}'
+    body = urllib.parse.urlencode([('q', text) for text in texts]).encode('utf-8')
+
+    rate_round = 0
+    transient_round = 0
+    invalid_round = 0
+
+    while True:
+        if not _player_has_media():
+            return None
+
+        wait = _current_request_delay - (time.time() - _last_request_time)
+        if wait > 0:
+            if not _wait_with_status(wait, 'Google Translate: pauză'):
+                return None
+
+        if not _player_has_media():
+            return None
+
+        try:
+            req = urllib.request.Request(
+                url,
+                data=body,
+                headers={
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+                    'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8',
+                    'Accept': 'application/json',
+                },
+                method='POST',
+            )
+            with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
+                raw = resp.read().decode('utf-8', errors='replace')
+            _last_request_time = time.time()
+
+            data = json.loads(raw)
+            parsed = _parse_batch_response(data, len(texts))
+            if parsed is None or any(not value or not value.strip() for value in parsed):
+                invalid_round += 1
+                if invalid_round <= 1:
+                    _log("Unexpected Google response; retrying batch once.", xbmc.LOGWARNING)
+                    if not _wait_with_status(2, 'Google Translate: răspuns invalid'):
+                        return None
+                    continue
+                _log("Unexpected Google response after retry.", xbmc.LOGERROR)
+                return None
+            return [value.strip() for value in parsed]
+
+        except urllib.error.HTTPError as e:
+            _last_request_time = time.time()
+
+            if e.code in (403, 429):
+                # Anti-bot / "unusual traffic" page. Stop sending requests for
+                # a long enough cooldown, then continue instead of aborting.
+                if rate_round >= len(RATE_LIMIT_COOLDOWNS):
+                    _log(f"HTTP {e.code}; all cooldown rounds exhausted.", xbmc.LOGERROR)
+                    return None
+                cooldown = RATE_LIMIT_COOLDOWNS[rate_round]
+                rate_round += 1
+                # After a limit hit, stay slower for the rest of the run.
+                _current_request_delay = min(15.0, max(6.0, _current_request_delay + 3.0))
+                _log(
+                    f"HTTP {e.code} (temporary Google limit); waiting {cooldown}s "
+                    f"({rate_round}/{len(RATE_LIMIT_COOLDOWNS)})",
+                    xbmc.LOGWARNING
+                )
+                if not _wait_with_status(cooldown, f'Google limită temporară (HTTP {e.code})'):
+                    return None
+                continue
+
+            if e.code in (500, 502, 503, 504):
+                transient_round += 1
+                if transient_round > MAX_RETRIES:
+                    _log(f"HTTP {e.code}; transient retries exhausted.", xbmc.LOGERROR)
+                    return None
+                wait_s = 5 * transient_round
+                _log(f"HTTP {e.code}; retry {transient_round}/{MAX_RETRIES} in {wait_s}s", xbmc.LOGWARNING)
+                if not _wait_with_status(wait_s, f'Google Translate: eroare {e.code}'):
+                    return None
+                continue
+
+            _log(f"HTTP {e.code} from Google Translate", xbmc.LOGERROR)
+            return None
+
+        except Exception as e:
+            _last_request_time = time.time()
+            transient_round += 1
+            if transient_round > MAX_RETRIES:
+                _log(f"Request error ({type(e).__name__}): {e}; retries exhausted.", xbmc.LOGERROR)
+                return None
+            wait_s = 2 * transient_round
+            _log(
+                f"Request error ({type(e).__name__}): {e}; "
+                f"retry {transient_round}/{MAX_RETRIES} in {wait_s}s",
+                xbmc.LOGWARNING
+            )
+            if not _wait_with_status(wait_s, 'Google Translate: reîncerc...'):
+                return None
+
+
+def _translate_texts(texts, target_lang):
+    if not texts:
+        return []
+    return _request_google_batch(texts, target_lang)
+
+
+def _parse_srt(content):
+    content = content.replace('\r\n', '\n').replace('\r', '\n').replace('\x00', '')
+    pattern = re.compile(
+        r'(\d+)\n'
+        r'(\d{2}:\d{2}:\d{2},\d{3}\s*-->\s*\d{2}:\d{2}:\d{2},\d{3})\n'
+        r'(.*?)(?=\n\n|\Z)',
+        re.DOTALL,
+    )
+    blocks = []
+    for bid, timing, text in pattern.findall(content.strip()):
+        text = re.sub(r'\{.*?\}', '', text).strip()
+        if text:
+            blocks.append([bid.strip(), timing.strip(), text])
+    return blocks
+
+
+def _prepare_source_text(text):
+    """Light source cleanup (same rules as the Gemini robot); never returns empty."""
+    original = text.strip()
+    if _robot is not None:
+        try:
+            cleaned = _robot._clean_hi_text(original)
+            cleaned = _robot._clean_interjections(cleaned, is_translated=False)
+            if cleaned and cleaned.strip():
+                return cleaned.strip()
+        except Exception:
+            pass
+    return original
+
+
+def _prepare_translation_text(text):
+    # <br/> keeps line breaks inside a subtitle block intact through Google Translate.
+    return text.replace('\n', '<br/>')
+
+
+def _postprocess_translation(original_text, translated_text):
+    raw = re.sub(r'<br\s*/?>', '\n', translated_text or '', flags=re.IGNORECASE).strip()
+    if not raw:
+        return original_text
+
+    tr = raw
+    if _robot is not None:
+        try:
+            tr = _robot._clean_hi_text(tr)
+            tr = _robot._clean_interjections(tr, is_translated=True)
+        except Exception:
+            tr = raw
+
+    if not tr or not tr.strip():
+        return _balance_block(raw)
+
+    if _robot is not None:
+        try:
+            tr = _robot._post_process_text(tr)
+            tr = _robot._restore_formatting(original_text, tr)
+        except Exception:
+            pass
+
+    tr = _balance_block(tr)
+    return tr if tr.strip() else _balance_block(raw)
+
+
+def _balance_block(text, limit=BALANCE_LIMIT):
+    lines = [line.strip() for line in text.split('\n') if line.strip()]
+    if len(lines) == 1 and len(lines[0]) > limit:
+        words = lines[0].split()
+        if len(words) > 1:
+            best = None
+            for i in range(1, len(words)):
+                first = ' '.join(words[:i])
+                second = ' '.join(words[i:])
+                if len(first) <= limit and len(second) <= limit:
+                    score = abs(len(first) - len(second))
+                    if best is None or score < best[0]:
+                        best = (score, first, second)
+            if best:
+                return best[1] + '\n' + best[2]
+    return '\n'.join(lines)
+
+
+def _build_srt(blocks, translated_texts):
+    parts = []
+    for i, (bid, timing, original_text) in enumerate(blocks):
+        text = translated_texts[i] if i < len(translated_texts) and translated_texts[i] else original_text
+        parts.append(f"{bid}\n{timing}\n{text}\n")
+    return '\n'.join(parts)
+
+
+def _write_output(output_path, srt_content, target_lang, activate=True, is_final=False):
+    if _robot is not None:
+        try:
+            # Google Translate must keep the original SRT timings exactly.
+            # robot._write_and_activate(is_final=True) would rewrite durations/gaps,
+            # so we always call it with is_final=False here.
+            return _robot._write_and_activate(
+                output_path, [srt_content], target_lang,
+                activate=activate, is_final=False
+            )
+        except Exception as e:
+            _log(f"robot write helper failed: {e}", xbmc.LOGWARNING)
+
+    try:
+        raw = srt_content.encode('utf-8')
+        fh = xbmcvfs.File(output_path, 'wb')
+        fh.write(raw)
+        fh.close()
+        if activate:
+            try:
+                temp_dir = xbmcvfs.translatePath('special://temp/substudio_subs/')
+                if not xbmcvfs.exists(temp_dir):
+                    xbmcvfs.mkdirs(temp_dir)
+                temp_sub = os.path.join(temp_dir, f"google_{int(time.time())}.srt")
+                ft = xbmcvfs.File(temp_sub, 'wb')
+                ft.write(raw)
+                ft.close()
+                xbmc.Player().setSubtitles(temp_sub)
+            except Exception:
+                pass
+        return True
+    except Exception as e:
+        _log(f"Write error: {e}", xbmc.LOGERROR)
+        return False
+
+
+def run_translation(sub_addon_id):
+    global _status_callback, _current_request_delay, _last_request_time
+    try:
+        _addon = xbmcaddon.Addon(sub_addon_id)
+    except Exception as e:
+        _log(f"Cannot access addon {sub_addon_id}: {e}", xbmc.LOGERROR)
+        return
+
+    if _addon.getSetting('robot_activat') != 'true':
+        return
+
+    _current_request_delay = REQUEST_DELAY
+    _last_request_time = 0.0
+
+    langs = ["ro", "en", "es", "fr", "de", "it", "hu", "pt", "ru", "tr",
+             "bg", "el", "pl", "cs", "nl", "id", "ar"]
+    try:
+        target_lang = langs[_addon.getSettingInt('subs_languages')]
+    except Exception:
+        target_lang = "ro"
+
+    profile_path = xbmcvfs.translatePath('special://profile/addon_data/%s/' % sub_addon_id)
+    try:
+        res = xbmcvfs.listdir(profile_path)
+        files = res[1] if isinstance(res, tuple) else res
+    except Exception as e:
+        _log(f"listdir failed: {e}", xbmc.LOGERROR)
+        return
+
+    srt_files = [f for f in files if f.lower().endswith('.srt') and not f.startswith('robot_tradus')]
+    if not srt_files:
+        _notify('No SRT file to translate!', error=True)
+        return
+
+    original_name = srt_files[0]
+    sub_path = os.path.join(profile_path, original_name)
+
+    try:
+        fh = xbmcvfs.File(sub_path)
+        content = fh.read()
+        fh.close()
+        if isinstance(content, bytes):
+            content = content.decode('utf-8-sig', errors='replace')
+        content = repair_mojibake(content)
+    except Exception as e:
+        _log(f"Cannot read {original_name}: {e}", xbmc.LOGERROR)
+        _notify('Cannot read subtitle file!', error=True)
+        return
+
+    blocks = _parse_srt(content)
+    if not blocks:
+        _log("0 valid SRT blocks.", xbmc.LOGERROR)
+        _notify('Invalid SRT file (0 blocks)!', error=True)
+        return
+
+    block_texts = [text for _bid, _timing, text in blocks]
+    segments = [_prepare_translation_text(_prepare_source_text(text)) for text in block_texts]
+    if not segments:
+        _notify('No text to translate!', error=True)
+        return
+
+    base = re.sub(r'\.[a-z]{2,3}$', '', os.path.splitext(original_name)[0], flags=re.IGNORECASE)
+    output_name = f"{base}.(Google).{target_lang}.srt"
+    output_path = os.path.join(profile_path, output_name)
+    if xbmcvfs.exists(output_path):
+        try:
+            xbmcvfs.delete(output_path)
+        except Exception:
+            pass
+
+    batches = _make_batches(segments)
+    total = len(segments)
+    translated = list(block_texts)
+    processed = 0
+    completed = True
+    start_time = time.time()
+
+    _log(f"Translating {original_name} -> {output_name} | {len(blocks)} blocks, {len(batches)} batches")
+    _notify(
+        f'[B][COLOR orange]Google Translate[/COLOR][/B]: '
+        f'[B][COLOR yellow]{len(blocks)}[/COLOR][/B] blocks, '
+        f'[B][COLOR lime]{len(batches)}[/COLOR][/B] batches'
+    )
+
+    pDialog = xbmcgui.DialogProgressBG()
+    try:
+        pDialog.create(ADDON_NAME, f'Google Translate: 0/{total} blocks')
+    except Exception:
+        pDialog = None
+
+    if pDialog is not None:
+        def _update_status_dialog(message):
+            try:
+                pDialog.update(int(processed / total * 100), ADDON_NAME, message)
+            except Exception:
+                pass
+        _status_callback = _update_status_dialog
+
+    try:
+        for batch_no, batch_indices in enumerate(batches, 1):
+            if not _player_has_media():
+                _log("Player stopped; aborting Google Translate.", xbmc.LOGINFO)
+                completed = False
+                break
+
+            batch_texts = [segments[i] for i in batch_indices]
+            results = _translate_texts(batch_texts, target_lang)
+            if results is None:
+                _log(f"Batch {batch_no}/{len(batches)} failed (HTTP/limit).", xbmc.LOGERROR)
+                completed = False
+                break
+
+            for idx, translated_text in zip(batch_indices, results):
+                if translated_text:
+                    translated[idx] = _postprocess_translation(block_texts[idx], translated_text)
+
+            processed += len(batch_indices)
+            srt_now = _build_srt(blocks, translated)
+            _write_output(output_path, srt_now, target_lang, activate=True)
+            _log(f"Batch {batch_no}/{len(batches)} translated ({processed}/{total} blocks).")
+
+            if pDialog is not None:
+                try:
+                    pDialog.update(
+                        int(processed / total * 100),
+                        ADDON_NAME,
+                        f'Google Translate: {processed}/{total} blocks ({batch_no}/{len(batches)})'
+                    )
+                except Exception:
+                    pass
+
+            if batch_no < len(batches):
+                if not _wait_with_status(_current_request_delay, 'Google Translate: pauză'):
+                    completed = False
+                    break
+    except Exception as e:
+        _log(f"Critical error: {type(e).__name__}: {e}", xbmc.LOGERROR)
+        completed = False
+    finally:
+        _status_callback = None
+        if pDialog is not None:
+            try:
+                pDialog.close()
+            except Exception:
+                pass
+
+    elapsed = int(time.time() - start_time)
+    minutes = elapsed // 60
+    seconds = elapsed % 60
+    if completed and processed == total:
+        srt_final = _build_srt(blocks, translated)
+        _write_output(output_path, srt_final, target_lang, activate=True, is_final=True)
+        if _robot is not None:
+            try:
+                _robot._save_translation(output_path, output_name, sub_addon_id)
+            except Exception as e:
+                _log(f"Save translation error: {e}", xbmc.LOGWARNING)
+        _log(f"FINISHED - {len(blocks)} blocks in {elapsed}s", xbmc.LOGINFO)
+        _notify(
+            f'[B][COLOR lime]Google Translate finished![/COLOR][/B] '
+            f'[B][COLOR yellow]{total}[/COLOR][/B] blocks in '
+            f'[B][COLOR pink]{minutes}m{seconds}s[/COLOR][/B]',
+            duration=5000
+        )
+    elif processed > 0:
+        srt_partial = _build_srt(blocks, translated)
+        _write_output(output_path, srt_partial, target_lang, activate=True, is_final=True)
+        _notify(
+            f'[B][COLOR orange]Google Translate stopped[/COLOR][/B] '
+            f'[B][COLOR yellow]{processed}[/COLOR][/B]/[B]{total}[/B] blocks in '
+            f'[B][COLOR pink]{minutes}m{seconds}s[/COLOR][/B]',
+            duration=5000
+        )
+    else:
+        _notify('[B][COLOR red]Google Translate failed![/COLOR][/B] Try again later.', duration=5000)

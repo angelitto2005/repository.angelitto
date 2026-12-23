@@ -1,3 +1,15 @@
+[B][COLOR FF00BFFF]v1.0.45[/COLOR][/B]
+- Added Google Translate (Free, No API key) translation engine
+- Applies the same formatting cleanup as Gemini (dashes, italics, ♪ tags, interjections, line balancing)
+- Google Translate (Free, No API) is now the default engine on a fresh install
+- Removed Lingva: all public instances are dead (403/502/404/expired certificate)
+
+[B][COLOR FF00BFFF]v1.0.44[/COLOR][/B]
+- Added Gemini Helium (Slow)
+- SRT files are now saved as plain UTF-8 (without BOM)
+- Fixed mojibake characters in subtitles (e.g. â™ª -> ♪)
+- Gemini 3 Flash Preview now uses the v1beta endpoint
+
 [B][COLOR FF00BFFF]v1.0.43[/COLOR][/B]
 - New provider OSv3 (OpenSubtitles v3); Fast mode now races all 4 providers
 

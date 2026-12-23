@@ -50,16 +50,22 @@ lib_path = xbmcvfs.translatePath(
 if lib_path not in sys.path:
     sys.path.insert(0, lib_path)
 
-robot = None; robot2 = None; loader = None
+robot = None; google_free = None; loader = None
 try: import robot
 except Exception: pass
-try: import robot2
+try: import google_free
 except Exception: pass
 try: import loader
 except Exception: pass
 
 try: import utils
 except Exception: pass
+
+try:
+    from utils import repair_mojibake
+except Exception:
+    def repair_mojibake(text):
+        return text.lstrip('\ufeff') if isinstance(text, str) else text
 
 # ── HANDLE — protected against RunScript ───────────────────────────
 try:
@@ -1105,7 +1111,7 @@ def download(params):
                 return
 
         if needs_translation and robot_on:
-            if robot_idx in [1, 2, 3, 4, 5, 6]: 
+            if robot_idx in [1, 2, 3, 4, 5, 6, 7]: 
                 keys = [__addon__.getSetting(f'api_key_{i}').strip() for i in range(1, 6)]
                 if not any(keys):
                     xbmcgui.Dialog().notification(ADDON_NAME, 'Missing Gemini keys! Add them in settings.', xbmcgui.NOTIFICATION_ERROR, 5000)
@@ -1115,20 +1121,20 @@ def download(params):
                 # --- SPECIAL LOG ADDED AT YOUR REQUEST FOR GEMINI THINKING ---
                 try:
                     t_idx = __addon__.getSettingInt('gemini_thinking_level')
-                    t_map = {0: "Minimal", 1: "Low", 2: "Medium", 3: "High"}
+                    t_map = {0: "Minimal", 1: "Low", 2: "Medium", 3: "High", 4: "XHigh"}
                     
                     b_idx = __addon__.getSettingInt('gemini_slow_batch')
                     b_map = {0: "300", 1: "400", 2: "500"}
                     
-                    ROBOT_NAMES = {1: "Fast (Lite 3.1/2.5)", 2: "Fast (Lite 3.5)", 3: "Slow (Flash 3.0)", 4: "Slow (Flash 3.5)", 5: "Slow (Flash 3.6)", 6: "Slow (Flash 3.7)"}
+                    ROBOT_NAMES = {1: "Fast (Lite 3.1/2.5)", 2: "Fast (Lite 3.5)", 3: "Slow (Flash 3.0)", 4: "Slow (Flash 3.5)", 5: "Slow (Flash 3.6)", 6: "Slow (Flash 3.7)", 7: "Slow (Helium)"}
                     _log_debug(f"[TRANSLATION INFO] Translation with Gemini Robot starting: {ROBOT_NAMES.get(robot_idx, f'Index {robot_idx}')}.")
-                    if robot_idx in [2, 3, 4, 5, 6]: # Gemini Slow/Lite thinking models
+                    if robot_idx in [2, 3, 4, 5, 6, 7]: # Gemini Slow/Lite thinking models
                         _log_debug(f"[TRANSLATION INFO] Thinking Level: {t_map.get(t_idx, 'Unknown')} | Batches: {b_map.get(b_idx, 'Unknown')} lines")
                 except Exception as ex_log:
                     _log_debug(f"[TRANSLATION INFO] Error displaying Gemini settings log: {ex_log}")
                 # ------------------------------------------------------------------
 
-            # Index 0 = Lingva (No API) -> Passes without verification
+            # Index 0 = Google Translate (Free) -> Passes without verification
 
         api_filename = params.get('api_filename') or 'subtitle'
         if api_filename.lower().endswith('.srt'):
@@ -1187,8 +1193,8 @@ def download(params):
                     try: text = r.content.decode('iso-8859-2')
                     except UnicodeDecodeError: text = r.content.decode('utf-8', errors='replace')
 
-            text = text.lstrip('\ufeff')
-            utf8_content = b'\xef\xbb\xbf' + text.encode('utf-8')
+            text = repair_mojibake(text).lstrip('\ufeff')
+            utf8_content = text.encode('utf-8')
 
             try:
                 fh = xbmcvfs.File(dest_path, 'wb')
@@ -1226,10 +1232,13 @@ def download(params):
                 # IMPORTANT: Calls to robots strictly in XML order!
                 if robot_idx in [1, 2] and robot is not None: # Gemini Fast (Lite / Lite 3.5)
                     _spawn_translation_thread(robot.run_translation, {'sub_addon_id': __id__, 'mode': 'fast'}, safe_name)
-                elif robot_idx in [3, 4, 5, 6] and robot is not None: # Gemini Slow (Flash 3.0 / 3.5 / 3.6 / 3.7)
+                elif robot_idx in [3, 4, 5, 6, 7] and robot is not None: # Gemini Slow (Flash 3.0 / 3.5 / 3.6 / 3.7 / Helium)
                     _spawn_translation_thread(robot.run_translation, {'sub_addon_id': __id__, 'mode': 'slow'}, safe_name)
-                elif robot_idx == 0 and robot2 is not None: # Lingva
-                    _spawn_translation_thread(robot2.run_translation, {'sub_addon_id': __id__}, safe_name)
+                elif robot_idx in (0, 8): # Google Translate (Free, No API); 8 = old saved value
+                    if google_free is not None:
+                        _spawn_translation_thread(google_free.run_translation, {'sub_addon_id': __id__}, safe_name)
+                    else:
+                        xbmcgui.Dialog().notification(ADDON_NAME, 'Google Translate module is unavailable!', ADDON_ICON, 5000)
                 else:
                     # Safety fallback to Gemini
                     if robot is not None:
@@ -1260,8 +1269,17 @@ def _cleanup_orphaned_settings():
         # 1. Migrate the old folder
         if utils is not None:
             utils.migrate_saved_folder()
-            
-        # 2. Clean up orphaned settings (xml)
+
+        # 2. Migrate old engine index: Google moved from slot 8 to slot 0
+        #    (slot 0 used to be Lingva, which no longer exists)
+        try:
+            if __addon__.getSettingInt('robot_selectat') == 8:
+                __addon__.setSetting('robot_selectat', '0')
+                _log_debug("robot_selectat migrated: 8 -> 0 (Google Translate)")
+        except Exception:
+            pass
+
+        # 3. Clean up orphaned settings (xml)
         addon_dir = xbmcvfs.translatePath(__addon__.getAddonInfo('path'))
         addon_settings_path = os.path.join(addon_dir, 'resources', 'settings.xml')
         if not xbmcvfs.exists(addon_settings_path):
