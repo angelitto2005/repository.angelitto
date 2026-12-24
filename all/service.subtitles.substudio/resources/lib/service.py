@@ -50,8 +50,8 @@ lib_path = xbmcvfs.translatePath(
 if lib_path not in sys.path:
     sys.path.insert(0, lib_path)
 
-robot = None; google_free = None; loader = None
-try: import robot
+gemini = None; google_free = None; loader = None
+try: import gemini
 except Exception: pass
 try: import google_free
 except Exception: pass
@@ -1091,7 +1091,7 @@ def download(params):
 
         robot_on = False
         robot_idx = 0
-        if robot is not None:
+        if gemini is not None:
             try: 
                 robot_on = __addon__.getSettingBool('robot_activat')
                 robot_idx = __addon__.getSettingInt('robot_selectat')
@@ -1216,10 +1216,13 @@ def download(params):
         xbmcplugin.addDirectoryItem(handle=HANDLE, url=temp_path, listitem=li, isFolder=False)
         xbmcplugin.endOfDirectory(HANDLE, succeeded=True)
 
+        activate_done = threading.Event()
+
         def force_activate(path):
             xbmc.sleep(800)
             try: xbmc.Player().setSubtitles(path)
             except Exception: pass
+            finally: activate_done.set()
 
         threading.Thread(target=force_activate, args=(temp_path,), daemon=True).start()
 
@@ -1230,19 +1233,35 @@ def download(params):
                 xbmcgui.Dialog().notification(ADDON_NAME, f'Translation [B][COLOR orange]{_get_lang_name(chosen_lang)}[/COLOR][/B] started...', ADDON_ICON, 3000)
                 
                 # IMPORTANT: Calls to robots strictly in XML order!
-                if robot_idx in [1, 2] and robot is not None: # Gemini Fast (Lite / Lite 3.5)
-                    _spawn_translation_thread(robot.run_translation, {'sub_addon_id': __id__, 'mode': 'fast'}, safe_name)
-                elif robot_idx in [3, 4, 5, 6, 7] and robot is not None: # Gemini Slow (Flash 3.0 / 3.5 / 3.6 / 3.7 / Helium)
-                    _spawn_translation_thread(robot.run_translation, {'sub_addon_id': __id__, 'mode': 'slow'}, safe_name)
+                if robot_idx in [1, 2] and gemini is not None: # Gemini Fast (Lite / Lite 3.5)
+                    _spawn_translation_thread(
+                        gemini.run_translation,
+                        {'sub_addon_id': __id__, 'mode': 'fast', 'source_activate_event': activate_done},
+                        safe_name
+                    )
+                elif robot_idx in [3, 4, 5, 6, 7] and gemini is not None: # Gemini Slow (Flash 3.0 / 3.5 / 3.6 / 3.7 / Helium)
+                    _spawn_translation_thread(
+                        gemini.run_translation,
+                        {'sub_addon_id': __id__, 'mode': 'slow', 'source_activate_event': activate_done},
+                        safe_name
+                    )
                 elif robot_idx in (0, 8): # Google Translate (Free, No API); 8 = old saved value
                     if google_free is not None:
-                        _spawn_translation_thread(google_free.run_translation, {'sub_addon_id': __id__}, safe_name)
+                        _spawn_translation_thread(
+                            google_free.run_translation,
+                            {'sub_addon_id': __id__, 'source_activate_event': activate_done},
+                            safe_name
+                        )
                     else:
                         xbmcgui.Dialog().notification(ADDON_NAME, 'Google Translate module is unavailable!', ADDON_ICON, 5000)
                 else:
                     # Safety fallback to Gemini
-                    if robot is not None:
-                        _spawn_translation_thread(robot.run_translation, {'sub_addon_id': __id__, 'mode': 'fast'}, safe_name)
+                    if gemini is not None:
+                        _spawn_translation_thread(
+                            gemini.run_translation,
+                            {'sub_addon_id': __id__, 'mode': 'fast', 'source_activate_event': activate_done},
+                            safe_name
+                        )
             else:
                 xbmcgui.Dialog().notification(ADDON_NAME, f'Subtitle [B][COLOR orange]{_get_lang_name(normalized_lcode)}[/COLOR][/B] activated. Robot stopped!', ADDON_ICON, 4000)
                 _log_debug(f"Language is OK ({l_code}), but robot setting is off, so no translation.")

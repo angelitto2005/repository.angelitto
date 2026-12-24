@@ -1377,7 +1377,7 @@ def adjust_srt_durations(srt_content):
 # ═══════════════════════════════════════════════════════════════════
 #  WRITE SRT + ACTIVATE
 # ═══════════════════════════════════════════════════════════════════
-def _write_and_activate(output_path, all_chunks, target_lang="ro", activate=True, is_final=False):
+def _write_and_activate(output_path, all_chunks, target_lang="ro", activate=True, is_final=False, activate_path=None):
     # CRITICAL KODI CRASH PROTECTION: Do nothing if the movie stopped
     if not _player_has_media():
         return False
@@ -1427,17 +1427,27 @@ def _write_and_activate(output_path, all_chunks, target_lang="ro", activate=True
                 if not xbmcvfs.exists(temp_dir):
                     xbmcvfs.mkdirs(temp_dir)
                     
-                import time
-                timestamp = int(time.time())
-                unique_robot_folder = os.path.join(temp_dir, f"robot_{timestamp}")
-                xbmcvfs.mkdirs(unique_robot_folder)
-                
-                temp_sub = os.path.join(unique_robot_folder, os.path.basename(output_path))
-                
-                f_temp = xbmcvfs.File(temp_sub, 'wb')
-                f_temp.write(raw_bytes)
-                f_temp.close()
-                
+                if activate_path:
+                    temp_sub = activate_path
+                    folder = os.path.dirname(temp_sub)
+                    if folder and not xbmcvfs.exists(folder):
+                        xbmcvfs.mkdirs(folder)
+                else:
+                    timestamp = int(time.time())
+                    unique_folder = os.path.join(temp_dir, f"gemini_{timestamp}")
+                    xbmcvfs.mkdirs(unique_folder)
+                    temp_sub = os.path.join(unique_folder, os.path.basename(output_path))
+
+                try:
+                    f_temp = xbmcvfs.File(temp_sub, 'wb')
+                    f_temp.write(raw_bytes)
+                    f_temp.close()
+                except Exception:
+                    with open(temp_sub, 'wb') as f_temp:
+                        f_temp.write(raw_bytes)
+
+                # Reusing the same path for every batch makes Kodi reload the
+                # updated SRT in place, without adding duplicate SRT entries.
                 xbmc.Player().setSubtitles(temp_sub)
                 _log_info("Translated subtitle activated in player.")
         except Exception as e:
@@ -1564,8 +1574,15 @@ def _save_translation(output_path, output_name, sub_addon_id):
 # ═══════════════════════════════════════════════════════════════════
 #  MAIN FUNCTION
 # ═══════════════════════════════════════════════════════════════════
-def run_translation(sub_addon_id, mode="fast"):
+def run_translation(sub_addon_id, mode="fast", source_activate_event=None):
     _reset_blocked()
+    # Wait for service.py's delayed activation of the original SRT so it
+    # cannot override the first translated batch in the player.
+    if source_activate_event is not None:
+        try:
+            source_activate_event.wait(2.0)
+        except Exception:
+            pass
 
     try:
         _addon = xbmcaddon.Addon(sub_addon_id)
@@ -1865,6 +1882,14 @@ def run_translation(sub_addon_id, mode="fast"):
     if xbmcvfs.exists(output_path):
         xbmcvfs.delete(output_path)
 
+    try:
+        temp_root = xbmcvfs.translatePath('special://temp/substudio_subs/')
+        active_sub_path = os.path.join(
+            temp_root, f"gemini_active_{int(time.time())}", output_name
+        )
+    except Exception:
+        active_sub_path = None
+
     _LANG_NAME = {"ro":"Romanian","en":"English","es":"Spanish","fr":"French","de":"German","it":"Italian","hu":"Hungarian","pt":"Portuguese","ru":"Russian","tr":"Turkish","bg":"Bulgarian","el":"Greek","pl":"Polish","cs":"Czech","nl":"Dutch","id":"Indonesian","ar":"Arabic"}
     _lang_display = _LANG_NAME.get(target_lang, target_lang.upper())
     _notify(f'[B][COLOR orange]{_lang_display}[/COLOR][/B]: [B][COLOR yellow]{total_lines}[/COLOR][/B] lines, '
@@ -1961,7 +1986,10 @@ def run_translation(sub_addon_id, mode="fast"):
 
                 # NEW: Activate subtitle on screen EVERY time a batch is translated
                 # This way, Kodi reloads the updated SRT file and text no longer disappears at minute 6.
-                ok = _write_and_activate(output_path, all_chunks, target_lang, activate=True)
+                ok = _write_and_activate(
+                    output_path, all_chunks, target_lang,
+                    activate=True, activate_path=active_sub_path
+                )
                 
                 _log_info(f"Batch {batch_idx+1}/{total_batches} translated successfully in {b_min}m {b_sec}s.")
 
@@ -1981,8 +2009,11 @@ def run_translation(sub_addon_id, mode="fast"):
                     
                 all_chunks.append(fallback)
                 is_last_batch = (batch_idx == total_batches - 1)
-                _write_and_activate(output_path, all_chunks, target_lang,
-                                    activate=not first_done or is_last_batch)
+                _write_and_activate(
+                    output_path, all_chunks, target_lang,
+                    activate=not first_done or is_last_batch,
+                    activate_path=active_sub_path
+                )
                 _log_warn(f"Batch {batch_idx+1} PERMANENTLY FAILED after {MAX_RETRIES} tries. {batch_size} empty lines were written.")
 
             pct = int((batch_idx + 1) / total_batches * 100)
@@ -2037,7 +2068,10 @@ def run_translation(sub_addon_id, mode="fast"):
 
     if completed > 0:
         # Re-write and activate with duration adjustment at the end (for everything that was translated)
-        _write_and_activate(output_path, all_chunks, target_lang, activate=True, is_final=True)
+        _write_and_activate(
+            output_path, all_chunks, target_lang,
+            activate=True, is_final=True, activate_path=active_sub_path
+        )
 
         msg = f'[B][COLOR lime]Complete![/COLOR][/B] [B]{completed}/{total_batches}[/B] in [B][COLOR pink]{minutes}m{seconds}s[/COLOR][/B]'
         if failed > 0:

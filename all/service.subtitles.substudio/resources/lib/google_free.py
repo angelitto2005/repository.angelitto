@@ -10,16 +10,17 @@ except Exception:
         return text.lstrip('\ufeff') if isinstance(text, str) else text
 
 try:
-    import robot as _robot
+    import gemini as _gemini
 except Exception:
-    _robot = None
+    _gemini = None
 
 ADDON_NAME = '[B][COLOR FFB048B5]Sub[/COLOR][COLOR FF00BFFF]Studio[/COLOR][/B]'
 
 GOOGLE_ENDPOINT = 'https://translate.googleapis.com/translate_a/t'
 GOOGLE_CLIENT = 'dict-chrome-ex'
 REQUEST_TIMEOUT = 35
-MAX_RETRIES = 3              # transient network / 5xx retries
+MAX_RETRIES = 5              # transient network / 5xx retries
+MAX_RESPONSE_RETRIES = 5     # malformed / partial (empty items) response retries
 REQUEST_DELAY = 12.0         # 12s pause between batches: ~5 requests/minute max
 MAX_BATCH_CHARS = 12000      # safe per-request text budget (multiple q params)
 MAX_BATCH_SEGMENTS = 120     # max subtitle blocks per request
@@ -119,19 +120,21 @@ def _make_batches(segments):
     return batches
 
 
+def _extract_response_value(item):
+    if isinstance(item, str):
+        return item
+    if isinstance(item, list) and item:
+        if isinstance(item[0], str):
+            return item[0]
+        if isinstance(item[0], list) and item[0] and isinstance(item[0][0], str):
+            return item[0][0]
+    return None
+
+
 def _parse_batch_response(data, expected_count):
     if not isinstance(data, list) or len(data) != expected_count:
         return None
-    results = []
-    for item in data:
-        if isinstance(item, str):
-            value = item
-        elif isinstance(item, list) and item and isinstance(item[0], str):
-            value = item[0]
-        else:
-            return None
-        results.append(value)
-    return results
+    return [_extract_response_value(item) for item in data]
 
 
 def _request_google_batch(texts, target_lang):
@@ -151,7 +154,7 @@ def _request_google_batch(texts, target_lang):
 
     rate_round = 0
     transient_round = 0
-    invalid_round = 0
+    response_round = 0
 
     while True:
         if not _player_has_media():
@@ -182,15 +185,60 @@ def _request_google_batch(texts, target_lang):
 
             data = json.loads(raw)
             parsed = _parse_batch_response(data, len(texts))
-            if parsed is None or any(not value or not value.strip() for value in parsed):
-                invalid_round += 1
-                if invalid_round <= 1:
-                    _log("Unexpected Google response; retrying batch once.", xbmc.LOGWARNING)
+            if parsed is None:
+                response_round += 1
+                shape = (
+                    f"type={type(data).__name__}, "
+                    f"len={len(data) if isinstance(data, list) else '-'}, "
+                    f"expected={len(texts)}"
+                )
+                if response_round <= MAX_RESPONSE_RETRIES:
+                    _log(
+                        f"Unexpected Google response ({shape}); "
+                        f"retry {response_round}/{MAX_RESPONSE_RETRIES}.",
+                        xbmc.LOGWARNING
+                    )
                     if not _wait_with_status(2, 'Google Translate: răspuns invalid'):
                         return None
                     continue
-                _log("Unexpected Google response after retry.", xbmc.LOGERROR)
+                _log(
+                    f"Unexpected Google response after {MAX_RESPONSE_RETRIES} retries ({shape}).",
+                    xbmc.LOGERROR
+                )
                 return None
+
+            bad_indices = [
+                i for i, value in enumerate(parsed)
+                if value is None or not value.strip()
+            ]
+            if bad_indices:
+                # Google occasionally returns HTTP 200 with some empty entries.
+                # Retry up to MAX_RESPONSE_RETRIES; if still empty, keep the
+                # original text for those positions instead of aborting the batch.
+                if response_round < MAX_RESPONSE_RETRIES:
+                    response_round += 1
+                    _log(
+                        f"Google response had {len(bad_indices)}/{len(texts)} empty items; "
+                        f"retry {response_round}/{MAX_RESPONSE_RETRIES}.",
+                        xbmc.LOGWARNING
+                    )
+                    if not _wait_with_status(2, 'Google Translate: răspuns parțial'):
+                        return None
+                    continue
+                if len(bad_indices) >= len(texts):
+                    _log(
+                        f"Google response had only empty items after "
+                        f"{MAX_RESPONSE_RETRIES} retries.",
+                        xbmc.LOGERROR
+                    )
+                    return None
+                _log(
+                    f"Google response still had {len(bad_indices)}/{len(texts)} empty items "
+                    f"after {MAX_RESPONSE_RETRIES} retries; keeping source text for them.",
+                    xbmc.LOGWARNING
+                )
+                for i in bad_indices:
+                    parsed[i] = texts[i]
             return [value.strip() for value in parsed]
 
         except urllib.error.HTTPError as e:
@@ -270,10 +318,10 @@ def _parse_srt(content):
 def _prepare_source_text(text):
     """Light source cleanup (same rules as the Gemini robot); never returns empty."""
     original = text.strip()
-    if _robot is not None:
+    if _gemini is not None:
         try:
-            cleaned = _robot._clean_hi_text(original)
-            cleaned = _robot._clean_interjections(cleaned, is_translated=False)
+            cleaned = _gemini._clean_hi_text(original)
+            cleaned = _gemini._clean_interjections(cleaned, is_translated=False)
             if cleaned and cleaned.strip():
                 return cleaned.strip()
         except Exception:
@@ -292,20 +340,20 @@ def _postprocess_translation(original_text, translated_text):
         return original_text
 
     tr = raw
-    if _robot is not None:
+    if _gemini is not None:
         try:
-            tr = _robot._clean_hi_text(tr)
-            tr = _robot._clean_interjections(tr, is_translated=True)
+            tr = _gemini._clean_hi_text(tr)
+            tr = _gemini._clean_interjections(tr, is_translated=True)
         except Exception:
             tr = raw
 
     if not tr or not tr.strip():
         return _balance_block(raw)
 
-    if _robot is not None:
+    if _gemini is not None:
         try:
-            tr = _robot._post_process_text(tr)
-            tr = _robot._restore_formatting(original_text, tr)
+            tr = _gemini._post_process_text(tr)
+            tr = _gemini._restore_formatting(original_text, tr)
         except Exception:
             pass
 
@@ -339,44 +387,69 @@ def _build_srt(blocks, translated_texts):
     return '\n'.join(parts)
 
 
-def _write_output(output_path, srt_content, target_lang, activate=True, is_final=False):
-    if _robot is not None:
-        try:
-            # Google Translate must keep the original SRT timings exactly.
-            # robot._write_and_activate(is_final=True) would rewrite durations/gaps,
-            # so we always call it with is_final=False here.
-            return _robot._write_and_activate(
-                output_path, [srt_content], target_lang,
-                activate=activate, is_final=False
-            )
-        except Exception as e:
-            _log(f"robot write helper failed: {e}", xbmc.LOGWARNING)
-
+def _write_subtitle_file(path, raw_bytes):
     try:
-        raw = srt_content.encode('utf-8')
-        fh = xbmcvfs.File(output_path, 'wb')
-        fh.write(raw)
+        parent = os.path.dirname(path)
+        if parent and not xbmcvfs.exists(parent):
+            xbmcvfs.mkdirs(parent)
+        fh = xbmcvfs.File(path, 'wb')
+        fh.write(raw_bytes)
         fh.close()
-        if activate:
-            try:
-                temp_dir = xbmcvfs.translatePath('special://temp/substudio_subs/')
-                if not xbmcvfs.exists(temp_dir):
-                    xbmcvfs.mkdirs(temp_dir)
-                temp_sub = os.path.join(temp_dir, f"google_{int(time.time())}.srt")
-                ft = xbmcvfs.File(temp_sub, 'wb')
-                ft.write(raw)
-                ft.close()
-                xbmc.Player().setSubtitles(temp_sub)
-            except Exception:
-                pass
         return True
-    except Exception as e:
-        _log(f"Write error: {e}", xbmc.LOGERROR)
+    except Exception:
+        try:
+            parent = os.path.dirname(path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            with open(path, 'wb') as f:
+                f.write(raw_bytes)
+            return True
+        except Exception as e:
+            _log(f"Write error: {e}", xbmc.LOGERROR)
+            return False
+
+
+def _write_output(output_path, srt_content, target_lang, activate=True, is_final=False, activate_path=None):
+    # Google Translate must keep the original SRT timings exactly, so no
+    # duration adjustment is applied here.
+    try:
+        raw = repair_mojibake(srt_content).encode('utf-8')
+    except Exception:
+        raw = srt_content.encode('utf-8')
+
+    if not _write_subtitle_file(output_path, raw):
         return False
 
+    if activate and _player_has_media():
+        temp_sub = activate_path
+        if not temp_sub:
+            try:
+                temp_dir = xbmcvfs.translatePath('special://temp/substudio_subs/')
+                temp_sub = os.path.join(temp_dir, f"google_{int(time.time())}.srt")
+            except Exception:
+                temp_sub = output_path
+        if _write_subtitle_file(temp_sub, raw):
+            try:
+                if xbmc.getCondVisibility('Player.HasVideo'):
+                    # Reuse the same path for every batch. Kodi reopens the
+                    # subtitle file on setSubtitles() and keeps a single entry
+                    # in the player subtitle list.
+                    xbmc.Player().setSubtitles(temp_sub)
+            except Exception as e:
+                _log(f"Activate error: {e}", xbmc.LOGWARNING)
+    return True
 
-def run_translation(sub_addon_id):
+
+def run_translation(sub_addon_id, source_activate_event=None):
     global _status_callback, _current_request_delay, _last_request_time
+    # Wait for service.py's delayed activation of the original subtitle to
+    # finish first; otherwise that delayed call would switch the player back
+    # to the source SRT after our first translated batch was already shown.
+    if source_activate_event is not None:
+        try:
+            source_activate_event.wait(2.0)
+        except Exception:
+            pass
     try:
         _addon = xbmcaddon.Addon(sub_addon_id)
     except Exception as e:
@@ -452,6 +525,14 @@ def run_translation(sub_addon_id):
     completed = True
     start_time = time.time()
 
+    try:
+        temp_root = xbmcvfs.translatePath('special://temp/substudio_subs/')
+        active_sub_path = os.path.join(
+            temp_root, f"google_active_{int(time.time())}", output_name
+        )
+    except Exception:
+        active_sub_path = None
+
     _log(f"Translating {original_name} -> {output_name} | {len(blocks)} blocks, {len(batches)} batches")
     _notify(
         f'[B][COLOR orange]Google Translate[/COLOR][/B]: '
@@ -493,7 +574,13 @@ def run_translation(sub_addon_id):
 
             processed += len(batch_indices)
             srt_now = _build_srt(blocks, translated)
-            _write_output(output_path, srt_now, target_lang, activate=True)
+            # Show partial translation immediately and update the SAME temp
+            # subtitle path for every batch (Kodi reloads it in place, so the
+            # player keeps only one translated SRT entry).
+            _write_output(
+                output_path, srt_now, target_lang,
+                activate=True, activate_path=active_sub_path
+            )
             _log(f"Batch {batch_no}/{len(batches)} translated ({processed}/{total} blocks).")
 
             if pDialog is not None:
@@ -526,10 +613,13 @@ def run_translation(sub_addon_id):
     seconds = elapsed % 60
     if completed and processed == total:
         srt_final = _build_srt(blocks, translated)
-        _write_output(output_path, srt_final, target_lang, activate=True, is_final=True)
-        if _robot is not None:
+        _write_output(
+            output_path, srt_final, target_lang,
+            activate=True, is_final=True, activate_path=active_sub_path
+        )
+        if _gemini is not None:
             try:
-                _robot._save_translation(output_path, output_name, sub_addon_id)
+                _gemini._save_translation(output_path, output_name, sub_addon_id)
             except Exception as e:
                 _log(f"Save translation error: {e}", xbmc.LOGWARNING)
         _log(f"FINISHED - {len(blocks)} blocks in {elapsed}s", xbmc.LOGINFO)
@@ -541,7 +631,10 @@ def run_translation(sub_addon_id):
         )
     elif processed > 0:
         srt_partial = _build_srt(blocks, translated)
-        _write_output(output_path, srt_partial, target_lang, activate=True, is_final=True)
+        _write_output(
+            output_path, srt_partial, target_lang,
+            activate=True, is_final=True, activate_path=active_sub_path
+        )
         _notify(
             f'[B][COLOR orange]Google Translate stopped[/COLOR][/B] '
             f'[B][COLOR yellow]{processed}[/COLOR][/B]/[B]{total}[/B] blocks in '
