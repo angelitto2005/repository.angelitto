@@ -1,3 +1,8 @@
+1.1.402
+- The NZBKing free indexer is removed completely: the setting, its search code and its test button are gone.
+- Age rating instead of the US certificate: PG-13 shows 16+, R and TV-MA show 18+, PG and TV-PG show 12+, G and TV-G show ALL.
+- TMDb Extended Info: the US certificate flag is replaced by the age text.
+
 1.1.401
 - Season Recaps: New row with up to 5 YouTube recaps from previous seasons, sorted by views and official channels.
 - Season Recaps: YouTube search, 7-day caching and spoiler filtering.

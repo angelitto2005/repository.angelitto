@@ -1778,6 +1778,11 @@ class SeasonInfo(xbmcgui.WindowXMLDialog):
         # Setam Rating-ul Serialului la Sezon (ca sa nu mai apara NR)
         if hasattr(self, 'tv_mpaa') and self.tv_mpaa:
             self.setProperty('movie.mpaa', self.tv_mpaa)
+        try:
+            from resources.lib.core.utils import age_rating
+            self.setProperty('movie.age', age_rating(getattr(self, 'tv_mpaa', '')))
+        except Exception:
+            self.setProperty('movie.age', '')
         
         # 4. TRUC: Setam Studio cu DATA (daca studio e gol)
         self.setProperty('movie.Studio', air_date_formatted)
@@ -2661,6 +2666,11 @@ class ExtendedInfo(xbmcgui.WindowXMLDialog):
             for r in rels:
                 if r['iso_3166_1'] == 'US': mpaa = r['rating']; break
 
+        try:
+            from resources.lib.core.utils import age_rating
+        except Exception:
+            age_rating = lambda _cert: ''
+
         poster = IMG_BASE + self.meta.get('poster_path', '') if self.meta.get('poster_path') else ''
         
         fanart = ""
@@ -2700,6 +2710,7 @@ class ExtendedInfo(xbmcgui.WindowXMLDialog):
             'studio': studio, 'Studio': studio,
             'country': country_text, 'Country': country_text,
             'mpaa': mpaa, 'MPAA': mpaa,
+            'age': age_rating(mpaa), 'Age': age_rating(mpaa),
             'poster': poster, 'Poster': poster,
             'clearlogo': logo, 'logo': logo,
             'Budget': budget, 'Revenue': revenue,

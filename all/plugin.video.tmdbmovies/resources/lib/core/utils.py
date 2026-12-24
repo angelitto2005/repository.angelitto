@@ -17,6 +17,37 @@ from resources.lib.core.config import ADDON, ADDON_DATA_DIR, GENRE_MAP, get_down
 ADDON_PATH = ADDON.getAddonInfo('path')
 TMDbmovies_ICON = os.path.join(ADDON_PATH, 'icon.png')
 
+_AGE_RATINGS = {
+    'G': 'ALL', 'TV-G': 'ALL', 'TV-Y': 'ALL', 'TV-Y7': 'ALL', 'U': 'ALL',
+    'PG': '12+', 'TV-PG': '12+',
+    'PG-13': '16+', 'TV-14': '16+',
+    'R': '18+', 'TV-MA': '18+', 'NC-17': '18+', 'X': '18+',
+}
+_AGE_EMPTY = ('NR', 'NOTRATED', 'UNRATED', 'N/A', 'NA', 'NONE', 'UNKNOWN', '')
+
+
+def age_rating(cert):
+    """US certificate turned into the age text shown to the user.
+
+    PG-13 -> 16+, TV-MA -> 18+, G -> ALL. A foreign certificate with a
+    number (15, 12A, FSK 16, R18+) becomes that number with a plus.
+    """
+    text = str(cert or '').strip().upper()
+    text = re.sub(r'^(?:RATED|CERTIFICAT(?:ION)?)\s+', '', text)
+    if not text:
+        return ''
+    if text in _AGE_RATINGS:
+        return _AGE_RATINGS[text]
+    compact = text.replace(' ', '')
+    if compact in _AGE_RATINGS:
+        return _AGE_RATINGS[compact]
+    if compact in _AGE_EMPTY:
+        return ''
+    match = re.search(r'(\d{1,2})', compact)
+    if match:
+        return match.group(1) + '+'
+    return ''
+
 # At the beginning of utils.py, after imports
 _debug_cache = None
 

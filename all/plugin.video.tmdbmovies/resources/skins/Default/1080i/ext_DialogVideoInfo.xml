@@ -2026,14 +2026,17 @@
 							<itemgap>0</itemgap>
 							<orientation>horizontal</orientation>
 							<usecontrolcoords>true</usecontrolcoords>
-							<control type="image">
+							<control type="label">
 								<posx>0</posx>
 								<posy>5</posy>
 								<width>135</width>
 								<height>67</height>
 								<visible>!String.IsEqual(Window.Property(type),Season) + !String.IsEqual(Window.Property(type),episode)</visible>
-								<aspectratio align="center">keep</aspectratio>
-								<texture colordiffuse="FFFFFFFF" fallback="flags/rating/MPAA_NR_Certificate_US.png">$INFO[Window.Property(movie.mpaa),flags/rating/,.png]</texture>
+								<align>center</align>
+								<aligny>center</aligny>
+								<label>[B]$INFO[Window.Property(movie.age)][/B]</label>
+								<textcolor>FFFFFFFF</textcolor>
+								<font>font13</font>
 							</control>
 							<control type="group">
 								<posx>0</posx>

@@ -43,6 +43,15 @@ def _duration(seconds):
     return '{}m'.format(minutes)
 
 
+def age_text(cert):
+    """The certificate as an age: PG-13 -> 16+, R -> 18+."""
+    try:
+        from resources.lib.core.utils import age_rating
+        return age_rating(cert)
+    except Exception:
+        return ''
+
+
 def meta(tag, compact=False):
     if tag is None:
         return ''
@@ -55,8 +64,9 @@ def meta(tag, compact=False):
             if season > 0 and episode > 0:
                 parts.append('S%02dE%02d' % (season, episode))
     mpaa = _get(tag, 'getMpaa', '') or _get(tag, 'getMPAARating', '') or ''
-    if mpaa:
-        parts.append(clean(mpaa))
+    age = age_text(clean(mpaa))
+    if age:
+        parts.append(age)
     year = _get(tag, 'getYear', 0) or 0
     if year > 0:
         parts.append(str(year))
@@ -267,9 +277,7 @@ def hero_parts(tag):
     parts['premiered'] = premiered_colored(_premiered(tag))
     rated = clean(
         _get(tag, 'getMpaa', '') or _get(tag, 'getMPAARating', '') or '')
-    if rated and not rated.lower().startswith('rated'):
-        rated = 'Rated ' + rated
-    parts['rated'] = rated
+    parts['rated'] = age_text(rated)
     parts['runtime'] = runtime_text(_get(tag, 'getDuration', 0) or 0)
     return parts
 

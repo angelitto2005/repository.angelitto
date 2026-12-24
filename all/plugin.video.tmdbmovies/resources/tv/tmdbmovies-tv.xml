@@ -235,6 +235,27 @@
             </control>
 
             <control type="group">
+                <width>60</width>
+                <height>70</height>
+                <visible>!String.IsEmpty(Window.Property(hero.rated))</visible>
+                <control type="label">
+                    <top>10</top>
+                    <width>70</width>
+                    <height>24</height>
+                    <font>@font:meta_caption@</font>
+                    <textcolor>FF97A2B5</textcolor>
+                    <label>AGE</label>
+                </control>
+                <control type="label">
+                    <top>32</top>
+                    <width>70</width>
+                    <height>34</height>
+                    <font>@font:meta_value@</font>
+                    <textcolor>FFFFFFFF</textcolor>
+                    <label>$INFO[Window.Property(hero.rated)]</label>
+                </control>
+            </control>
+            <control type="group">
                 <width>170</width>
                 <height>70</height>
                 <visible>!String.IsEmpty(Window.Property(hero.premiered))</visible>
@@ -253,27 +274,6 @@
                     <font>@font:meta_value@</font>
                     <textcolor>FFFFFFFF</textcolor>
                     <label>$INFO[Window.Property(hero.premiered)]</label>
-                </control>
-            </control>
-            <control type="group">
-                <width>165</width>
-                <height>70</height>
-                <visible>false</visible>
-                <control type="label">
-                    <top>10</top>
-                    <width>180</width>
-                    <height>24</height>
-                    <font>@font:meta_caption@</font>
-                    <textcolor>FF97A2B5</textcolor>
-                    <label>RATED</label>
-                </control>
-                <control type="label">
-                    <top>32</top>
-                    <width>180</width>
-                    <height>34</height>
-                    <font>@font:meta_value@</font>
-                    <textcolor>FFFFFFFF</textcolor>
-                    <label>$INFO[Window.Property(hero.rated)]</label>
                 </control>
             </control>
             <control type="group">

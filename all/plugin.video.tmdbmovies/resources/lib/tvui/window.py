@@ -885,9 +885,7 @@ class TVWindow(xbmcgui.WindowXML):
             if not parts['rated']:
                 mpaa_val = str(meta.get('mpaa') or '').strip()
                 if mpaa_val:
-                    parts['rated'] = (
-                        mpaa_val if mpaa_val.lower().startswith('rated')
-                        else 'Rated ' + mpaa_val)
+                    parts['rated'] = tiles.age_text(mpaa_val)
             if parts['rating'] <= 0:
                 try:
                     vote = float(meta.get('vote_average') or 0)
@@ -1056,8 +1054,7 @@ class TVWindow(xbmcgui.WindowXML):
             except Exception:
                 mpaa_val = ''
             if mpaa_val:
-                parts['rated'] = (mpaa_val if mpaa_val.lower().startswith('rated')
-                                  else 'Rated ' + mpaa_val)
+                parts['rated'] = tiles.age_text(mpaa_val)
         self._fill_meta_parts(entry, tag, media_type, parts, key)
         episode_line = tiles.hero_episode(tag)
         try:
