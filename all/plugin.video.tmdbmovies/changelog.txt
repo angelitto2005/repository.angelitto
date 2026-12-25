@@ -1,3 +1,8 @@
+1.1.403
+- TV Interface: Up Next rows now show the active provider icon, and the TMDb tab is labeled "TMDb UP NEXT" to tell the two lists apart.
+- TV Interface: Context menu uses a larger, more readable font.
+- TMDb Extended Info: Season Recap clip titles are cleaned to plain ASCII, fixing missing-glyph boxes.
+
 1.1.402
 - The NZBKing free indexer is removed completely: the setting, its search code and its test button are gone.
 - Age rating instead of the US certificate: PG-13 shows 16+, R and TV-MA show 18+, PG and TV-PG show 12+, G and TV-G show ALL.

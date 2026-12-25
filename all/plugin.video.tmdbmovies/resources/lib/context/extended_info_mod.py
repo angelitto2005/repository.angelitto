@@ -12,6 +12,7 @@ import re
 import threading
 import random
 import time
+import unicodedata
 from urllib.parse import urlencode, quote
 from datetime import datetime, date
 from resources.lib.providers import trakt_sync
@@ -67,6 +68,54 @@ BADGE_DIR = os.path.join(ADDON_PATH, 'resources', 'media')
 BADGE_IMDB = os.path.join(BADGE_DIR, 'badge_imdb.png')
 BADGE_TMDB = os.path.join(BADGE_DIR, 'badge_tmdb.png')
 BADGE_YOUTUBE = os.path.join(BADGE_DIR, 'badge_youtube.png')
+
+# Equivalente ASCII pentru punctuatia/despaturile Unicode + literele latine
+# care nu se descompun prin NFKD (comparat cu lists.clean_title din tmdbm.trailers).
+_CLIP_PUNCT = {
+    '\u2010': '-', '\u2011': '-', '\u2012': '-', '\u2013': '-',
+    '\u2014': '-', '\u2015': '-', '\u2212': '-', '\u2043': '-',
+    '\u2018': "'", '\u2019': "'", '\u201a': "'", '\u201b': "'",
+    '\u2032': "'", '\u02bc': "'", '\u02b9': "'",
+    '\u201c': '"', '\u201d': '"', '\u201e': '"', '\u2033': '"',
+    '\u2026': '...', '\u00ab': '"', '\u00bb': '"',
+    '\u2022': '|', '\u2023': '|', '\u00b7': '|',
+    '\u2219': '|', '\u2044': '/',
+    '\u00a0': ' ', '\u1680': ' ', '\u2000': ' ', '\u2001': ' ',
+    '\u2002': ' ', '\u2003': ' ', '\u2004': ' ', '\u2005': ' ',
+    '\u2006': ' ', '\u2007': ' ', '\u2008': ' ', '\u2009': ' ',
+    '\u200a': ' ', '\u202f': ' ', '\u205f': ' ', '\u3000': ' ',
+    '\u2028': ' ', '\u2029': ' ',
+    '\u200b': '', '\u200c': '', '\u200d': '', '\u200e': '', '\u200f': '',
+    '\u2060': '', '\ufeff': '', '\ufe0e': '', '\ufe0f': '',
+    '\u00c6': 'AE', '\u00e6': 'ae', '\u0152': 'OE', '\u0153': 'oe',
+    '\u00d8': 'O', '\u00f8': 'o', '\u0141': 'L', '\u0142': 'l',
+    '\u0110': 'D', '\u0111': 'd', '\u00d0': 'D', '\u00f0': 'd',
+    '\u00de': 'TH', '\u00fe': 'th', '\u00df': 'ss', '\u1e9e': 'SS',
+    '\u0126': 'H', '\u0127': 'h', '\u0131': 'i', '\u0130': 'I',
+    '\u014a': 'N', '\u014b': 'n', '\u0138': 'k',
+    '\u00d7': 'x', '\u00f7': '/',
+}
+_CLIP_CTRL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
+
+
+def _clean_clip_title(text, fallback=''):
+    """Nume de clip doar cu caractere ASCII (fara emoji/simboluri ce apar ca patratele)."""
+    value = html.unescape(str(text or ''))
+    value = _CLIP_CTRL.sub('', value)
+    for src, dst in _CLIP_PUNCT.items():
+        value = value.replace(src, dst)
+    out = []
+    for ch in unicodedata.normalize('NFKD', value):
+        code = ord(ch)
+        if code < 128:
+            out.append(ch)
+        elif unicodedata.combining(ch) or 0x20D0 <= code <= 0x20FF:
+            continue  # diacritice/semne combinate: baza ramane deja in sir
+        else:
+            # orice alt simbol/emoji/CJK necunoscut: separator intre cuvinte
+            out.append(' ')
+    value = re.sub(r'\s+', ' ', ''.join(out)).strip(' |;,:')
+    return value or fallback
 
 ACTION_PREVIOUS_MENU = 10
 ACTION_NAV_BACK = 92
@@ -1221,7 +1270,7 @@ def get_season_recaps(tv_id, show_name, season_num, air_date="", max_items=5):
         it = cand["raw"]
         ch = it.get("channel") or ""
         items.append({
-            "name": it.get("title") or "Recap",
+            "name": _clean_clip_title(it.get("title") or "Recap", "Recap"),
             "key": it.get("id"),
             "type": "Recap",
             "official": bool(ch and any(n and n.lower() in ch.lower() for n in networks)),
@@ -1674,10 +1723,7 @@ class SeasonInfo(xbmcgui.WindowXMLDialog):
                 video_id = item.get('id', {}).get('videoId')
                 if not video_id: continue
                 
-                raw_title = html.unescape(snippet.get('title', ''))
-                title = ""
-                for char in raw_title:
-                    if ord(char) < 60000: title += char
+                title = _clean_clip_title(snippet.get('title', ''), 'Video')
                 
                 title_lower = title.lower()
                 is_trailer = 'trailer' in title_lower or 'teaser' in title_lower
@@ -1890,7 +1936,7 @@ class SeasonInfo(xbmcgui.WindowXMLDialog):
             ctl.reset()
             list_items = []
             for v in videos:
-                label = v.get('name', 'Recap')
+                label = _clean_clip_title(v.get('name', 'Recap'), 'Recap')
                 views = v.get('views_text', '')
                 dur = v.get('duration', '')
                 channel = v.get('channel', '')
@@ -1968,7 +2014,7 @@ class SeasonInfo(xbmcgui.WindowXMLDialog):
             list_items = []
             
             for v in videos:
-                label = v.get('name', 'Videos')
+                label = _clean_clip_title(v.get('name', 'Videos'), 'Videos')
                 # Tipul (Trailer, Recap, Clip) determinat in update_ui
                 v_type = v.get('type', 'Videos')
                 
@@ -2543,10 +2589,7 @@ class ExtendedInfo(xbmcgui.WindowXMLDialog):
                 video_id = item.get('id', {}).get('videoId')
                 if not video_id: continue
                 
-                raw_title = html.unescape(snippet.get('title', ''))
-                title = ""
-                for char in raw_title:
-                    if ord(char) < 60000: title += char
+                title = _clean_clip_title(snippet.get('title', ''), 'Video')
                 
                 title_lower = title.lower()
                 is_trailer = 'trailer' in title_lower or 'teaser' in title_lower
@@ -2970,7 +3013,7 @@ class ExtendedInfo(xbmcgui.WindowXMLDialog):
             list_items = []
             
             for v in videos:
-                label = v.get('name', 'Videos')
+                label = _clean_clip_title(v.get('name', 'Videos'), 'Videos')
                 # Aici preluam ce am setat noi manual mai sus (Trailer/Clip)
                 v_type = v.get('type', 'Videos')
                 
@@ -3319,10 +3362,7 @@ class ActorInfo(xbmcgui.WindowXMLDialog):
                     video_id = item.get('id', {}).get('videoId')
                     if not video_id: continue
                     
-                    raw_title = html.unescape(snippet.get('title', ''))
-                    title = ""
-                    for char in raw_title:
-                        if ord(char) < 60000: title += char
+                    title = _clean_clip_title(snippet.get('title', ''), 'Video')
                     
                     title_lower = title.lower()
                     v_type = "Video"

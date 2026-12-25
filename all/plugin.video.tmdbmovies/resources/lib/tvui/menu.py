@@ -52,7 +52,8 @@ def _xml(count, heading, media, fonts):
     top = max(48, (1080 - height) // 2)
     title_font = fonts.get('tile_title_bold') or fonts.get('tile_title')
     meta_font = fonts.get('tile_meta') or title_font
-    item_font = fonts.get('episode_title') or title_font
+    item_font = (fonts.get('menu_item') or fonts.get('episode_title')
+                 or title_font)
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<window type="dialog">\n'

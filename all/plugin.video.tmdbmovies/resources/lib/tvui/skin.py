@@ -50,6 +50,7 @@ ROLES = {
     'indicator': (16, True),
     'rail': (27, False),
     'badge': (20, True),
+    'menu_item': (30, False),
 }
 UNSUITABLE = re.compile(
     r'mono|clock|weather|flag|italic|thin|light|symbol|icon', re.I)

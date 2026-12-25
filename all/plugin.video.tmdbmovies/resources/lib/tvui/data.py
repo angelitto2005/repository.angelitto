@@ -670,10 +670,17 @@ def _is_hub_mode(mode):
     return not any(key in mode for key in _HUB_BLOCK)
 
 
-def _menu_label(entry):
+def _raw_menu_label(entry):
     li = entry.get('li')
     label = _strip(li.getLabel()) if li is not None else ''
     label = re.sub(r'\s*\(\d+\)\s*$', '', label).strip()
+    if not label:
+        label = _strip(_mode_of(entry.get('url') or ''))
+    return label
+
+
+def _menu_label(entry):
+    label = _raw_menu_label(entry)
     label = re.sub(r'^(Simkl|MDBList|PunchPlay|Trakt|TMDb)\s+', '',
                    label, flags=re.I)
     if not label:
@@ -682,7 +689,7 @@ def _menu_label(entry):
 
 
 _MENU_TTL = 43200
-_MENU_VERSION = 5
+_MENU_VERSION = 6
 _MENU_CACHE = {}
 _MENU_FILE = [None]
 _MENU_LOADED = [False]
@@ -761,11 +768,12 @@ def menu_tabs(url, max_tabs=24, max_hubs=8):
             if not mode:
                 continue
             title = _menu_label(entry)
+            raw_title = _raw_menu_label(entry)
             if not title:
                 continue
             if _is_leaf_mode(mode):
-                tabs.append({'title': title, 'url': target,
-                             'parent': parent})
+                tabs.append({'title': title, 'raw_title': raw_title,
+                             'url': target, 'parent': parent})
             elif _is_hub_mode(mode):
                 if hubs[0] >= max_hubs:
                     continue
@@ -781,8 +789,11 @@ def menu_tabs(url, max_tabs=24, max_hubs=8):
     out = []
     for tab in tabs:
         title = tab['title']
-        if counts[title] > 1 and tab.get('parent'):
-            title = '{} \u00b7 {}'.format(tab['parent'], title)
+        if counts[title] > 1:
+            if tab.get('parent'):
+                title = '{} \u00b7 {}'.format(tab['parent'], title)
+            elif tab.get('raw_title') and tab['raw_title'] != title:
+                title = tab['raw_title']
         out.append({'title': title, 'url': tab['url']})
     if out:
         _MENU_CACHE[url] = (time.time(), out)
@@ -837,6 +848,11 @@ def rail_entries():
 
 
 _PROVIDER_PREFIXES = ('trakt', 'mdblist', 'simkl', 'punchplay')
+# Lists built by whichever watched provider is active (no provider prefix).
+_ACTIVE_PROVIDER_MODES = {
+    'next_episodes', 'in_progress_movies',
+    'in_progress_tvshows', 'in_progress_episodes',
+}
 
 
 def source_of(url):
@@ -863,7 +879,8 @@ def source_icon(url):
     """Media path of the icon for a row's source (empty when unknown)."""
     try:
         from resources.lib.core.config import PROVIDER_ICONS
-        return PROVIDER_ICONS.get(source_of(url), '')
+        path = PROVIDER_ICONS.get(source_of(url), '')
+        return path.replace('\\', '/') if path else ''
     except Exception:
         return ''
 
@@ -871,14 +888,18 @@ def source_icon(url):
 def source_known(url):
     """True when the URL itself names a list source (TMDb or a provider).
 
-    Seasons/episodes/search listings name no service, so the badge keeps only
-    the item count for them instead of guessing the active provider's icon.
+    Provider-agnostic modes (Up Next, In Progress) are built by the active
+    provider, so their icon is known too. Seasons/episodes/search listings
+    name no service, so the badge keeps only the item count for them instead
+    of guessing the active provider's icon.
     """
     mode = _mode_of(url)
     if not mode:
         return False
     if (mode.startswith('tmdb') or mode.startswith('list_')
             or mode.startswith('build_')):
+        return True
+    if mode in _ACTIVE_PROVIDER_MODES:
         return True
     return any(mode.startswith(prov) for prov in _PROVIDER_PREFIXES)
 

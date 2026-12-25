@@ -1301,7 +1301,7 @@
 									<control type="textbox">
 										<posx>0</posx>
 										<width>323</width>
-										<height>116</height>
+										<height>104</height>
 										<posy>227</posy>
 										<align>center</align>
 										<!---Recap titlu neselectat--->
@@ -1371,7 +1371,7 @@
 									<control type="textbox">
 										<posx>0</posx>
 										<width>323</width>
-										<height>116</height>
+										<height>104</height>
 										<posy>227</posy>
 										<align>center</align>
 										<!---Recap titlu selectat--->
