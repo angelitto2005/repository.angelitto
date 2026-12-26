@@ -664,7 +664,7 @@ def prepare_stream(nzb_url, season=None, episode=None, alt_season=None, alt_epis
         return '', 'the local Usenet server could not start (is the add-on service running?)'
     query = _episode_query(season, episode, alt_season, alt_episode)
     try:
-        with urlopen('http://127.0.0.1:%d/prepare/%s%s' % (active, key, query), timeout=45) as response:
+        with urlopen('http://127.0.0.1:%d/prepare/%s%s' % (active, key, query), timeout=180) as response:
             answer = json.loads(response.read().decode('utf-8'))
     except Exception as exc:
         return '', 'the Usenet engine did not answer (%s)' % str(exc)[:70]

@@ -1,3 +1,11 @@
+1.1.404
+- Usenet (NZB): the cached source list now refreshes when the enabled indexers change (slots or the extra indexers field); a new search asks only the new indexers, the old ones come from cache.
+- Sources window: Filter by Provider now also lists every Usenet indexer as 'Usenet - <indexer>', with 'Usenet (all indexers)' for the whole provider.
+- Sources window: 'Filter duplicate sources' now also controls Usenet duplicates across indexers and applies right away, even on cached lists (off = the same release is listed for every indexer that has it, on = shown once).
+- Sources window: Download Source now also works for Usenet (NZB) indexers and EasyNews Direct (saved to Downloads, with progress and stop.
+- Usenet (NZB): fixed the stream dropping when a slow article took more than half a second to arrive; a slow first open now waits up to 3 minutes instead of 45 seconds, and releases that hide an .exe instead of a video are refused with a clear message.
+- Source search: when a new provider or indexer is scanned, the progress window now already shows the sources from cache (Usenet, AIO, P2P, HTTP) and only the new provider's numbers grow.
+
 1.1.403
 - TV Interface: Up Next rows now show the active provider icon, and the TMDb tab is labeled "TMDb UP NEXT" to tell the two lists apart.
 - TV Interface: Context menu uses a larger, more readable font.

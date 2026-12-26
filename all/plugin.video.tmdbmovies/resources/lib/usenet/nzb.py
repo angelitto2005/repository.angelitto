@@ -805,6 +805,8 @@ def _pick_inner(entries):
                  and size_of(entry) >= MIN_INNER_VIDEO_BYTES]
         if found:
             return max(found, key=size_of)
+    if any(str(entry.get('name') or '').lower().endswith('.exe') for entry in entries):
+        raise Unsupported('this release holds an .exe, not a video')
     raise Unsupported('no video file in the first RAR volume')
 
 

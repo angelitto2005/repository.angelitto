@@ -6,12 +6,19 @@ import os
 import requests
 import time
 import re
-from urllib.parse import parse_qsl, urljoin
+from urllib.parse import parse_qsl, urljoin, urlparse
 from resources.lib.core.config import ADDON, get_downloads_root, get_download_split_roots, get_all_downloads_roots, join_download_path, get_download_file_size
 from resources.lib.core.utils import clean_text
 
 # Definim iconita local
 TMDbmovies_ICON = os.path.join(ADDON.getAddonInfo('path'), 'icon.png')
+
+# verify=False is deliberate (some HTTP sources have bad certificates); keep the log clean.
+try:
+    import urllib3
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+except Exception:
+    pass
 
 # CULORI UI
 COL_HEADER = "FFFDBD01"
@@ -37,9 +44,39 @@ def get_dl_id(tmdb_id, c_type, season=None, episode=None):
     else:
         return f"dl_tv_{tmdb_id}_{season}_{episode}"
 
-def start_download_thread(url, title, year, tmdb_id, c_type, season=None, episode=None, release_name=None, provider_id=''):
+def _alt_numbering(tmdb_id, season, episode):
+    """Alternate episode numbering for anime (same rule the player uses)."""
+    if not (tmdb_id and season and episode):
+        return None, None
+    try:
+        win = xbmcgui.Window(10000)
+        prop = win.getProperty('tmdbmovies.alt_numbering') or ''
+        om, _, am = prop.partition('=')
+        o = om.split(':'); a = am.split(':')
+        if len(o) == 3 and len(a) == 2 and o == [str(tmdb_id), str(season), str(episode)]:
+            return int(a[0]), int(a[1])
+    except Exception:
+        pass
+    try:
+        if ADDON.getSetting('anime_alt_numbering') == 'true':
+            from resources.lib.api.tmdb_api import get_episode_numbering_map
+            m = get_episode_numbering_map(tmdb_id) or {}
+            a = m.get((int(season), int(episode)))
+            if a and tuple(a) != (int(season), int(episode)):
+                return int(a[0]), int(a[1])
+    except Exception:
+        pass
+    return None, None
+
+
+def start_download_thread(url, title, year, tmdb_id, c_type, season=None, episode=None, release_name=None,
+                          provider_id='', usenet=None, alt_season=None, alt_episode=None):
     if provider_id.startswith('p2p_') or url.startswith('magnet:'):
         xbmcgui.Dialog().notification("Download", "Not available for P2P sources", xbmcgui.NOTIFICATION_ERROR)
+        return
+    usenet_meta = usenet if isinstance(usenet, dict) else {}
+    if provider_id == 'usenet_nzb' and not usenet_meta.get('nzb_url'):
+        xbmcgui.Dialog().notification("Download", "This Usenet source has no NZB link", xbmcgui.NOTIFICATION_ERROR)
         return
     extra_headers = {}
     if provider_id == 'easynews_direct':
@@ -54,13 +91,14 @@ def start_download_thread(url, title, year, tmdb_id, c_type, season=None, episod
     window.clearProperty(f"{unique_id}_stop")
     
     import threading
-    t = threading.Thread(target=_download_worker, args=(url, title, year, tmdb_id, c_type, season, episode, release_name, extra_headers))
+    t = threading.Thread(target=_download_worker, args=(url, title, year, tmdb_id, c_type, season, episode, release_name, extra_headers, usenet_meta, alt_season, alt_episode))
     t.daemon = True
     t.start()
 
-def _download_worker(url, title, year, tmdb_id, c_type, season, episode, release_name, extra_headers=None):
+def _download_worker(url, title, year, tmdb_id, c_type, season, episode, release_name, extra_headers=None, usenet=None, alt_season=None, alt_episode=None):
     unique_id = get_dl_id(tmdb_id, c_type, season, episode)
     window = xbmcgui.Window(10000)
+    usenet_meta = usenet if isinstance(usenet, dict) else {}
     
     # 1. Path Configuration
     is_tv = season and episode and str(season) != '0' and str(episode) != '0'
@@ -132,7 +170,13 @@ def _download_worker(url, title, year, tmdb_id, c_type, season, episode, release
             final_filename = f"{folder_title}.S{int(season):02d}E{int(episode):02d}.mkv"
         else:
             final_filename = f"{folder_title} ({year}).mkv"
-        
+
+    # A season pack keeps the pack name: add the episode code so episodes do not overwrite each other.
+    if usenet_meta and is_tv and final_filename:
+        _base, _ext = os.path.splitext(final_filename)
+        if not re.search(r'(?i)(s\d{1,2}[ ._-]?e\d{1,2}|\b\d{1,2}x\d{1,2}\b)', _base):
+            final_filename = f"{_base}.S{int(season):02d}E{int(episode):02d}{_ext or '.mkv'}"
+
     file_path = join_download_path(content_dir, final_filename)
     
     # 2. Parsare URL
@@ -168,11 +212,43 @@ def _download_worker(url, title, year, tmdb_id, c_type, season, episode, release
         header_msg = f"[B][COLOR {COL_HEADER}]Download Started[/COLOR][/B]"
         xbmcgui.Dialog().notification(header_msg, f"[COLOR {COL_TXT}]{final_filename}[/COLOR]", TMDbmovies_ICON, 3000, False)
 
+    usenet_session = None
     try:
+        if usenet_meta and usenet_meta.get('nzb_url'):
+            _nzb = usenet_meta.get('nzb_url', '')
+            _idx = str(usenet_meta.get('indexer') or '').strip()
+            _as, _ae = alt_season, alt_episode
+            if is_tv and _as is None:
+                _as, _ae = _alt_numbering(tmdb_id, season, episode)
+            if bg:
+                bg.update(0, heading=f"[COLOR {COL_HEADER}]Download: {display_title}[/COLOR]",
+                          message="Opening Usenet release...")
+            try:
+                from resources.lib.usenet import server as _usenet_server
+                real_url, _why = _usenet_server.prepare_stream(
+                    _nzb, season=season, episode=episode,
+                    alt_season=_as, alt_episode=_ae, indexer_name=_idx)
+            except Exception as _e:
+                real_url, _why = '', str(_e)[:90]
+            if not real_url:
+                if bg: bg.close()
+                xbmc.log(f"[DOWNLOAD] Usenet release could not be opened: {_why}", xbmc.LOGERROR)
+                xbmcgui.Dialog().notification("Download Failed", _why or "The Usenet release could not be opened", xbmcgui.NOTIFICATION_ERROR)
+                try: _remove_folder_if_empty(file_path)
+                except: pass
+                return
+            _sp = urlparse(real_url)
+            _segs = [p for p in _sp.path.split('/') if p]
+            if len(_segs) >= 2 and _segs[0] == 'stream':
+                usenet_session = ('%s://%s' % (_sp.scheme, _sp.netloc), _segs[1])
+            is_hls = False
+            headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
+            xbmc.log(f"[DOWNLOAD] Usenet stream: {real_url[:160]}", xbmc.LOGINFO)
         if is_hls:
             _download_hls_stream(real_url, headers, file_path, display_title, final_filename, bg, window, unique_id)
         else:
-            _download_direct_stream(real_url, headers, file_path, display_title, final_filename, bg, window, unique_id)
+            _download_direct_stream(real_url, headers, file_path, display_title, final_filename, bg, window, unique_id,
+                                    read_timeout=90 if usenet_session else 10)
             
     except Exception as e:
         if bg: bg.close()
@@ -183,6 +259,11 @@ def _download_worker(url, title, year, tmdb_id, c_type, season, episode, release
             _remove_folder_if_empty(file_path)
         except: pass
     finally:
+        if usenet_session:
+            try:
+                requests.get('%s/close/%s' % usenet_session, timeout=5)
+            except Exception:
+                pass
         # --- CLEANUP FINAL ---
         window.clearProperty(unique_id)
         window.clearProperty(f"{unique_id}_stop")
@@ -307,14 +388,14 @@ def _notify_milestone(percent, title):
     xbmcgui.Dialog().notification(header_notif, msg_notif, TMDbmovies_ICON, 2000, False)
 
 # Normal downloader.
-def _download_direct_stream(url, headers, file_path, display_title, filename, bg, window, unique_id):
+def _download_direct_stream(url, headers, file_path, display_title, filename, bg, window, unique_id, read_timeout=10):
     stop_flag = False
     
     # Flags pentru notificari (doar cand BG e off)
     n25 = n50 = n75 = False
     
     try:
-        with requests.get(url, headers=headers, stream=True, verify=False, timeout=10, allow_redirects=True) as r:
+        with requests.get(url, headers=headers, stream=True, verify=False, timeout=(10, read_timeout), allow_redirects=True) as r:
             r.raise_for_status()
             
             ctype = r.headers.get('Content-Type', '').lower()

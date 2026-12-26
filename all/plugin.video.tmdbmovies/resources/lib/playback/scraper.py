@@ -8165,7 +8165,7 @@ def _usenet_age(posted, now=None):
     return int(days), '%.1fy' % (days / 365.25)
 
 
-def get_stream_data(imdb_id, content_type, season=None, episode=None, progress_callback=None, target_providers=None, override_title=None, override_year=None, tmdb_id=None, _alt_tried=False):
+def get_stream_data(imdb_id, content_type, season=None, episode=None, progress_callback=None, target_providers=None, override_title=None, override_year=None, tmdb_id=None, _alt_tried=False, baseline_streams=None):
     """
     Orchestreaza scanarea PARALELA (Multithreading).
     override_title/override_year: forteaza titlu/an personalizat (Scrape with Custom Values).
@@ -8494,6 +8494,29 @@ def get_stream_data(imdb_id, content_type, season=None, episode=None, progress_c
                 cat_aio = {'total': 0, '4K': 0, '1080p': 0, '720p': 0, 'SD': 0}
                 cat_usenet = {'total': 0, '4K': 0, '1080p': 0, '720p': 0, 'SD': 0}
                 cat_p2p = {'total': 0, '4K': 0, '1080p': 0, '720p': 0, 'SD': 0}
+                # Sources already in cache (providers not re-scanned) are shown
+                # from the start, so only the new provider's counts grow.
+                _base_count = len(baseline_streams or ())
+                for s in (baseline_streams or ()):
+                    pid = s.get('provider_id', '') or ''
+                    q = s.get('quality', 'SD')
+                    if pid == 'usenet_nzb':
+                        cat = cat_usenet
+                    elif pid.startswith('p2p_'):
+                        cat = cat_p2p
+                    elif pid in debrid_providers:
+                        cat = cat_aio
+                    else:
+                        cat = cat_http
+                    cat['total'] += 1
+                    if q == '4K':
+                        cat['4K'] += 1
+                    elif q == '1080p':
+                        cat['1080p'] += 1
+                    elif q == '720p':
+                        cat['720p'] += 1
+                    else:
+                        cat['SD'] += 1
                 for s in all_streams:
                     pid = s.get('provider_id', '')
                     q = s.get('quality', 'SD')
@@ -8528,10 +8551,10 @@ def get_stream_data(imdb_id, content_type, season=None, episode=None, progress_c
 
                 msg_estuary = (
                     f"[COLOR gray]Scanning:[/COLOR] {display_pending}\n"
-                    f"[COLOR gray]Scanned:[/COLOR] [B][COLOR cyan]{finished_count}/{total_providers}[/COLOR][/B] [COLOR gray]| Sources found:[/COLOR] [B][COLOR FF00FA9A]{len(all_streams)}[/COLOR][/B]"
+                    f"[COLOR gray]Scanned:[/COLOR] [B][COLOR cyan]{finished_count}/{total_providers}[/COLOR][/B] [COLOR gray]| Sources found:[/COLOR] [B][COLOR FF00FA9A]{_base_count + len(all_streams)}[/COLOR][/B]"
                 )
                 active_prov = alive_names[0] if alive_names else "Finalizare..."
-                msg_af3 = f"Scanning: [B][COLOR FFFF69B4]{active_prov}[/COLOR][/B] | Sources found: [B]{len(all_streams)}[/B]"
+                msg_af3 = f"Scanning: [B][COLOR FFFF69B4]{active_prov}[/COLOR][/B] | Sources found: [B]{_base_count + len(all_streams)}[/B]"
                 status_data = {
                     'estuary': msg_estuary,
                     'af3': msg_af3,
@@ -8620,7 +8643,8 @@ def get_stream_data(imdb_id, content_type, season=None, episode=None, progress_c
                         log(f"[SCRAPER] 0 sources for S{season}E{episode} - retrying alternate numbering S{_alt[0]}E{_alt[1]}")
                         _retry = get_stream_data(imdb_id, content_type, _alt[0], _alt[1],
                                                  progress_callback, target_providers,
-                                                 override_title, override_year, tmdb_id, True)
+                                                 override_title, override_year, tmdb_id, True,
+                                                 baseline_streams=baseline_streams)
                         if _retry and _retry[0]:
                             try:
                                 import xbmcgui as _xg2
@@ -8632,7 +8656,8 @@ def get_stream_data(imdb_id, content_type, season=None, episode=None, progress_c
                         log(f"[SCRAPER] Merging alternate numbering S{_alt[0]}E{_alt[1]} for S{season}E{episode}")
                         _s2, _f2, _e2, _c2 = get_stream_data(imdb_id, content_type, _alt[0], _alt[1],
                                                              progress_callback, target_providers,
-                                                             override_title, override_year, tmdb_id, True)
+                                                             override_title, override_year, tmdb_id, True,
+                                                             baseline_streams=baseline_streams)
                         if _s2:
                             try:
                                 import xbmcgui as _xg3

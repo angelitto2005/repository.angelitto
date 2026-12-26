@@ -108,6 +108,16 @@ def _source_indexer_label(info, provider_id, usenet_meta=None):
     return _nzb_indexer_label(value)
 
 
+def _nzb_meta_of(result):
+    """Usenet (NZB) metadata for a row, or {} when the row is not NZB."""
+    for holder in (result.get('usenet'),
+                   (result.get('raw_stream_data') or {}).get('usenet'),
+                   (result.get('info') or {}).get('usenet')):
+        if isinstance(holder, dict) and holder:
+            return holder
+    return {}
+
+
 def _source_server_label(info, provider_id, usenet_meta=None):
     pid = str(provider_id or '').strip().lower()
     if pid == 'usenet_nzb':
@@ -1501,7 +1511,7 @@ class ResultsWindow(xbmcgui.WindowXMLDialog):
                     xbmcgui.Dialog().notification("Download", "Stopping...", "", 2000, False)
                 else:
                     url = stream_data.get('url', '')
-                    raw_release_name = stream_data.get('title', '')
+                    raw_release_name = (stream_data.get('title') or '').split('\n')[0].strip()
                     if not raw_release_name or len(raw_release_name) < 10:
                         raw_release_name = stream_data.get('name', '')
                     
@@ -1513,7 +1523,8 @@ class ResultsWindow(xbmcgui.WindowXMLDialog):
                     year = str(self.meta.get('year', ''))
                     
                     start_download_thread(url, title, year, tmdb_id, c_type, season, episode, release_name=raw_release_name,
-                                          provider_id=stream_data.get('provider_id', ''))
+                                          provider_id=stream_data.get('provider_id', ''),
+                                          usenet=stream_data.get('usenet'))
             elif ret == 2: self.apply_filter('quality', '4K')
             elif ret == 3: self.apply_filter('quality', '1080p')
             elif ret == 4: self.apply_filter('quality', '720p')
@@ -1524,11 +1535,11 @@ class ResultsWindow(xbmcgui.WindowXMLDialog):
             elif ret == (9 if is_tv else 8): self.apply_filter('hdr', True)
             elif ret == (10 if is_tv else 9): self.apply_filter('sdr', True)
             elif ret == (11 if is_tv else 10):
-                providers = sorted(list(set([str(r.get('info', {}).get('provider') or r.get('raw_stream_data', {}).get('provider_id', '') or r.get('provider_id', '')).strip() for r in self.all_results if (r.get('info', {}).get('provider') or r.get('raw_stream_data', {}).get('provider_id') or r.get('provider_id'))])))
-                if not providers: return
-                p_idx = xbmcgui.Dialog().select("Select Provider", providers)
+                choices = self._provider_filter_choices()
+                if not choices: return
+                p_idx = xbmcgui.Dialog().select("Select Provider", [c[2] for c in choices])
                 if p_idx >= 0:
-                    self.apply_filter('provider', providers[p_idx])
+                    self.apply_filter(choices[p_idx][0], choices[p_idx][1])
             elif ret == (12 if is_tv else 11):
                 keyword = xbmcgui.Dialog().input("Enter keyword")
                 if keyword:
@@ -1580,6 +1591,30 @@ class ResultsWindow(xbmcgui.WindowXMLDialog):
         except Exception:
             return False
 
+    def _provider_filter_choices(self):
+        """[kind, value, label] for Filter by Provider: providers plus one row per Usenet indexer."""
+        choices, seen, nzb_indexers = [], set(), {}
+        for r in self.all_results:
+            info = r.get('info', {}) or {}
+            prov = str(info.get('provider') or r.get('raw_stream_data', {}).get('provider_id', '') or r.get('provider_id', '')).strip()
+            if prov and prov.lower() not in seen:
+                seen.add(prov.lower())
+                choices.append(['provider', prov, prov])
+            pid = str(r.get('raw_stream_data', {}).get('provider_id') or r.get('provider_id') or '').strip().lower()
+            nzb_meta = _nzb_meta_of(r)
+            if pid == 'usenet_nzb' or nzb_meta:
+                idx = _source_indexer_label(info, pid or 'usenet_nzb', nzb_meta).strip()
+                if idx and idx.lower() not in nzb_indexers:
+                    nzb_indexers[idx.lower()] = idx
+        choices.sort(key=lambda c: c[2].lower())
+        if nzb_indexers:
+            for c in choices:
+                if c[0] == 'provider' and c[1].lower() == 'usenet':
+                    c[2] = 'Usenet (all indexers)'
+            for key in sorted(nzb_indexers):
+                choices.append(['nzb_indexer', nzb_indexers[key], 'Usenet - %s' % nzb_indexers[key]])
+        return choices
+
     def apply_filter(self, filter_type, value):
         import xbmcgui
         if filter_type == 'quality':
@@ -1606,6 +1641,15 @@ class ResultsWindow(xbmcgui.WindowXMLDialog):
                     return True
                 return False
             self.results = [r for r in self.all_results if _prov_match(r)]
+        elif filter_type == 'nzb_indexer':
+            v = str(value).strip().lower()
+            def _idx_match(r):
+                pid = str(r.get('raw_stream_data', {}).get('provider_id') or r.get('provider_id') or '').strip().lower()
+                nzb_meta = _nzb_meta_of(r)
+                if not (pid == 'usenet_nzb' or nzb_meta):
+                    return False
+                return _source_indexer_label(r.get('info', {}), pid or 'usenet_nzb', nzb_meta).strip().lower() == v
+            self.results = [r for r in self.all_results if _idx_match(r)]
         elif filter_type == 'title':
             self.results = [r for r in self.all_results if value.lower() in r['name'].lower()]
         elif filter_type == 'info':

@@ -26,7 +26,7 @@ import lzma
 import struct
 import sys
 from collections import OrderedDict
-from concurrent.futures import CancelledError, Future, as_completed
+from concurrent.futures import CancelledError, Future, TimeoutError as _FutureTimeout, as_completed
 
 from . import config, disc, health, nntp, nzb, stats, yenc
 
@@ -3042,7 +3042,7 @@ class Session(object):
                     try:
                         found = future.result(timeout=0.5)
                         break
-                    except TimeoutError:
+                    except (TimeoutError, _FutureTimeout):
                         if self._closing or (stop is not None and stop()):
                             raise CancelledError()
                 chunk = found.get(target) if isinstance(found, dict) else None

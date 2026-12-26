@@ -8,7 +8,7 @@ from resources.lib.core.database import connect
 from resources.lib.core.config import ADDON, ADDON_DATA_DIR
 
 class MainCache:
-    SOURCES_REV = 11
+    SOURCES_REV = 12
 
     @staticmethod
     def _scan_rev():
@@ -28,8 +28,22 @@ class MainCache:
         except Exception:
             return 0
 
+    @staticmethod
+    def _indexer_rev():
+        """The source list depends on which Usenet indexers are enabled: turning
+        a new one on must re-ask Usenet instead of replaying the cached list."""
+        try:
+            if ADDON.getSetting('use_usenet_nzb') != 'true':
+                return 0
+            from resources.lib.usenet import config as _usenet_config
+            entries = sorted('%s|%s' % ((item.get('url') or ''), (item.get('name') or ''))
+                             for item in _usenet_config.indexers())
+            return zlib.crc32(';'.join(entries).encode('utf-8')) % 1000003
+        except Exception:
+            return 0
+
     def source_rev(self):
-        return self.SOURCES_REV * 16 + self._scan_rev()
+        return (self.SOURCES_REV * 32 + self._scan_rev()) * 1000003 + self._indexer_rev()
 
     def __init__(self):
         self.dbcon = connect()

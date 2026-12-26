@@ -730,6 +730,11 @@ def deduplicate_streams(streams):
     
     for stream in streams:
         if _is_usenet_stream(stream):
+            # Same Usenet release from several indexers is the NZB form of a
+            # duplicate: it follows the same "Filter duplicate sources" setting.
+            if not filter_enabled:
+                unique_streams.append(stream)
+                continue
             key = _usenet_dedup_key(stream)
             if key is not None:
                 if key in seen_usenet:
@@ -2428,8 +2433,6 @@ def _silent_scrape_next_episode(player):
         )
         
         if streams:
-            streams = deduplicate_streams(streams)
-            streams = sort_streams_by_quality(streams)
             try: dur = int(ADDON.getSetting('cache_sources_duration'))
             except: dur = 24
             cache_db.set_source_cache(search_id, streams, new_error, new_empty, active_providers, dur)
@@ -6625,7 +6628,8 @@ def list_sources(params):
                     target_providers=final_target,
                     override_title=override_title,
                     override_year=override_year,
-                    tmdb_id=tmdb_id
+                    tmdb_id=tmdb_id,
+                    baseline_streams=streams
                 )
                 scan_result['data'] = result
             except Exception as e:
@@ -6707,12 +6711,11 @@ def list_sources(params):
             streams = new_streams
             
         if streams or final_scanned:
-            streams = deduplicate_streams(streams)
-            streams = sort_streams_by_quality(streams)
+            # Cache the list before dedup: dedup follows the current setting,
+            # so toggling "Filter duplicate sources" changes a cached list at once.
             if use_cache:
-                cache_db.set_source_cache(search_id, streams, final_error, final_empty, final_scanned, cache_duration, cur_sort_opt + _SORT_CACHE_REV)
-            # lista e deja sortata cu optiunea curenta — display-ul nu mai re-sorteaza
-            cached_sort_opt = cur_sort_opt + _SORT_CACHE_REV
+                cache_db.set_source_cache(search_id, streams, final_error, final_empty, final_scanned, cache_duration)
+            cached_sort_opt = None
 
         try:
             _alt_prop2 = win.getProperty('tmdbmovies.alt_numbering') or ''
@@ -6739,12 +6742,10 @@ def list_sources(params):
         except: pass
         return
 
-    # Display filter; re-sort only when the option changed.
+    # Dedup + sort at display time so the duplicate setting applies to cached lists too.
+    streams = deduplicate_streams(streams)
+    streams = sort_streams_by_quality(streams)
     all_streams_count = len(streams)
-    try: cur_sort_opt = int(ADDON.getSetting('source_sorting') or '0')
-    except: cur_sort_opt = 0
-    if cached_sort_opt is None or cached_sort_opt != cur_sort_opt + _SORT_CACHE_REV:
-        streams = sort_streams_by_quality(streams)
     filtered_streams, quality_stats = filter_streams_for_display(streams)
     
     if not filtered_streams:
@@ -7153,7 +7154,6 @@ def initiate_download(params):
         if canceled: return
         
         if streams:
-            streams = sort_streams_by_quality(streams)
             scanned_now = [p for p in active_providers if p not in error_providers and p not in empty_providers]
             try: dur = int(ADDON.getSetting('cache_sources_duration'))
             except: dur = 24
