@@ -48,6 +48,7 @@ struct StreamStats
 };
 
 using StatsSink = std::function<void(const Plan&, const StreamStats&)>;
+using PositionSink = std::function<void(int64_t offset)>;
 
 class Stream
 {
@@ -67,6 +68,9 @@ public:
   void PrimeArticle(int index, std::vector<uint8_t> data);
   void PrimeArticleAt(int part, int index, std::vector<uint8_t> data);
   void SetStatsSink(StatsSink sink);
+  void SetPositionSink(PositionSink sink);
+  void SetSideLimit(int limit);
+  void TrimSidePools();
   void Close();
   int64_t Length() const;
   int64_t Read(int64_t offset, uint8_t* dest, size_t size, bool lead = true);

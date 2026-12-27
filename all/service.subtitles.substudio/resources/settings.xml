@@ -17,6 +17,11 @@
         <setting label="[I][COLOR gray]When active: see all subtitles, translate from any language.[/COLOR][/I]" type="lsep" />
 
         <setting id="filter_sdh" type="bool" label="Filter [B]SDH[/B] (Hearing Impaired) subtitles" default="true" />
+
+        <setting id="embedded_http" type="bool" label="Read subtitles inside the video ([B]HTTP/debrid[/B] and [B]Usenet VFS[/B])" default="true" />
+        <setting label="[I][COLOR gray]Shows the SRT tracks inside the playing MKV for debrid links (small HTTP Range reads) and for Usenet played through the TMDb Movies VFS.[/COLOR][/I]" type="lsep" />
+        <setting id="embedded_vfs_ahead" type="bool" label="Usenet: read the whole subtitle before translating ([B]extra Usenet traffic[/B])" default="true" />
+        <setting label="[I][COLOR gray]For Usenet releases whose MKV index lists the subtitle tracks: reads only the articles with subtitle blocks (about 1 GB per film) so the robot translates in full batches (120 / 300-500 lines). Releases without a subtitle index are read live while the film plays, without extra traffic.[/COLOR][/I]" type="lsep" />
 		
         <setting label="[B][COLOR orange]Robot[/COLOR][/B]" type="lsep" />
 

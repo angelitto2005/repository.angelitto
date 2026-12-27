@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-import os, sys, re, json, time, unicodedata, xbmc, xbmcaddon, xbmcgui, xbmcplugin, xbmcvfs, requests, threading
+import os, sys, re, json, time, unicodedata, hashlib, xbmc, xbmcaddon, xbmcgui, xbmcplugin, xbmcvfs, requests, threading
 from urllib.parse import unquote, urlencode, parse_qsl
 
 __addon__ = xbmcaddon.Addon()
@@ -59,6 +59,14 @@ try: import loader
 except Exception: pass
 
 try: import utils
+except Exception: pass
+
+mkv_remote = None
+try: import mkv_remote
+except Exception: pass
+
+mkv_live = None
+try: import mkv_live
 except Exception: pass
 
 try:
@@ -416,6 +424,41 @@ def _spawn_translation_thread(target_fn, kwargs, display_name):
     threading.Thread(target=_hb, daemon=True).start()
     return t
 
+def _spawn_robot_translation(robot_idx, safe_name, activate_done, chosen_lang, progressive=False):
+    """Show the start note and launch the robot chosen in settings."""
+    xbmcgui.Dialog().notification(ADDON_NAME, f'Translation [B][COLOR orange]{_get_lang_name(chosen_lang)}[/COLOR][/B] started...', ADDON_ICON, 3000)
+
+    # IMPORTANT: Calls to robots strictly in XML order!
+    if robot_idx in [1, 2] and gemini is not None: # Gemini Fast (Lite / Lite 3.5)
+        _spawn_translation_thread(
+            gemini.run_translation,
+            {'sub_addon_id': __id__, 'mode': 'fast', 'source_activate_event': activate_done, 'progressive': progressive},
+            safe_name
+        )
+    elif robot_idx in [3, 4, 5, 6, 7] and gemini is not None: # Gemini Slow (Flash 3.0 / 3.5 / 3.6 / 3.7 / Helium)
+        _spawn_translation_thread(
+            gemini.run_translation,
+            {'sub_addon_id': __id__, 'mode': 'slow', 'source_activate_event': activate_done, 'progressive': progressive},
+            safe_name
+        )
+    elif robot_idx in (0, 8): # Google Translate (Free, No API); 8 = old saved value
+        if google_free is not None:
+            _spawn_translation_thread(
+                google_free.run_translation,
+                {'sub_addon_id': __id__, 'source_activate_event': activate_done, 'progressive': progressive},
+                safe_name
+            )
+        else:
+            xbmcgui.Dialog().notification(ADDON_NAME, 'Google Translate module is unavailable!', ADDON_ICON, 5000)
+    else:
+        # Safety fallback to Gemini
+        if gemini is not None:
+            _spawn_translation_thread(
+                gemini.run_translation,
+                {'sub_addon_id': __id__, 'mode': 'fast', 'source_activate_event': activate_done, 'progressive': progressive},
+                safe_name
+            )
+
 # ════════════════════════════════════════════════════════════════════
 #  SAVED SUBTITLES FOLDER
 # ════════════════════════════════════════════════════════════════════
@@ -557,6 +600,819 @@ def _find_saved_subtitle(imdb_id, tmdb_id, video_title, season, episode):
     return matches
 
 # ════════════════════════════════════════════════════════════════════
+#  EMBEDDED SUBTITLES IN THE VIDEO
+#  Debrid (http/https): HTTP Range + MKV Cues (mkv_remote).
+#  Usenet (tmdbm://): a permanent VFS side reader follows the player's
+#  read-ahead window and collects the track as the film plays (mkv_live).
+# ════════════════════════════════════════════════════════════════════
+_EMBED_LOCK = threading.Lock()
+_EMBED_EVENT = threading.Event()
+_EMBED_STATE = {'started': False, 'tracks': []}
+_EMBED_PLACEHOLDER_SRT = "1\n00:00:00,000 --> 00:00:00,001\n \n"
+
+def _embedded_log(msg):
+    """Log for embedded subtitles even after the search race is finished."""
+    try:
+        if __addon__.getSettingBool('debug_logging'):
+            xbmc.log(f"SUBSTUDIO: {_mask_secrets(msg)}", xbmc.LOGINFO)
+    except Exception:
+        pass
+
+def _embedded_enabled():
+    try:
+        return bool(__addon__.getSettingBool('embedded_http')) and (mkv_remote is not None or mkv_live is not None)
+    except Exception:
+        return False
+
+def _embedded_http_link(raw_link):
+    link = str(raw_link or '')
+    if link.lower().startswith(('http://', 'https://')):
+        return link
+    return ''
+
+def _embedded_http_is_p2p(link):
+    """True for P2P streams served by TorrServer (local or custom address)."""
+    try:
+        from urllib.parse import urlsplit, parse_qs
+        parts = urlsplit(str(link or '').split('|', 1)[0])
+        host = (parts.hostname or '').lower()
+        if host in ('127.0.0.1', 'localhost', '::1', '0.0.0.0'):
+            return True
+        query = parse_qs(parts.query)
+        if '/stream/' in (parts.path or '') and 'link' in query and 'index' in query:
+            return True
+    except Exception:
+        pass
+    return False
+
+def _embedded_vfs_link(raw_link):
+    """tmdbm:// link when the video plays through the TMDb Movies Usenet VFS add-on."""
+    if mkv_live is None:
+        return ''
+    try:
+        return mkv_live.vfs_link(raw_link)
+    except Exception:
+        return ''
+
+def _mkv_lang_code(raw):
+    code = str(raw or '').strip().lower()
+    if not code or code in ('und', 'unknown', 'zxx', 'mis'):
+        return ''
+    code = code.split('-')[0]
+    return NORM.get(code, code if len(code) == 2 else '')
+
+
+_NATIVE_LANG_NAMES = (
+    ('english', 'en'), ('engleza', 'en'), ('roman', 'ro'), ('romana', 'ro'), ('român', 'ro'),
+    ('french', 'fr'), ('franc', 'fr'), ('dutch', 'nl'), ('nederland', 'nl'),
+    ('german', 'de'), ('deutsch', 'de'), ('spanish', 'es'), ('español', 'es'), ('espanol', 'es'),
+    ('italian', 'it'), ('italiano', 'it'), ('portug', 'pt'), ('russian', 'ru'), ('русск', 'ru'),
+    ('polish', 'pl'), ('polski', 'pl'), ('czech', 'cs'), ('češt', 'cs'), ('cest', 'cs'),
+    ('hungarian', 'hu'), ('magyar', 'hu'), ('turkish', 'tr'), ('türk', 'tr'), ('turk', 'tr'),
+    ('arabic', 'ar'), ('العربية', 'ar'), ('hebrew', 'he'), ('עברית', 'he'),
+    ('greek', 'el'), ('ελλην', 'el'), ('bulgarian', 'bg'), ('българ', 'bg'),
+    ('ukrain', 'uk'), ('україн', 'uk'), ('croat', 'hr'), ('hrvat', 'hr'),
+    ('serbian', 'sr'), ('srpski', 'sr'), ('slovak', 'sk'), ('sloven', 'sl'),
+    ('swedish', 'sv'), ('svenska', 'sv'), ('danish', 'da'), ('dansk', 'da'),
+    ('finnish', 'fi'), ('suomi', 'fi'), ('norwegian', 'no'), ('norsk', 'no'),
+    ('indonesian', 'id'), ('bahasa indonesia', 'id'), ('malay', 'ms'), ('bahasa melayu', 'ms'),
+    ('hindi', 'hi'), ('persian', 'fa'), ('farsi', 'fa'), ('catalan', 'ca'), ('català', 'ca'),
+    ('japanese', 'ja'), ('日本語', 'ja'), ('korean', 'ko'), ('한국어', 'ko'),
+    ('chinese', 'zh'), ('中文', 'zh'), ('thai', 'th'), ('ไทย', 'th'), ('vietnamese', 'vi'), ('tiếng việt', 'vi'),
+)
+
+
+def _embedded_track_lang(trk):
+    """Two-letter language of an embedded track: tag first, then the track name."""
+    raw = str(trk.get('lang') or '').strip().lower()
+    code = _mkv_lang_code(raw) if raw else ''
+    if code:
+        return code
+    name = str(trk.get('name') or '').strip().lower()
+    if not name:
+        return ''
+    for token, key in _NATIVE_LANG_NAMES:
+        if token in name:
+            return key
+    for key, label in LANG_MAP.items():
+        if name == label.lower() or name.startswith(label.lower() + ' '):
+            return key
+    return ''
+
+
+def _build_embedded_rows(embedded_tracks, title_base, target_norm, show_all):
+    """Rows for the SRT tracks inside the video, filtered like the online results."""
+    wanted = (target_norm, 'en')
+    embedded_rows = []
+    other_rows = []
+    for trk in embedded_tracks:
+        lang = _embedded_track_lang(trk)
+        lang_name = _get_lang_name(lang) if lang else 'Unknown'
+        tname = str(trk.get('name') or '').lower()
+        marks = []
+        if 'forced' in tname: marks.append('Forced')
+        if 'sdh' in tname: marks.append('SDH')
+        label = lang_name + (f" ({', '.join(marks)})" if marks else '')
+        lang_tag = lang or 'und'
+        line_count = trk.get('lines') or trk.get('cues') or 0
+        count_txt = f"({line_count} lines)" if line_count else "(live)"
+        row = {
+            'language_name': label,
+            'filename': f"{title_base}.{lang_tag}.srt [B][COLOR lime][FROM MKV][/COLOR][/B] [COLOR gray]{count_txt}[/COLOR]",
+            'url': '',
+            'l_code': lang_tag,
+            'l_code_norm': lang or 'und',
+            'api_filename': f"{title_base}.{lang_tag}.srt",
+            'is_local': False,
+            'is_sdh': 'sdh' in tname,
+            'is_embedded': True,
+            'track_num': trk['num'],
+            'is_chosen': bool(lang) and lang == target_norm,
+            'rating': 10.0,
+        }
+        if lang in wanted:
+            embedded_rows.append(row)
+        else:
+            other_rows.append(row)
+    if show_all or not embedded_rows:
+        # all languages requested, or no target/English track: show the rest too
+        embedded_rows.extend(other_rows)
+    return embedded_rows
+
+def _embedded_probe_worker(raw_link):
+    tracks = []
+    try:
+        mkv = mkv_remote.RemoteMkv(raw_link).load()
+        for t in mkv.text_tracks():
+            tracks.append({
+                'num': t['num'],
+                'lang': _mkv_lang_code(t.get('lang')),
+                'raw_lang': t.get('lang') or '',
+                'name': t.get('name') or '',
+                'codec': t.get('codec') or '',
+                'cues': t.get('cue_count', 0),
+            })
+        _embedded_log(f"[EMBEDDED] probe: {len(tracks)} readable text track(s), requests={mkv.reader.request_count}, bytes={mkv.reader.byte_count}")
+    except Exception as exc:
+        _embedded_log(f"[EMBEDDED] probe failed: {exc}")
+    with _EMBED_LOCK:
+        _EMBED_STATE['tracks'] = tracks
+    _EMBED_EVENT.set()
+
+def _embedded_vfs_probe_worker(raw_link):
+    tracks = []
+    try:
+        res = mkv_live.probe(raw_link)
+        tracks = res.get('tracks') or []
+        _embedded_log(f"[EMBEDDED] VFS probe: {len(tracks)} readable text track(s), requests={res.get('requests')}, bytes={res.get('bytes')}")
+    except Exception as exc:
+        _embedded_log(f"[EMBEDDED] VFS probe failed: {exc}")
+    with _EMBED_LOCK:
+        _EMBED_STATE['tracks'] = tracks
+    _EMBED_EVENT.set()
+
+def _embedded_start_probe(raw_link):
+    _EMBED_STATE['tracks'] = []
+    _EMBED_STATE['started'] = False
+    _EMBED_EVENT.clear()
+    if not _embedded_enabled():
+        return
+    link = _embedded_http_link(raw_link)
+    if link:
+        _EMBED_STATE['started'] = True
+        threading.Thread(target=_embedded_probe_worker, args=(link,), daemon=True).start()
+        return
+    vlink = _embedded_vfs_link(raw_link)
+    if vlink:
+        _EMBED_STATE['started'] = True
+        threading.Thread(target=_embedded_vfs_probe_worker, args=(vlink,), daemon=True).start()
+
+def _embedded_collect(timeout=8.0):
+    if not _EMBED_STATE.get('started'):
+        return []
+    _EMBED_EVENT.wait(timeout=timeout)
+    with _EMBED_LOCK:
+        return list(_EMBED_STATE.get('tracks') or [])
+
+def _write_text_file(path, text):
+    data = text.encode('utf-8')
+    try:
+        fh = xbmcvfs.File(path, 'wb')
+        fh.write(data)
+        fh.close()
+    except Exception:
+        with open(path, 'wb') as f:
+            f.write(data)
+
+def _embedded_cache_path(raw_link, track_num):
+    base = str(raw_link or '').split('|', 1)[0].split('?', 1)[0]
+    key = 'v2_' + hashlib.sha1(base.encode('utf-8', 'ignore')).hexdigest()[:20]
+    profile = xbmcvfs.translatePath(__addon__.getAddonInfo('profile'))
+    folder = os.path.join(profile, 'embedded_cache')
+    return folder, os.path.join(folder, f"{key}_t{track_num}.srt")
+
+def _clean_release_name(raw_name):
+    """Return a torrent/release file name without extension, or '' if it is not usable."""
+    base = str(raw_name or '').strip().split('\n')[0].strip()
+    base = re.sub(r'\.(mkv|mp4|avi|webm|m4v|mov|ts|m2ts|wmv|flv)$', '', base, flags=re.IGNORECASE)
+    if len(base) < 8 or 'token=' in base.lower():
+        return ''
+    if re.fullmatch(r'[0-9a-fA-F\-]{16,}', base):
+        return ''
+    if not re.search(r'[._\- ]', base):
+        return ''
+    return base
+
+def _embedded_release_name(raw_link):
+    """Torrent/release file name from the playing link, or '' if the link has none."""
+    link = str(raw_link or '').split('|', 1)[0].split('?', 1)[0]
+    try:
+        base = unquote(os.path.basename(link))
+    except Exception:
+        return ''
+    return _clean_release_name(base)
+
+def _embedded_release_prop():
+    """Torrent name that TMDb Movies stores while it plays a stream."""
+    try:
+        return _clean_release_name(xbmc.getInfoLabel("Window(10000).Property(tmdbmovies.release_name)"))
+    except Exception:
+        return ''
+
+def _embedded_title(video_title, year, season, episode, fallback=''):
+    """Clean video name for the embedded subtitle row and for the saved file."""
+    name = str(video_title or '').strip()
+    if (not name or 'token=' in name.lower()
+            or re.fullmatch(r'[0-9a-fA-F\-]{20,}', name)):
+        name = str(fallback or '').strip()
+        name = re.sub(r'[0-9a-fA-F]{8}-[0-9a-fA-F\-]{20,}', ' ', name)
+        name = re.sub(r'(?i)token=.*$', '', name).strip(' .-_')
+    name = re.sub(r'\.(mkv|mp4|avi|webm|m4v|mov|ts|m2ts|wmv|flv)$', '', name, flags=re.IGNORECASE)
+    if not name:
+        name = 'Video'
+    name = re.sub(r'\s+', ' ', name).strip()
+    try:
+        if year and str(year) not in name:
+            name = f"{name} ({year})"
+        if season and episode and str(season) not in ('', '0') and int(season) > 0:
+            name = f"{name} S{int(season):02d}E{int(episode):02d}"
+    except Exception:
+        pass
+    return name
+
+def _embedded_download_worker(track_num, playing_link, dest_path, temp_path, safe_name,
+                              robot_on, robot_idx, normalized_lcode, chosen_lang, activate_done):
+    """Read, activate and translate an in-video subtitle in the background."""
+    if _embedded_vfs_link(playing_link):
+        _embedded_vfs_live_worker(track_num, playing_link, dest_path, temp_path, safe_name,
+                                  robot_on, robot_idx, normalized_lcode, chosen_lang, activate_done)
+        return
+    http_link = _embedded_http_link(playing_link)
+    if mkv_live is not None and http_link and _embedded_http_is_p2p(http_link):
+        # TorrServer (P2P): read only around the playback position, never ahead over the swarm.
+        _embedded_http_live_worker(track_num, playing_link, dest_path, temp_path, safe_name,
+                                   robot_on, robot_idx, normalized_lcode, chosen_lang, activate_done)
+        return
+    try:
+        text = _extract_embedded_text(track_num, playing_link,
+                                      notify_fail=not (mkv_live is not None and http_link))
+        if not text:
+            if mkv_live is not None and http_link:
+                _embedded_log(f"[EMBEDDED] track {track_num}: HTTP ahead read failed, following live while the film plays")
+                _embedded_http_live_worker(track_num, playing_link, dest_path, temp_path, safe_name,
+                                           robot_on, robot_idx, normalized_lcode, chosen_lang, activate_done)
+            return
+        text = repair_mojibake(text).lstrip('\ufeff')
+        try:
+            activate_done.wait(2.0)
+        except Exception:
+            pass
+        _write_text_file(dest_path, text)
+        try:
+            _write_text_file(temp_path, text)
+        except Exception:
+            pass
+        source_ready = threading.Event()
+        try:
+            xbmc.Player().setSubtitles(temp_path)
+        except Exception:
+            pass
+        finally:
+            source_ready.set()
+
+        if normalized_lcode != chosen_lang:
+            if robot_on:
+                _spawn_robot_translation(robot_idx, safe_name, source_ready, chosen_lang)
+            else:
+                xbmcgui.Dialog().notification(ADDON_NAME, f'Subtitle [B][COLOR orange]{_get_lang_name(normalized_lcode)}[/COLOR][/B] activated. Robot stopped!', ADDON_ICON, 4000)
+                _log_debug(f"Embedded subtitle language is OK ({normalized_lcode}), but robot setting is off, so no translation.")
+        else:
+            _log_debug(f"Embedded subtitle language is already OK ({normalized_lcode}), no translation needed.")
+    except Exception as exc:
+        _log_error(f"[EMBEDDED] background download failed: {exc}")
+
+def _embedded_vfs_cache_file(raw_link, track_num):
+    folder, _ = _embedded_cache_path(raw_link, track_num)
+    try:
+        token = mkv_live.link_token(mkv_live.vfs_link(raw_link))
+    except Exception:
+        token = ''
+    if not token:
+        base = str(raw_link or '').split('|', 1)[0].split('?', 1)[0]
+        token = hashlib.sha1(base.encode('utf-8', 'ignore')).hexdigest()[:20]
+    return os.path.join(folder, f"vfs_{token}_t{track_num}.json")
+
+def _embedded_vfs_ahead_enabled():
+    try:
+        return bool(__addon__.getSettingBool('embedded_vfs_ahead'))
+    except Exception:
+        return True
+
+def _embedded_vfs_ahead_worker(track_num, link, dest_path, temp_path, safe_name,
+                               robot_on, robot_idx, normalized_lcode, chosen_lang,
+                               activate_done, plan_points, robot_needed):
+    """Read the whole indexed subtitle track ahead (like HTTP), then translate in full batches."""
+    try:
+        activate_done.wait(2.0)
+    except Exception:
+        pass
+    total = len(plan_points.get('points') or [])
+    try:
+        xbmcgui.Dialog().notification(ADDON_NAME, f'Reading subtitle from the video... ({total} lines)', ADDON_ICON, 3500)
+    except Exception:
+        pass
+    progress = None
+    try:
+        progress = xbmcgui.DialogProgressBG()
+        progress.create(ADDON_NAME, f'Reading subtitle from the video... 0/{total}')
+    except Exception:
+        progress = None
+    last_note = {'ts': 0.0}
+
+    def on_progress(done, all_lines):
+        try:
+            pct = int(done * 100 / all_lines) if all_lines else 0
+            if progress is not None:
+                progress.update(pct, heading=ADDON_NAME, message=f'Reading subtitle from the video... {done}/{all_lines}')
+            now = time.time()
+            if done < all_lines and now - last_note['ts'] >= 5.0:
+                last_note['ts'] = now
+                xbmcgui.Dialog().notification(ADDON_NAME, f'Reading subtitle from the video... {pct}%', ADDON_ICON, 2500)
+        except Exception:
+            pass
+
+    text = ''
+    stats = {}
+    try:
+        _embedded_log(f"[EMBEDDED] VFS track {track_num}: reading {total} cue(s) ahead (parallel reads: {mkv_live.default_workers()})...")
+        text, stats = mkv_live.extract_ahead(link, track_num, progress=on_progress, plan=plan_points)
+        _embedded_log(f"[EMBEDDED] VFS track {track_num} read ahead: chars={len(text)}, stats={stats}")
+    except Exception as exc:
+        _log_error(f"[EMBEDDED] VFS ahead extraction failed: {exc}")
+        text = ''
+    finally:
+        try:
+            if progress is not None:
+                progress.close()
+        except Exception:
+            pass
+
+    if not text or '-->' not in text:
+        _embedded_log(f"[EMBEDDED] VFS ahead returned nothing; falling back to live reading")
+        try:
+            xbmcgui.Dialog().notification(ADDON_NAME, 'Reading live while the film plays...', ADDON_ICON, 3500)
+        except Exception:
+            pass
+        _embedded_vfs_live_worker(track_num, link, dest_path, temp_path, safe_name,
+                                  robot_on, robot_idx, normalized_lcode, chosen_lang,
+                                  activate_done, allow_ahead=False)
+        return
+
+    text = repair_mojibake(text).lstrip('\ufeff')
+    _write_text_file(dest_path, text)
+    try:
+        _write_text_file(temp_path, text)
+    except Exception:
+        pass
+    source_ready = threading.Event()
+    try:
+        if xbmc.getCondVisibility('Player.HasVideo'):
+            xbmc.Player().setSubtitles(temp_path)
+    except Exception:
+        pass
+    finally:
+        source_ready.set()
+    if robot_needed:
+        _spawn_robot_translation(robot_idx, safe_name, source_ready, chosen_lang)
+    else:
+        xbmcgui.Dialog().notification(ADDON_NAME, f'Subtitle [B][COLOR orange]{_get_lang_name(normalized_lcode)}[/COLOR][/B] activated from the video.', ADDON_ICON, 4000)
+
+def _embedded_vfs_live_worker(track_num, playing_link, dest_path, temp_path, safe_name,
+                              robot_on, robot_idx, normalized_lcode, chosen_lang, activate_done,
+                              allow_ahead=True):
+    """Follow a Usenet VFS stream behind the player and publish the subtitle as it grows."""
+    try:
+        activate_done.wait(2.0)
+    except Exception:
+        pass
+    link = _embedded_vfs_link(playing_link)
+    if not link or mkv_live is None:
+        xbmcgui.Dialog().notification(ADDON_NAME, 'The playing link is not a Usenet VFS stream.', xbmcgui.NOTIFICATION_ERROR, 5000)
+        return
+    robot_needed = bool(robot_on and normalized_lcode != chosen_lang)
+    if allow_ahead and _embedded_vfs_ahead_enabled():
+        plan_points = None
+        try:
+            plan_points = mkv_live.ahead_points(link, track_num)
+        except Exception as exc:
+            _embedded_log(f"[EMBEDDED] VFS ahead check failed: {exc}")
+        if plan_points:
+            _embedded_vfs_ahead_worker(track_num, link, dest_path, temp_path, safe_name,
+                                       robot_on, robot_idx, normalized_lcode, chosen_lang,
+                                       activate_done, plan_points, robot_needed)
+            return
+        _embedded_log(f"[EMBEDDED] VFS track {track_num}: no subtitle Cues index, reading live while the film plays")
+        try:
+            xbmcgui.Dialog().notification(ADDON_NAME, 'No subtitle index in this release: reading live while the film plays.', ADDON_ICON, 4000)
+        except Exception:
+            pass
+    player = xbmc.Player()
+    token = ''
+    try: token = mkv_live.link_token(link)
+    except Exception: token = ''
+    plan = mkv_live.plan_info(token)
+    pos_state = {'last': None}
+
+    def limit_fn():
+        pos = mkv_live.read_position(token) if token else None
+        if pos is not None:
+            pos_state['last'] = pos
+        pos = pos_state['last']
+        if pos is None:
+            try:
+                t = float(player.getTime() or 0)
+                total = float(player.getTotalTime() or 0)
+                if total > 1 and plan.get('length'):
+                    pos = int(plan['length'] * (t / total))
+            except Exception:
+                pos = None
+        if pos is None:
+            return None
+        prefetch = plan.get('prefetch') or (64 * 1024 * 1024)
+        return int(pos) + max(2 * 1024 * 1024, prefetch - 8 * 1024 * 1024)
+
+    def player_time_fn():
+        try: return float(player.getTime() or 0)
+        except Exception: return 0.0
+
+    def total_time_fn():
+        try: return float(player.getTotalTime() or 0)
+        except Exception: return 0.0
+
+    cache_file = _embedded_vfs_cache_file(link, track_num)
+    follower = mkv_live.Follower(link, track_num, plan=plan, limit_fn=limit_fn,
+                                 player_time_fn=player_time_fn, total_time_fn=total_time_fn,
+                                 cache_file=cache_file)
+    done_marker = dest_path + '.done'
+    try:
+        if os.path.exists(done_marker): os.remove(done_marker)
+    except Exception:
+        pass
+    seeded = follower.load_cache()
+    if seeded:
+        follower.changed = True
+    started_at = time.time()
+    try:
+        now_play = player_time_fn()
+        total = total_time_fn()
+        length = plan.get('length') or 0
+        cache_bytes = plan.get('cache') or (128 * 1024 * 1024)
+        bytes_per_sec = (length / total) if (total > 1 and length > 0) else (0.9 * 1024 * 1024)
+        # Stay well inside the VFS article cache: behind the player's read
+        # position the engine only keeps the last 'cache' bytes of articles.
+        lookback_bytes = max(0.0, min(cache_bytes * 0.3, 32 * 1024 * 1024) - 16 * 1024 * 1024)
+        lookback_sec = lookback_bytes / max(1.0, bytes_per_sec)
+        start_sec = max(0.0, now_play - lookback_sec)
+    except Exception:
+        start_sec = 0.0
+    translation_started = False
+    robot_ready = threading.Event()
+    robot_ready.set()
+    last_publish = 0.0
+    last_save = time.time()
+    published_sig = None
+    completed = False
+    try:
+        follower.open(start_sec)
+        _embedded_log(f"[EMBEDDED] VFS track {track_num}: following from {start_sec:.0f}s (cached blocks={seeded}, prefetch={int((plan.get('prefetch') or 0) / 1048576)}MB)")
+        while True:
+            try:
+                if not player.isPlaying():
+                    break
+                cur_file = player.getPlayingFile()
+                if token and token not in str(cur_file):
+                    break
+            except Exception:
+                break
+            play_t = player_time_fn()
+            margin_sec = 15.0
+            try:
+                total = total_time_fn()
+                length = plan.get('length') or 0
+                if total > 1 and length > 0:
+                    margin_sec = max(5.0, ((plan.get('prefetch') or 0) * 0.6) / max(1.0, length / total))
+            except Exception:
+                pass
+            try:
+                follower.check_seek(play_t, margin_sec)
+            except Exception:
+                pass
+            try:
+                follower.step()
+            except Exception as exc:
+                if not step_error_logged:
+                    step_error_logged = True
+                    _embedded_log(f"[EMBEDDED] HTTP track {track_num}: read problem, retrying ({exc})")
+                time.sleep(0.3)
+                continue
+            now = time.time()
+            if follower.changed and (now - last_publish >= 1.0 or published_sig is None):
+                srt = follower.srt()
+                if srt:
+                    _write_text_file(dest_path, srt)
+                    if not robot_needed:
+                        _write_text_file(temp_path, srt)
+                        try:
+                            if xbmc.getCondVisibility('Player.HasVideo'):
+                                player.setSubtitles(temp_path)
+                        except Exception:
+                            pass
+                    if robot_needed and not translation_started:
+                        _spawn_robot_translation(robot_idx, safe_name, robot_ready, chosen_lang, progressive=True)
+                        translation_started = True
+                    follower.changed = False
+                    last_publish = now
+                    published_sig = follower.block_count()
+            if follower.done:
+                completed = True
+                break
+            if follower.new_blocks and now - last_save >= 10.0:
+                follower.save_cache()
+                last_save = now
+            time.sleep(0.25)
+    except Exception as exc:
+        _log_error(f"[EMBEDDED] VFS live worker failed: {exc}")
+    finally:
+        try:
+            follower.save_cache()
+        except Exception:
+            pass
+        try:
+            follower.close()
+        except Exception:
+            pass
+        try:
+            srt = follower.srt()
+            if srt:
+                _write_text_file(dest_path, srt)
+                if not robot_needed:
+                    _write_text_file(temp_path, srt)
+                    try:
+                        if xbmc.getCondVisibility('Player.HasVideo'):
+                            player.setSubtitles(temp_path)
+                    except Exception:
+                        pass
+            _write_text_file(done_marker, 'done\n')
+        except Exception:
+            pass
+        count = follower.block_count()
+        _embedded_log(f"[EMBEDDED] VFS track {track_num} stopped: blocks={count}, completed={completed}, elapsed={round(time.time() - started_at, 1)}s")
+        if not robot_needed:
+            if count:
+                xbmcgui.Dialog().notification(ADDON_NAME, f'Subtitle [B][COLOR orange]{_get_lang_name(normalized_lcode)}[/COLOR][/B] activated from the video.', ADDON_ICON, 4000)
+            else:
+                xbmcgui.Dialog().notification(ADDON_NAME, 'Could not read the subtitle from the video.', xbmcgui.NOTIFICATION_ERROR, 5000)
+
+def _embedded_http_live_worker(track_num, playing_link, dest_path, temp_path, safe_name,
+                               robot_on, robot_idx, normalized_lcode, chosen_lang, activate_done):
+    """Follow an HTTP stream (TorrServer P2P) behind the player and publish the subtitle as it grows."""
+    try:
+        activate_done.wait(2.0)
+    except Exception:
+        pass
+    link = _embedded_http_link(playing_link)
+    if not link or mkv_live is None:
+        xbmcgui.Dialog().notification(ADDON_NAME, 'The playing link is not a direct HTTP stream.', xbmcgui.NOTIFICATION_ERROR, 5000)
+        return
+    robot_needed = bool(robot_on and normalized_lcode != chosen_lang)
+    player = xbmc.Player()
+
+    def player_time_fn():
+        try: return float(player.getTime() or 0)
+        except Exception: return 0.0
+
+    def total_time_fn():
+        try: return float(player.getTotalTime() or 0)
+        except Exception: return 0.0
+
+    margin_sec = 4.0
+
+    cache_file = _embedded_vfs_cache_file(link, track_num)
+    # Cue-driven: one ~4 KB window per subtitle line, read when the player nears it.
+    # The window lies in the cluster the player is fetching, so P2P traffic does not grow.
+    follower = mkv_live.HttpCueFollower(link, track_num,
+                                        player_time_fn=player_time_fn, total_time_fn=total_time_fn,
+                                        cache_file=cache_file, ahead_seconds=3.0)
+    done_marker = dest_path + '.done'
+    try:
+        if os.path.exists(done_marker): os.remove(done_marker)
+    except Exception:
+        pass
+    seeded = follower.load_cache()
+    if seeded:
+        follower.changed = True
+    started_at = time.time()
+    try:
+        now_play = player_time_fn()
+    except Exception:
+        now_play = 0.0
+    start_sec = max(0.0, now_play - 2.0)
+    base_link = str(playing_link).split('|', 1)[0].split('?', 1)[0]
+    translation_started = False
+    robot_ready = threading.Event()
+    robot_ready.set()
+    last_publish = 0.0
+    last_save = time.time()
+    published_sig = None
+    completed = False
+    step_error_logged = False
+    try:
+        follower.open(start_sec)
+        _embedded_log(f"[EMBEDDED] HTTP track {track_num}: following from {start_sec:.0f}s (cached blocks={seeded}, {len(follower.points)} cue windows)")
+        while True:
+            try:
+                if not player.isPlaying():
+                    break
+                cur_base = str(player.getPlayingFile() or '').split('|', 1)[0].split('?', 1)[0]
+                if cur_base != base_link:
+                    break
+            except Exception:
+                break
+            play_t = player_time_fn()
+            try:
+                follower.check_seek(play_t, margin_sec)
+            except Exception:
+                pass
+            try:
+                follower.step()
+            except Exception as exc:
+                if not step_error_logged:
+                    step_error_logged = True
+                    _embedded_log(f"[EMBEDDED] HTTP track {track_num}: read problem, retrying ({exc})")
+                time.sleep(0.3)
+                continue
+            now = time.time()
+            if follower.changed and (now - last_publish >= 1.0 or published_sig is None):
+                srt = follower.srt()
+                if srt:
+                    _write_text_file(dest_path, srt)
+                    if not robot_needed:
+                        _write_text_file(temp_path, srt)
+                        try:
+                            if xbmc.getCondVisibility('Player.HasVideo'):
+                                player.setSubtitles(temp_path)
+                        except Exception:
+                            pass
+                    if robot_needed and not translation_started:
+                        _spawn_robot_translation(robot_idx, safe_name, robot_ready, chosen_lang, progressive=True)
+                        translation_started = True
+                    follower.changed = False
+                    last_publish = now
+                    published_sig = follower.block_count()
+            if follower.done:
+                completed = True
+                break
+            if follower.new_blocks and now - last_save >= 10.0:
+                follower.save_cache()
+                last_save = now
+            time.sleep(0.25)
+    except Exception as exc:
+        _log_error(f"[EMBEDDED] HTTP live worker failed: {exc}")
+    finally:
+        try:
+            follower.save_cache()
+        except Exception:
+            pass
+        try:
+            follower.close()
+        except Exception:
+            pass
+        try:
+            srt = follower.srt()
+            if srt:
+                _write_text_file(dest_path, srt)
+                if not robot_needed:
+                    _write_text_file(temp_path, srt)
+                    try:
+                        if xbmc.getCondVisibility('Player.HasVideo'):
+                            player.setSubtitles(temp_path)
+                    except Exception:
+                        pass
+            _write_text_file(done_marker, 'done\n')
+        except Exception:
+            pass
+        count = follower.block_count()
+        _embedded_log(f"[EMBEDDED] HTTP track {track_num} stopped: blocks={count}, completed={completed}, elapsed={round(time.time() - started_at, 1)}s")
+        if not robot_needed:
+            if count:
+                xbmcgui.Dialog().notification(ADDON_NAME, f'Subtitle [B][COLOR orange]{_get_lang_name(normalized_lcode)}[/COLOR][/B] activated from the video.', ADDON_ICON, 4000)
+            else:
+                xbmcgui.Dialog().notification(ADDON_NAME, 'Could not read the subtitle from the video.', xbmcgui.NOTIFICATION_ERROR, 5000)
+
+
+def _extract_embedded_text(track_num, raw_link, notify_fail=True):
+    """Read one embedded SRT track from the playing HTTP link. Returns SRT text or ''."""
+    try:
+        track_num = int(str(track_num))
+    except Exception:
+        _log_error("Embedded subtitle: bad track number")
+        return ''
+    link = _embedded_http_link(raw_link)
+    if not link:
+        if _embedded_vfs_link(raw_link):
+            xbmcgui.Dialog().notification(ADDON_NAME, 'Usenet subtitles are read live while the video plays.', ADDON_ICON, 4000)
+            return ''
+        xbmcgui.Dialog().notification(ADDON_NAME, 'The playing link is not a direct HTTP stream.', xbmcgui.NOTIFICATION_ERROR, 5000)
+        return ''
+    folder, cache_path = _embedded_cache_path(link, track_num)
+    try:
+        if xbmcvfs.exists(cache_path):
+            fh = xbmcvfs.File(cache_path)
+            raw = fh.read()
+            fh.close()
+            cached = raw.decode('utf-8', 'replace') if isinstance(raw, bytes) else raw
+            if cached and '-->' in cached:
+                _embedded_log(f"[EMBEDDED] cache hit for track {track_num}")
+                return cached
+    except Exception:
+        pass
+
+    try:
+        xbmcgui.Dialog().notification(ADDON_NAME, f'Reading subtitle from the video... (track {track_num})', ADDON_ICON, 3500)
+    except Exception:
+        pass
+    progress = None
+    try:
+        progress = xbmcgui.DialogProgressBG()
+        progress.create(ADDON_NAME, f'Reading subtitle from the video (track {track_num})...')
+    except Exception:
+        progress = None
+    last_note = {'ts': 0.0}
+
+    def on_progress(done, total):
+        try:
+            pct = int(done * 100 / total) if total else 0
+            if progress is not None:
+                progress.update(pct, heading=ADDON_NAME, message=f'Reading subtitle from the video... {done}/{total}')
+            now = time.time()
+            if done < total and now - last_note['ts'] >= 5.0:
+                last_note['ts'] = now
+                xbmcgui.Dialog().notification(ADDON_NAME, f'Reading subtitle from the video... {pct}%', ADDON_ICON, 2500)
+        except Exception:
+            pass
+
+    text = ''
+    try:
+        _embedded_log(f"[EMBEDDED] track {track_num}: reading from the video...")
+        mkv = mkv_remote.RemoteMkv(link)
+        mkv.wait_rate_limit = True
+        mkv.load()
+        text = mkv.extract_track(track_num, progress=on_progress)
+        _embedded_log(f"[EMBEDDED] track {track_num} read: chars={len(text)}, stats={mkv.last_stats}")
+    except Exception as exc:
+        _log_error(f"[EMBEDDED] extraction failed: {exc}")
+        text = ''
+    finally:
+        try:
+            if progress is not None:
+                progress.close()
+        except Exception:
+            pass
+
+    if text and '-->' in text:
+        try:
+            if not xbmcvfs.exists(folder + os.sep):
+                xbmcvfs.mkdirs(folder + os.sep)
+            _write_text_file(cache_path, text)
+        except Exception:
+            pass
+        return text
+    if notify_fail:
+        xbmcgui.Dialog().notification(ADDON_NAME, 'Could not read the subtitle from the video.', xbmcgui.NOTIFICATION_ERROR, 5000)
+    return ''
+
+
+# ════════════════════════════════════════════════════════════════════
 #  SEARCH
 # ════════════════════════════════════════════════════════════════════
 def search():
@@ -662,6 +1518,7 @@ def search():
             raw_link = xbmc.Player().getPlayingFile()
             file_path = unquote(raw_link)
             _log_debug(f"Checking file link for clues: {raw_link}")
+            _embedded_start_probe(raw_link)
 
             if not imdb_id or str(imdb_id) in junk_ids:
                 match_imdb = re.search(r'(?:media_id|imdb|imdb_id|title)=([^&]+)', file_path, re.IGNORECASE)
@@ -1030,6 +1887,22 @@ def search():
 
     all_results.extend(online_results)
 
+    embedded_tracks = _embedded_collect()
+    if embedded_tracks:
+        try:
+            playing_raw = xbmc.Player().getPlayingFile()
+            playing_url = unquote(playing_raw.split('|', 1)[0]).split('?', 1)[0]
+            fallback_name = os.path.splitext(os.path.basename(playing_url))[0]
+        except Exception:
+            playing_raw, fallback_name = '', ''
+        release_name = _embedded_release_prop() or _embedded_release_name(playing_raw)
+        if release_name:
+            title_base = _safe_filename(release_name)
+        else:
+            title_base = _embedded_title(video_title, kodi_year, s, e, fallback_name)
+        target_norm = NORM.get(l_code, l_code)
+        all_results.extend(_build_embedded_rows(embedded_tracks, title_base, target_norm, show_all))
+
     if filter_sdh:
         normal_subs = [r for r in all_results if not r.get('is_sdh', False)]
         if normal_subs:
@@ -1038,7 +1911,7 @@ def search():
     try: video_path = xbmc.Player().getPlayingFile().lower()
     except: video_path = ""
 
-    all_results.sort(key=lambda x: (not x.get('is_local', False), not x['is_chosen'], x['language_name']))
+    all_results.sort(key=lambda x: (not x.get('is_local', False), not x['is_chosen'], 0 if x.get('is_embedded') else 1, x['language_name']))
 
     for res in all_results:
         li = xbmcgui.ListItem(label=res['language_name'])
@@ -1064,9 +1937,12 @@ def search():
         sub_name_lower = res.get('api_filename', '').lower()
         sync_tags = ['amzn', 'web-dl', 'webrip', 'bluray', 'brrip', 'x264', 'x265', 'hevc', '1080p', '720p', '2160p']
         m_score = sum(1 for tag in sync_tags if tag in sub_name_lower and tag in video_path)
-        li.setProperty('sync', "true" if (res.get('is_local', False) or m_score > 0) else "false")
+        li.setProperty('sync', "true" if (res.get('is_local', False) or res.get('is_embedded', False) or m_score > 0) else "false")
 
         d_params = {'action': 'download', 'url': res['url'], 'l_code': res['l_code'], 'api_filename': res['api_filename'], 'is_local': '1' if res.get('is_local', False) else '0'}
+        if res.get('is_embedded', False):
+            d_params['embedded'] = '1'
+            d_params['track'] = str(res.get('track_num', ''))
         xbmcplugin.addDirectoryItem(handle=HANDLE, url=f"{sys.argv[0]}?{urlencode(d_params)}", listitem=li)
 
     xbmcplugin.endOfDirectory(HANDLE)
@@ -1082,6 +1958,7 @@ def download(params):
         url       = unquote(params.get('url', ''))
         l_code    = params.get('l_code', 'unknown')
         is_local  = params.get('is_local', '0') == '1'
+        is_embedded = params.get('embedded', '0') == '1'
 
         try: chosen_lang = LANGS[__addon__.getSettingInt('subs_languages')]
         except Exception: chosen_lang = "ro"
@@ -1150,7 +2027,7 @@ def download(params):
         try:
             _, old_files = xbmcvfs.listdir(dest_dir)
             for f in old_files:
-                if f.lower().endswith('.srt'):
+                if f.lower().endswith('.srt') or f.lower().endswith('.srt.done'):
                     try: xbmcvfs.delete(os.path.join(dest_dir, f))
                     except Exception: pass
         except Exception:
@@ -1179,6 +2056,12 @@ def download(params):
 
         if is_local:
             xbmcvfs.copy(url, dest_path)
+        elif is_embedded:
+            # Small placeholder so Kodi closes the subtitle window at once;
+            # the real track is read in the background and replaces it.
+            try: playing_link = xbmc.Player().getPlayingFile()
+            except Exception: playing_link = ''
+            _write_text_file(dest_path, _EMBED_PLACEHOLDER_SRT)
         else:
             r = requests.get(url, timeout=20, headers=HEADERS)
             if not r.ok or b'<html' in r.content.lower():
@@ -1228,40 +2111,16 @@ def download(params):
 
         if is_local:
             xbmcgui.Dialog().notification(ADDON_NAME, f'Local subtitle [B][COLOR orange]{_get_lang_name(chosen_lang)}[/COLOR][/B] activated!', ADDON_ICON, 3000)
+        elif is_embedded:
+            threading.Thread(
+                target=_embedded_download_worker,
+                args=(params.get('track', ''), playing_link, dest_path, temp_path, safe_name,
+                      robot_on, robot_idx, normalized_lcode, chosen_lang, activate_done),
+                daemon=True
+            ).start()
         elif needs_translation:
             if robot_on:
-                xbmcgui.Dialog().notification(ADDON_NAME, f'Translation [B][COLOR orange]{_get_lang_name(chosen_lang)}[/COLOR][/B] started...', ADDON_ICON, 3000)
-                
-                # IMPORTANT: Calls to robots strictly in XML order!
-                if robot_idx in [1, 2] and gemini is not None: # Gemini Fast (Lite / Lite 3.5)
-                    _spawn_translation_thread(
-                        gemini.run_translation,
-                        {'sub_addon_id': __id__, 'mode': 'fast', 'source_activate_event': activate_done},
-                        safe_name
-                    )
-                elif robot_idx in [3, 4, 5, 6, 7] and gemini is not None: # Gemini Slow (Flash 3.0 / 3.5 / 3.6 / 3.7 / Helium)
-                    _spawn_translation_thread(
-                        gemini.run_translation,
-                        {'sub_addon_id': __id__, 'mode': 'slow', 'source_activate_event': activate_done},
-                        safe_name
-                    )
-                elif robot_idx in (0, 8): # Google Translate (Free, No API); 8 = old saved value
-                    if google_free is not None:
-                        _spawn_translation_thread(
-                            google_free.run_translation,
-                            {'sub_addon_id': __id__, 'source_activate_event': activate_done},
-                            safe_name
-                        )
-                    else:
-                        xbmcgui.Dialog().notification(ADDON_NAME, 'Google Translate module is unavailable!', ADDON_ICON, 5000)
-                else:
-                    # Safety fallback to Gemini
-                    if gemini is not None:
-                        _spawn_translation_thread(
-                            gemini.run_translation,
-                            {'sub_addon_id': __id__, 'mode': 'fast', 'source_activate_event': activate_done},
-                            safe_name
-                        )
+                _spawn_robot_translation(robot_idx, safe_name, activate_done, chosen_lang)
             else:
                 xbmcgui.Dialog().notification(ADDON_NAME, f'Subtitle [B][COLOR orange]{_get_lang_name(normalized_lcode)}[/COLOR][/B] activated. Robot stopped!', ADDON_ICON, 4000)
                 _log_debug(f"Language is OK ({l_code}), but robot setting is off, so no translation.")

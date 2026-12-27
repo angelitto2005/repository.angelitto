@@ -33,6 +33,10 @@ constexpr int64_t kKeepBytes = 4 * 1024 * 1024;
 constexpr int64_t kKeepShare = 16;
 constexpr int64_t kKeepArticles = 8;
 constexpr int64_t kSideQueueDistance = 256 * 1024 * 1024;
+constexpr int kSideMaxActive = 12;
+constexpr int kSidePoolLimit = 128;
+constexpr int kSidePipeline = 2;
+constexpr int kSideMaxWorkers = 48;
 constexpr int kWorkerMargin = 8;
 // Extra threads that only exist so a demand article or a hedge can grab a
 // free connection while every prefetch worker is stuck on a slow batch.
@@ -646,6 +650,27 @@ public:
 
     for (int index = 0; index < static_cast<int>(plan_->servers.size()); ++index)
       pools_.push_back(std::make_unique<Pool>(plan_->servers[index], index));
+    // Dedicated side-read pools: same providers and credentials, their own
+    // connection allowance (opened lazily, only when side reads run).
+    for (int index = 0; index < static_cast<int>(plan_->servers.size()); ++index)
+    {
+      if (plan_->servers[index].backup)
+        continue;
+      ServerConfig side = plan_->servers[index];
+      side.connections = kSidePoolLimit;
+      side_pools_.push_back(
+          std::make_unique<Pool>(side, static_cast<int>(pools_.size()) + index));
+    }
+    if (side_pools_.empty())
+    {
+      for (int index = 0; index < static_cast<int>(plan_->servers.size()); ++index)
+      {
+        ServerConfig side = plan_->servers[index];
+        side.connections = kSidePoolLimit;
+        side_pools_.push_back(
+            std::make_unique<Pool>(side, static_cast<int>(pools_.size()) + index));
+      }
+    }
     int connections = 0;
     int primary_pools = 0;
     for (const auto& pool : pools_)
@@ -869,6 +894,8 @@ public:
       seek_pending_.store(true);
     }
     read_offset_.store(offset);
+    if (!tail_probe)
+      NotifyPosition(offset, seek);
     const int64_t got = ReadRange(offset, dest, size, false, tail_read);
     if (got > 0)
       read_bytes_.fetch_add(got);
@@ -987,6 +1014,49 @@ public:
   void SetStatsSink(StatsSink sink)
   {
     stats_sink_ = std::move(sink);
+  }
+
+  void SetPositionSink(PositionSink sink)
+  {
+    position_sink_ = std::move(sink);
+  }
+
+  void SetSideLimit(int limit)
+  {
+    if (limit <= 0)
+      return;
+    const int clamped = std::min(limit, kSidePoolLimit);
+    side_limit_.store(clamped);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (closing_.load() || fatal_.load())
+      return;
+    const int per_batch = std::max(1, std::max(pipeline_, kSidePipeline));
+    const int needed = std::min(kSideMaxWorkers, (clamped + per_batch - 1) / per_batch);
+    while (side_workers_ < needed)
+    {
+      ++side_workers_;
+      ++active_workers_;
+      threads_.emplace_back([this]() { WorkerLoop(true); });
+    }
+  }
+
+  void TrimSidePools()
+  {
+    for (const auto& pool : side_pools_)
+      pool->FlushIdle();
+  }
+
+  void NotifyPosition(int64_t offset, bool force)
+  {
+    if (!position_sink_)
+      return;
+    const double now = Now();
+    if (!force && std::llabs(offset - last_pos_sent_) < 2 * 1024 * 1024 &&
+        now - last_pos_time_ < 1.0)
+      return;
+    last_pos_sent_ = offset;
+    last_pos_time_ = now;
+    position_sink_(offset);
   }
 
   std::string LastError() const
@@ -1262,10 +1332,10 @@ private:
     Trace("prewarm thread exit");
   }
 
-  void WorkerLoop()
+  void WorkerLoop(bool side_worker = false)
   {
     const int worker_id = next_worker_id_.fetch_add(1);
-    Trace("worker %d start", worker_id);
+    Trace("worker %d start%s", worker_id, side_worker ? " (side)" : "");
     try
     {
       for (;;)
@@ -1275,14 +1345,18 @@ private:
         {
           std::unique_lock<std::mutex> lock(mutex_);
           job_cv_.wait(lock,
-                       [this]()
+                       [this, side_worker]()
                        {
-                         return closing_.load() || fatal_.load() || !urgent_.empty() ||
-                                !warm_.empty() || !hedges_.empty() || !queue_.empty();
+                         if (closing_.load() || fatal_.load())
+                           return true;
+                         if (side_worker)
+                           return HasQueuedSideLocked();
+                         return !urgent_.empty() || !warm_.empty() || !hedges_.empty() ||
+                                !queue_.empty();
                        });
           if (closing_.load() || fatal_.load())
             break;
-          jobs = TakeBatchLocked(&epoch);
+          jobs = side_worker ? TakeSideBatchLocked(&epoch) : TakeBatchLocked(&epoch);
         }
         if (!jobs.empty())
           FetchBatch(jobs, epoch);
@@ -1306,12 +1380,74 @@ private:
     --active_workers_;
   }
 
-  bool SideFetchingLocked() const
+  bool HasQueuedSideLocked() const
   {
+    if (SideFetchingLocked() >= SideLimit())
+      return false;
+    for (auto entry = queue_.lower_bound(QueueEntry{kSideQueueDistance, 0});
+         entry != queue_.end(); ++entry)
+    {
+      const auto found = slots_.find(entry->key);
+      if (found != slots_.end() && found->second.side_only &&
+          found->second.state == Slot::State::Queued && !found->second.urgent &&
+          !found->second.warm)
+        return true;
+    }
+    return false;
+  }
+
+  std::vector<Job> TakeSideBatchLocked(uint64_t* epoch)
+  {
+    *epoch = seek_epoch_;
+    std::vector<Job> jobs;
+    int side_active = SideFetchingLocked();
+    const int side_max = SideLimit();
+    const int limit = std::max(pipeline_, kSidePipeline);
+    auto entry = queue_.lower_bound(QueueEntry{kSideQueueDistance, 0});
+    while (entry != queue_.end() && static_cast<int>(jobs.size()) < limit)
+    {
+      if (side_active >= side_max)
+        break;
+      const auto found = slots_.find(entry->key);
+      if (found == slots_.end() || found->second.state != Slot::State::Queued)
+      {
+        entry = queue_.erase(entry);
+        continue;
+      }
+      Slot& slot = found->second;
+      if (!slot.side_only || slot.urgent || slot.warm)
+      {
+        ++entry;
+        continue;
+      }
+      const uint64_t key = entry->key;
+      entry = queue_.erase(entry);
+      Job job = StartJobLocked(key, slot);
+      job.side = true;
+      ++side_active;
+      jobs.push_back(job);
+    }
+    return jobs;
+  }
+
+  int SideFetchingLocked() const
+  {
+    int active = 0;
     for (const auto& item : slots_)
       if (item.second.side_only && item.second.state == Slot::State::Fetching)
-        return true;
-    return false;
+        ++active;
+    return active;
+  }
+
+  // Side reads (subtitle extraction, chapter pictures) use their own pools of
+  // connections, cloned from the primary providers, so they never take a
+  // connection away from the player's stream.
+  int SideLimit() const
+  {
+    int limit = side_limit_.load();
+    if (limit <= 0)
+      limit = kSideMaxActive;
+    return std::min(limit, kSidePoolLimit);
   }
 
   Job StartJobLocked(uint64_t key, Slot& slot)
@@ -1408,11 +1544,16 @@ private:
     // During the seek boost spread consecutive articles over connections so
     // the player's next reads arrive in parallel instead of one by one.
     const int batch_limit = boost ? 1 : pipeline_;
+    const int side_batch_limit = boost ? 1 : std::max(pipeline_, kSidePipeline);
     int avoid = -2;
-    bool side_busy = SideFetchingLocked();
+    int side_active = SideFetchingLocked();
+    const int side_max = SideLimit();
     auto entry = queue_.begin();
-    while (entry != queue_.end() && static_cast<int>(jobs.size()) < batch_limit)
+    while (entry != queue_.end())
     {
+      const int limit_now = jobs.empty() || !jobs.front().side ? batch_limit : side_batch_limit;
+      if (static_cast<int>(jobs.size()) >= limit_now)
+        break;
       const auto found = slots_.find(entry->key);
       if (found == slots_.end() || found->second.state != Slot::State::Queued)
       {
@@ -1427,11 +1568,11 @@ private:
       }
       if (avoid == -2)
         avoid = slot.avoid_pool;
-      // Keep picture reads in their own batch and never let more than one
-      // of them hold a connection: the player's stream goes first.
+      // Side reads (chapter pictures, subtitle extraction) never hold more
+      // than SideLimit() connections: the player's stream goes first.
       if (slot.avoid_pool != avoid ||
           (!jobs.empty() && slot.side_only != jobs.front().side) ||
-          (slot.side_only && side_busy))
+          (slot.side_only && side_active >= side_max))
       {
         ++entry;
         continue;
@@ -1452,7 +1593,7 @@ private:
         ++burst_active_;
       }
       if (job.side)
-        side_busy = true;
+        ++side_active;
       jobs.push_back(job);
       if (head_probe || key == tail_key_)
         break;
@@ -1463,7 +1604,7 @@ private:
   bool Acquire(int avoid, std::shared_ptr<NntpConnection>& connection, Pool*& pool,
                std::string& error, double limit_seconds = 0.0, bool may_reserve = false,
                bool* deferred = nullptr, bool allow_backup = true, bool wait_for_slot = true,
-               bool* from_standby = nullptr, bool protect_standby = false)
+               bool* from_standby = nullptr, bool protect_standby = false, bool side = false)
   {
     const double started = Now();
     bool at_reserve_limit = false;
@@ -1484,29 +1625,35 @@ private:
       bool skipped_backup = false;
       // Spread fetches over every primary provider: the busiest pool is
       // tried last, the backup providers only after all primaries failed.
-      std::vector<std::pair<int, int>> ranked;
-      ranked.reserve(pools_.size());
-      for (int index = 0; index < static_cast<int>(pools_.size()); ++index)
+      // Side reads use their own pools first, then the normal pools.
+      std::vector<Pool*> order;
+      order.reserve(pools_.size() + side_pools_.size());
+      auto rank_pools = [&order](const std::vector<std::unique_ptr<Pool>>& list)
       {
-        if (pools_[index]->config.backup)
-          continue;
-        ranked.emplace_back(pools_[index]->ActiveCount(), index);
-      }
-      std::stable_sort(ranked.begin(), ranked.end(),
-                       [](const std::pair<int, int>& left, const std::pair<int, int>& right)
-                       { return left.first < right.first; });
-      std::vector<int> order;
-      order.reserve(pools_.size());
-      for (const auto& item : ranked)
-        order.push_back(item.second);
-      for (int index = 0; index < static_cast<int>(pools_.size()); ++index)
+        std::vector<std::pair<int, int>> ranked;
+        ranked.reserve(list.size());
+        for (int index = 0; index < static_cast<int>(list.size()); ++index)
+        {
+          if (list[index]->config.backup)
+            continue;
+          ranked.emplace_back(list[index]->ActiveCount(), index);
+        }
+        std::stable_sort(ranked.begin(), ranked.end(),
+                         [](const std::pair<int, int>& left, const std::pair<int, int>& right)
+                         { return left.first < right.first; });
+        for (const auto& item : ranked)
+          order.push_back(list[item.second].get());
+        for (int index = 0; index < static_cast<int>(list.size()); ++index)
+        {
+          if (list[index]->config.backup)
+            order.push_back(list[index].get());
+        }
+      };
+      if (side && !side_pools_.empty())
+        rank_pools(side_pools_);
+      rank_pools(pools_);
+      for (Pool* candidate : order)
       {
-        if (pools_[index]->config.backup)
-          order.push_back(index);
-      }
-      for (int index : order)
-      {
-        Pool* candidate = pools_[index].get();
         if (candidate->index_ == avoid || candidate->Dead())
           continue;
         if (candidate->config.backup && !allow_backup)
@@ -1701,7 +1848,7 @@ private:
     if (!Acquire(jobs.front().avoid, connection, pool, error,
                  hedge ? kHedgeAcquireSeconds : 0.0, can_standby, &deferred,
                  allow_backup, hedge || demand || jobs.front().urgent, &from_standby,
-                 protect_standby))
+                 protect_standby, jobs.front().side))
     {
       if (closing_.load())
         return;
@@ -2111,6 +2258,7 @@ private:
     slot.in_lru = true;
     EvictLocked();
     cv_.notify_all();
+    job_cv_.notify_all();
     if (job.key == head_key_)
       MaybeDiscoverCuesLocked();
   }
@@ -3406,6 +3554,8 @@ private:
     cv_.notify_all();
     for (const auto& pool : pools_)
       pool->Shutdown();
+    for (const auto& pool : side_pools_)
+      pool->Shutdown();
     Trace("close pools shut down, active workers %d", active_workers_.load());
 
     for (int waited = 0; waited < 1500 && active_workers_.load() > 0; waited += 10)
@@ -3505,6 +3655,12 @@ private:
   double article_seconds_ = 0;
   std::map<std::string, ProviderStat> provider_stats_;
   StatsSink stats_sink_;
+  PositionSink position_sink_;
+  std::atomic<int> side_limit_{kSideMaxActive};
+  int side_workers_ = 0;
+  std::vector<std::unique_ptr<Pool>> side_pools_;
+  int64_t last_pos_sent_ = -1;
+  double last_pos_time_ = -1.0;
   int64_t cache_limit_ = 0;
   int64_t keep_reserve_ = 0;
   double started_at_ = 0;
@@ -3596,6 +3752,24 @@ void Stream::SetStatsSink(StatsSink sink)
 {
   if (impl_)
     impl_->SetStatsSink(std::move(sink));
+}
+
+void Stream::SetPositionSink(PositionSink sink)
+{
+  if (impl_)
+    impl_->SetPositionSink(std::move(sink));
+}
+
+void Stream::SetSideLimit(int limit)
+{
+  if (impl_)
+    impl_->SetSideLimit(limit);
+}
+
+void Stream::TrimSidePools()
+{
+  if (impl_)
+    impl_->TrimSidePools();
 }
 
 int64_t Stream::Length() const

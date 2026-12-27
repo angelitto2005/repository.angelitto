@@ -1574,7 +1574,7 @@ def _save_translation(output_path, output_name, sub_addon_id):
 # ═══════════════════════════════════════════════════════════════════
 #  MAIN FUNCTION
 # ═══════════════════════════════════════════════════════════════════
-def run_translation(sub_addon_id, mode="fast", source_activate_event=None):
+def run_translation(sub_addon_id, mode="fast", source_activate_event=None, progressive=False):
     _reset_blocked()
     # Wait for service.py's delayed activation of the original SRT so it
     # cannot override the first translated batch in the player.
@@ -1843,7 +1843,7 @@ def run_translation(sub_addon_id, mode="fast", source_activate_event=None):
 
     # ── SRT Parsing ──────────────────────────────────────────────
     blocks = parse_srt(content)
-    if not blocks:
+    if not blocks and not progressive:
         _log_error("0 valid SRT blocks.")
         _notify('Invalid SRT file (0 blocks)!')
         return
@@ -1889,6 +1889,12 @@ def run_translation(sub_addon_id, mode="fast", source_activate_event=None):
         )
     except Exception:
         active_sub_path = None
+
+    if progressive:
+        _run_progressive_gemini(sub_addon_id, target_lang, original_name, sub_path,
+                                output_path, output_name, active_sub_path, all_keys,
+                                selected_thinking_level, temperature, robot_idx, blocks)
+        return
 
     _LANG_NAME = {"ro":"Romanian","en":"English","es":"Spanish","fr":"French","de":"German","it":"Italian","hu":"Hungarian","pt":"Portuguese","ru":"Russian","tr":"Turkish","bg":"Bulgarian","el":"Greek","pl":"Polish","cs":"Czech","nl":"Dutch","id":"Indonesian","ar":"Arabic"}
     _lang_display = _LANG_NAME.get(target_lang, target_lang.upper())
@@ -2090,3 +2096,222 @@ def run_translation(sub_addon_id, mode="fast", source_activate_event=None):
               f"{failed} errors, {minutes}m{seconds}s. "
               f"Complete: {fully_complete}")
     _log_debug("═══ END TRANSLATION ═══")
+
+# ═══════════════════════════════════════════════════════════════════
+#  PROGRESSIVE (LIVE) TRANSLATION — Usenet VFS embedded subtitle
+#  The source SRT grows while the film plays; new blocks are translated
+#  as they appear and the same temp subtitle path is updated in place.
+# ═══════════════════════════════════════════════════════════════════
+PROGRESSIVE_MAX_WAIT = 45.0
+
+
+def _live_timing_end_seconds(timing):
+    try:
+        _left, right = str(timing).split('-->', 1)
+        h, m, rest = right.strip().split(':')
+        s, ms = rest.split(',')
+        return int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000.0
+    except Exception:
+        return 0.0
+
+
+def _live_player_time():
+    try:
+        return float(xbmc.Player().getTime() or 0.0)
+    except Exception:
+        return 0.0
+
+
+def _live_coverage(blocks, translated):
+    coverage = 0.0
+    for _b_id, timing, text in blocks:
+        if (timing, text) in translated:
+            end = _live_timing_end_seconds(timing)
+            if end > coverage:
+                coverage = end
+    return coverage
+
+
+def _live_lang_display(code):
+    names = {"ro": "Romanian", "en": "English", "es": "Spanish", "fr": "French",
+             "de": "German", "it": "Italian", "hu": "Hungarian", "pt": "Portuguese",
+             "ru": "Russian", "tr": "Turkish", "bg": "Bulgarian", "el": "Greek",
+             "pl": "Polish", "cs": "Czech", "nl": "Dutch", "id": "Indonesian",
+             "ar": "Arabic"}
+    return names.get(code, code.upper())
+
+
+def _read_live_source(path):
+    try:
+        fh = xbmcvfs.File(path)
+        content = fh.read()
+        fh.close()
+        if isinstance(content, bytes):
+            content = content.decode('utf-8-sig', errors='replace')
+        return content or ''
+    except Exception:
+        return ''
+
+
+def _srt_from_live_map(blocks, translated):
+    parts = []
+    for b_id, timing, text in blocks:
+        value = translated.get((timing, text))
+        if value is None:
+            value = text
+        if value:
+            parts.append(f"{b_id}\r\n{timing}\r\n{value}\r\n")
+    return '\r\n'.join(parts)
+
+
+def _write_live_file(path, srt_content):
+    try:
+        raw = repair_mojibake(srt_content).encode('utf-8')
+        with open(path, 'wb') as handle:
+            handle.write(raw)
+        return True
+    except Exception as exc:
+        _log_error(f"Live final write failed: {exc}")
+        return False
+
+
+def _run_progressive_gemini(sub_addon_id, target_lang, original_name, sub_path, output_path,
+                            output_name, active_sub_path, all_keys, thinking_level,
+                            temperature, robot_idx, first_blocks):
+    translated = {}
+    last_sig = None
+    pending_since = None
+    started = time.time()
+    done_marker = sub_path + '.done'
+    batch_no = 0
+    completed = False
+    _log_info(f"Progressive translation {original_name} -> {output_name} (live source)")
+    _notify(f'[B][COLOR orange]{_live_lang_display(target_lang)}[/COLOR][/B]: '
+            f'[B][COLOR lime]live[/COLOR][/B] from the video')
+    pDialog = xbmcgui.DialogProgressBG()
+    try:
+        pDialog.create(ADDON_NAME, 'Translating live subtitle...')
+    except Exception:
+        pDialog = None
+    try:
+        while True:
+            if not _player_has_media():
+                _log_info("Player stopped; ending live translation.")
+                break
+            content = _read_live_source(sub_path)
+            blocks = parse_srt(content) if content else []
+            if not blocks:
+                blocks = list(first_blocks or [])
+            pending = []
+            for b_id, timing, text in blocks:
+                key = (timing, text)
+                if key not in translated:
+                    pending.append((key, b_id, timing, text))
+            try:
+                source_done = bool(xbmcvfs.exists(done_marker)) or os.path.exists(done_marker)
+            except Exception:
+                source_done = False
+            now = time.time()
+            if pending:
+                if pending_since is None:
+                    pending_since = now
+                waited = now - pending_since
+                limit = FIRST_BATCH_SIZE if not translated else NEXT_BATCH_SIZE
+                safe_ahead = 25.0 if robot_idx in (1, 2) else 50.0
+                coverage = _live_coverage(blocks, translated)
+                play_t = _live_player_time()
+                behind = coverage <= play_t + safe_ahead
+                if (not translated or source_done or behind
+                        or len(pending) >= limit or waited >= PROGRESSIVE_MAX_WAIT):
+                    batch = pending[:limit]
+                    _log_info(f"Live batch: {len(batch)} line(s) (pending {len(pending)}, "
+                              f"coverage {int(coverage)}s, player {int(play_t)}s)")
+                    batch_blocks = [(b_id, timing, text) for _key, b_id, timing, text in batch]
+                    active_keys = [k for k in all_keys if not _is_blocked(k)]
+                    if not active_keys:
+                        _log_error("All API keys are blocked!")
+                        break
+                    chunk, model_used = translate_one_batch(
+                        batch_blocks, target_lang, active_keys, batch_index=batch_no,
+                        thinking_level=thinking_level, temperature=temperature)
+                    batch_no += 1
+                    pending_since = None
+                    if model_used == "ABORT" or not _player_has_media():
+                        break
+                    if chunk:
+                        parsed = {}
+                        for p_bid, _p_timing, p_text in parse_srt(chunk):
+                            parsed[str(p_bid)] = p_text
+                        for key, b_id, timing, text in batch:
+                            translated[key] = parsed.get(str(b_id), '')
+                    else:
+                        _log_warn("Live batch failed after retries; keeping the source lines.")
+                        for key, b_id, timing, text in batch:
+                            translated[key] = text
+            else:
+                pending_since = None
+            sig = (len(blocks), len(translated))
+            if blocks and sig != last_sig:
+                srt_now = _srt_from_live_map(blocks, translated)
+                _write_and_activate(output_path, [srt_now], target_lang, activate=True,
+                                    activate_path=active_sub_path)
+                last_sig = sig
+            if source_done and not pending:
+                completed = True
+                break
+            if pDialog is not None:
+                try:
+                    pDialog.update(0, ADDON_NAME, f'Live: {len(translated)}/{len(blocks)} lines')
+                except Exception:
+                    pass
+            time.sleep(1.0)
+    except Exception as exc:
+        _log_error(f"Live critical error: {type(exc).__name__}: {exc}")
+    finally:
+        try:
+            pDialog.close()
+        except Exception:
+            pass
+
+    content = _read_live_source(sub_path)
+    blocks = parse_srt(content) if content else []
+    if not blocks:
+        blocks = list(first_blocks or [])
+    leftover = [item for item in blocks if (item[1], item[2]) not in translated]
+    if leftover:
+        try:
+            active_keys = [k for k in all_keys if not _is_blocked(k)]
+            for start in range(0, len(leftover), NEXT_BATCH_SIZE):
+                chunk = leftover[start:start + NEXT_BATCH_SIZE]
+                if not active_keys:
+                    break
+                result_chunk, _model = translate_one_batch(
+                    chunk, target_lang, active_keys, batch_index=batch_no,
+                    thinking_level=thinking_level, temperature=temperature)
+                batch_no += 1
+                if not result_chunk:
+                    break
+                parsed = {}
+                for p_bid, _p_timing, p_text in parse_srt(result_chunk):
+                    parsed[str(p_bid)] = p_text
+                for b_id, timing, text in chunk:
+                    translated[(timing, text)] = parsed.get(str(b_id), '')
+            _log_info(f"Live leftover translated: {len(translated)}/{len(blocks)} blocks")
+        except Exception as exc:
+            _log_warn(f"Live leftover error: {exc}")
+    elapsed = int(time.time() - started)
+    if blocks and translated:
+        srt_final = _srt_from_live_map(blocks, translated)
+        _write_live_file(output_path, srt_final)
+        if _player_has_media():
+            _write_and_activate(output_path, [srt_final], target_lang, activate=True,
+                                is_final=True, activate_path=active_sub_path)
+        try:
+            _save_translation(output_path, output_name, sub_addon_id)
+        except Exception as exc:
+            _log_warn(f"Save translation error: {exc}")
+        _log_info(f"LIVE FINISHED — {len(translated)}/{len(blocks)} blocks in {elapsed}s")
+        _notify(f'[B][COLOR lime]Gemini[/COLOR][/B]: '
+                f'[B][COLOR yellow]{len(translated)}[/COLOR][/B] lines translated', duration=5000)
+    else:
+        _notify('[B][COLOR red]Translation failed completely![/COLOR][/B]', duration=5000)

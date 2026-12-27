@@ -1,3 +1,10 @@
+[B][COLOR FF00BFFF]v1.0.47[/COLOR][/B]
+- Subtitles inside the video now appear in the subtitle list with their line count, marked [FROM MKV], for the target language and English (all tracks when Show ALL available languages is on; if neither exists, all tracks are shown): HTTP links (debrid, EasyNews Direct), Usenet (TMDb Movies VFS) and P2P (TorrServer) are supported.
+- HTTP/debrid/EasyNews: the whole indexed SRT track is read with Range requests (multi-range when the server allows it).
+- Usenet: indexed tracks are read ahead in parallel (only the articles holding subtitle blocks); releases without subtitle Cues are followed live with no extra Usenet traffic (new setting: read the whole subtitle before translating, on by default). Needs vfs.tmdbm 0.1.16.
+- P2P (TorrServer): live reading, one small Range window per line as the player reaches it, so torrent traffic stays the same as watching.
+- Live translation (Google/Gemini) sends the lines available ahead in one request right before the translated ones run out and finishes the rest when the film stops.
+
 [B][COLOR FF00BFFF]v1.0.46[/COLOR][/B]
 - Added Google Translate (Free, No API key) translation engine
 - Applies the same formatting cleanup as Gemini (dashes, italics, ♪ tags, interjections, line balancing)

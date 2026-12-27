@@ -40,6 +40,7 @@ struct FileHandle
   std::string token;
   int64_t position{0};
   int64_t read_total{0};
+  bool side_only{false};
   bool error_logged{false};
   bool cancelled_logged{false};
   bool side_logged{false};
@@ -142,6 +143,60 @@ std::string HintsPath(const std::string& token)
 std::string ActivePath()
 {
   return kodi::vfs::TranslateSpecialProtocol(PLAN_FOLDER) + "active";
+}
+
+std::string PosPath(const std::string& token)
+{
+  return kodi::vfs::TranslateSpecialProtocol(PLAN_FOLDER) + token + ".pos";
+}
+
+bool SideRequested(const kodi::addon::VFSUrl& url)
+{
+  std::string text = url.GetFilename();
+  const std::string full = url.GetURL();
+  if (!full.empty())
+    text += " " + full;
+  const std::string low = engine::Lower(text);
+  return low.find("side=1") != std::string::npos ||
+         low.find("side=true") != std::string::npos ||
+         low.find("|side") != std::string::npos ||
+         low.find("?side") != std::string::npos;
+}
+
+int SideJobs(const kodi::addon::VFSUrl& url)
+{
+  std::string text = url.GetFilename();
+  const std::string full = url.GetURL();
+  if (!full.empty())
+    text += " " + full;
+  const std::string low = engine::Lower(text);
+  const size_t mark = low.find("sidejobs=");
+  if (mark == std::string::npos)
+    return 0;
+  size_t pos = mark + 9;
+  int value = 0;
+  int digits = 0;
+  while (pos < low.size() && digits < 3 && low[pos] >= '0' && low[pos] <= '9')
+  {
+    value = value * 10 + (low[pos] - '0');
+    ++pos;
+    ++digits;
+  }
+  if (value < 1)
+    return 0;
+  return std::min(value, 64);
+}
+
+void WritePosition(const std::string& token, int64_t offset)
+{
+  if (!ValidToken(token))
+    return;
+  const auto now = std::chrono::system_clock::now().time_since_epoch();
+  const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
+  std::ofstream out(PosPath(token), std::ios::out | std::ios::trunc);
+  if (!out)
+    return;
+  out << "tmdbm-pos 1 " << offset << " " << ms << "\n";
 }
 
 bool ReadTextFile(const std::string& path, std::string& text)
@@ -744,6 +799,19 @@ void CloseOtherSessions(const std::string& keep)
   }
 }
 
+std::shared_ptr<engine::Stream> AcquireExistingStream(const std::string& token)
+{
+  std::lock_guard<std::mutex> lock(g_session_mutex);
+  auto found = g_sessions.find(token);
+  if (found != g_sessions.end() && found->second->stream && found->second->stream->Usable())
+  {
+    ++found->second->refs;
+    found->second->last_used = NowSeconds();
+    return found->second->stream;
+  }
+  return nullptr;
+}
+
 std::shared_ptr<engine::Stream> AcquireStream(const std::string& token,
                                               const std::shared_ptr<const engine::Plan>& plan,
                                               bool& reused, std::string& error)
@@ -775,6 +843,7 @@ std::shared_ptr<engine::Stream> AcquireStream(const std::string& token,
     WriteHeadCache(plan, stats);
     WriteTailCache(plan, stats);
   });
+  stream->SetPositionSink([token](int64_t offset) { WritePosition(token, offset); });
   Hints hints;
   if (LoadHints(token, *plan, hints))
   {
@@ -928,7 +997,23 @@ public:
       return nullptr;
     }
     bool reused = false;
-    std::shared_ptr<engine::Stream> stream = AcquireStream(token, plan, reused, error);
+    const bool side = SideRequested(url);
+    std::shared_ptr<engine::Stream> stream;
+    if (side)
+    {
+      stream = AcquireExistingStream(token);
+      if (!stream)
+      {
+        kodi::Log(ADDON_LOG_INFO,
+                  "vfs.tmdbm: side reader ignored for %s: no stream is open", token.c_str());
+        return nullptr;
+      }
+      reused = true;
+    }
+    else
+    {
+      stream = AcquireStream(token, plan, reused, error);
+    }
     if (!stream)
     {
       kodi::Log(ADDON_LOG_ERROR, "vfs.tmdbm: cannot start %s: %s", token.c_str(),
@@ -945,6 +1030,15 @@ public:
     auto* handle = new FileHandle();
     handle->stream = stream;
     handle->token = token;
+    handle->side_only = side;
+    if (side)
+    {
+      const int jobs = SideJobs(url);
+      if (jobs > 0)
+        stream->SetSideLimit(jobs);
+      kodi::Log(ADDON_LOG_INFO, "vfs.tmdbm: side reader attached to %s (parallel reads %d)",
+                token.c_str(), jobs > 0 ? jobs : 0);
+    }
     {
       std::lock_guard<std::mutex> lock(g_session_mutex);
       auto found = g_sessions.find(token);
@@ -986,6 +1080,10 @@ public:
       engine::Trace("closing the usenet stream after the last handle");
       std::thread([closing]() { closing->Close(); }).detach();
     }
+    else if (handle->side_only && handle->stream)
+    {
+      handle->stream->TrimSidePools();
+    }
     engine::Trace("addon close end");
     delete handle;
     return true;
@@ -1007,6 +1105,13 @@ public:
       return -1;
     }
     bool lead = true;
+    if (handle->side_only)
+    {
+      // A side reader (subtitle extraction) never takes the lead from the
+      // player, no matter how many bytes it has read.
+      lead = false;
+    }
+    else
     {
       std::lock_guard<std::mutex> lock(g_session_mutex);
       auto found = g_sessions.find(handle->token);
