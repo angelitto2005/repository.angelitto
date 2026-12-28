@@ -162,6 +162,37 @@ def _resume_seconds(progress_value, tmdb_id, c_type):
     return 0
 
 
+RESUME_EARLY_DEFAULT = 15
+
+
+def _resume_early_seconds():
+    """Cate secunde se scad din pozitia salvata la pornire (0 = dezactivat)."""
+    try:
+        if ADDON.getSetting('resume_start_early') == 'false':
+            return 0
+    except Exception:
+        return 0
+    try:
+        seconds = int(float(ADDON.getSetting('resume_start_early_seconds') or RESUME_EARLY_DEFAULT))
+    except Exception:
+        seconds = RESUME_EARLY_DEFAULT
+    return max(0, min(seconds, 120))
+
+
+def _resume_start_position(saved_pos):
+    """Pozitia efectiva de pornire: pozitia salvata minus secundele setate (nu sub 0)."""
+    try:
+        saved_pos = int(saved_pos or 0)
+    except Exception:
+        return 0
+    if saved_pos <= 0:
+        return 0
+    early = _resume_early_seconds()
+    if early <= 0:
+        return saved_pos
+    return max(0, saved_pos - early)
+
+
 def _seek_to_resume(player, target_pos):
     """Seek dupa ce redarea a pornit, cu re-verificare (pozitionarea se stabileste)."""
     for _ in range(30):
@@ -186,7 +217,9 @@ def _seek_to_resume(player, target_pos):
     try:
         current_pos = player.getTime()
         log("[RESUME] current=%s, target=%s" % (current_pos, target_pos))
-        if abs(current_pos - target_pos) < 30:
+        # Toleranta mica: cu "start earlier" playerul poate porni deja la pozitia
+        # salvata (ex. resume nativ), iar seek-ul inapoi cu 15s tot trebuie facut.
+        if abs(current_pos - target_pos) < 5:
             log("[RESUME] deja la pozitia tinta, fara seek")
             return
         player.seekTime(target_pos)
@@ -3717,12 +3750,16 @@ def start_playback_monitor(player_instance, dialog=None):
             except Exception:
                 pass
         
-        # Skip Intro small window (top-right).
-        is_episode_playback = (player_instance.content_type in ['tv', 'episode']) and (player_instance.season is not None) and (player_instance.episode is not None)
-        if is_episode_playback and ADDON.getSetting('skip_intro.enable') != 'false':
+        # Skip Recap / Intro / Outro (episodes) and Credits (movies): per-segment mode (Off / Auto / Manual).
+        _skip_on = False
+        for _skip_key in ('skip_recap.mode', 'skip_intro.mode', 'skip_outro.mode', 'skip_credits.mode'):
+            if str(ADDON.getSetting(_skip_key) or '').strip().lower() not in ('0', 'off', 'false'):
+                _skip_on = True
+                break
+        if _skip_on and player_instance.content_type in ('tv', 'episode', 'movie'):
             try:
-                from resources.lib.playback.skip_intro import execute_skip_intro
-                threading.Thread(target=execute_skip_intro, args=(player_instance,), daemon=True).start()
+                from resources.lib.playback.skip_intro import execute_skip_segments
+                threading.Thread(target=execute_skip_segments, args=(player_instance,), daemon=True).start()
             except Exception as e:
                 log(f"[SKIP-INTRO] Trigger error: {e}", xbmc.LOGWARNING)
         # ============================================================
@@ -6277,8 +6314,9 @@ def list_sources(params):
         # Native Resume chosen: seek from local DB after start.
         native_resume_mode = True
         progress_value = trakt_sync.get_local_playback_progress(tmdb_id, c_type, season, episode)
-        resume_time = _resume_seconds(progress_value, tmdb_id, c_type)
-        log("[RESUME] resume:true -> dialog nativ a ales Resume; pozitie locala = %ds" % resume_time)
+        saved_resume = _resume_seconds(progress_value, tmdb_id, c_type)
+        resume_time = _resume_start_position(saved_resume)
+        log("[RESUME] resume:true -> dialog nativ a ales Resume; pozitie locala = %ds, pornire la %ds" % (saved_resume, resume_time))
     else:
         # Our dialog in all cases; URL value only as empty-DB fallback.
         progress_value = trakt_sync.get_local_playback_progress(tmdb_id, c_type, season, episode)
@@ -6302,7 +6340,11 @@ def list_sources(params):
 
         # Our resume menu on title click (all skins, incl. AF3).
         if resume_time > 180:
-            m, s = divmod(resume_time, 60)
+            # Cu "start earlier" pornim inainte de pozitia salvata; meniul arata
+            # pozitia efectiva de pornire.
+            saved_time = resume_time
+            start_time = _resume_start_position(saved_time)
+            m, s = divmod(start_time, 60)
             h, m = divmod(m, 60)
             time_str = f"{h}h {m}m" if h > 0 else f"{m}m {s}s"
             _rkey = '%s|%s|%s|%s' % (tmdb_id, c_type, season, episode)
@@ -6319,6 +6361,10 @@ def list_sources(params):
                 try: xbmcplugin.setResolvedUrl(_current_handle(), False, xbmcgui.ListItem())
                 except: pass
                 return
+            else:
+                resume_time = start_time
+                if start_time != saved_time:
+                    log("[RESUME] pornire cu %ds mai devreme: salvata=%ds -> start=%ds" % (saved_time - start_time, saved_time, start_time))
         elif resume_time > 0:
             resume_time = 0
 

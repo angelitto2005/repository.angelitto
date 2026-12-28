@@ -11,7 +11,6 @@
 		<setting label="  Toggle [B][COLOR FFF70D1A]Reuse Language Invoker[/COLOR][/B]" type="action" action="RunPlugin(plugin://plugin.video.tmdbmovies/?mode=toggle_language_invoker)"/>
 		<setting type="lsep" label="TV Shows Settings"/>
 		<setting id="auto_scrape_next_episode" type="bool" label="[B][COLOR FFCCCCFF]Auto-Play [COLOR FF33CCFF]Next Episode[/COLOR][/B]" default="true" />		
-		<setting id="skip_intro.enable" type="bool" label="[B][COLOR FFCCCCFF]Show [COLOR FFFF4444]Skip Intro[COLOR FFCCCCFF] dialog[/COLOR][/B]" default="true"/>
 		<setting id="upnext_show_future" type="bool" label="[B][COLOR FF33CCFF]Up Next:[/COLOR][/B] Show future episodes (over 7 days / TBA)" default="false"/>
         <setting id="tmdb_upnext_show_unstarted" type="bool" label="[B][COLOR FFFF4444]UP NEXT:[/COLOR][/B] Show Unstarted Watchlist Shows" default="false"/>
         <!-- Off: no background TMDb UP NEXT build after sync. -->
@@ -26,6 +25,13 @@
         <setting id="episodes_art" type="enum" label="Episode Images (Icon + Background)" values="Thumb + Fanart (Hibrid)|Thumb + Thumb|Poster + Fanart|Poster + Thumb" default="0"/>
 		<setting id="skin_type" type="enum" label="Skin Compatibility (Fix Art/Thumbnails)" values="[B][COLOR FF6AFB92]Estuary (Standard)[/COLOR][/B]|[B][COLOR FF6AFB92]Arctic Fuse 3 (Modern)[/COLOR][/B]" default="0"/>
 		<setting id="show_motto_genre" type="bool" label="Show Motto + Genre above description" default="true"/>
+		<setting type="lsep" label="─── Skip Segments [COLOR gray](IntroDB + Kodi chapters)[/COLOR] ───"/>
+		<setting id="skip_recap.mode" type="enum" label="  [B][COLOR FFCCCCFF]Skip [COLOR FFFF4444]Recap[/COLOR][/COLOR][/B] (TV episodes)" values="Off|Auto|Manual" default="2"/>
+		<setting id="skip_intro.mode" type="enum" label="  [B][COLOR FFCCCCFF]Skip [COLOR FFFF4444]Intro[/COLOR][/COLOR][/B] (TV episodes)" values="Off|Auto|Manual" default="2"/>
+		<setting id="skip_outro.mode" type="enum" label="  [B][COLOR FFCCCCFF]Skip [COLOR FFFF4444]Outro[/COLOR][/COLOR][/B] (TV episodes; ending credits)" values="Off|Auto|Manual" default="2"/>
+		<setting id="skip_credits.mode" type="enum" label="  [B][COLOR FFCCCCFF]Skip [COLOR FFFF4444]Credits[/COLOR][/COLOR][/B] (movies; jumps to the post-credits scene if there is one)" values="Off|Auto|Manual" default="2"/>
+		<setting id="skip_chapters.enable" type="bool" label="[B][COLOR FFCCCCFF]Use Kodi [COLOR FFFF4444]chapters[/COLOR][/COLOR][/B] when IntroDB has no segment" default="true"/>
+		<setting type="lsep" label="────────────────────────────────────────────────────────────"/>
 		<setting type="lsep" label="Select Action"/>
 		<setting id="select_ext_info" type="enum" label="[B][COLOR FF33CCFF]Open Extended Info[/COLOR][/B] when selecting" values="None|Movies|TV Shows|Episodes|Movies + TV Shows|Movies + Episodes|Movies + TV Shows + Episodes" default="0" onchange="RunPlugin(plugin://plugin.video.tmdbmovies/?mode=clear_cache)"/>
 		<setting id="select_skip_inprogress" type="bool" label="  [B][COLOR FFFDBD01]Skip In Progress[/COLOR][/B] (Movies / TV Shows / Episodes: deschide direct sursele)" default="false" visible="!eq(-1,0)" onchange="RunPlugin(plugin://plugin.video.tmdbmovies/?mode=clear_cache)"/>
@@ -34,6 +40,9 @@
 		<setting type="lsep" label="AutoPlay [COLOR gray]Windows[/COLOR] vs [COLOR gray]Android[/COLOR]"/>
 		<setting id="auto_play" type="bool" label="Auto-play the most recommended source." default="false"/>
         <setting id="autoplay_profile" type="enum" label="System and Quality" values="Windows 1080p|Android 4K|Android 1080p" default="0" visible="eq(-1,true)"/>
+		<setting type="lsep" label="Resume"/>
+		<setting id="resume_start_early" type="bool" label="[B][COLOR FFCCCCFF]Resume:[/COLOR][/B] start [B]earlier[/B] than the saved position" default="true"/>
+		<setting id="resume_start_early_seconds" type="slider" label="      └─ Seconds before the saved position" default="15" range="5,5,60" option="int" subsetting="true" visible="eq(-1,true)"/>
 		<setting type="lsep" label="Colors"/>
 		<setting id="source_theme" type="enum" label="Source window appearance" values="Multicolor|Simple|Mono|Custom" default="0"/>
 		<setting id="color_4k" type="action" label="  4K Color" subsetting="true" visible="eq(-1,3)" action="RunPlugin(plugin://plugin.video.tmdbmovies/?mode=color_picker&amp;setting=color_4k)"/>

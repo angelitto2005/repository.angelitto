@@ -12,7 +12,7 @@
 			<left>35</left>
 			<top>0</top>
 			<width>1850</width>
-			<height>360</height>
+			<height>384</height>
 			
 			<!-- Titlu: sus de tot pe ecran, gri, mic, right-aligned -->
 			<control type="label">
@@ -29,7 +29,7 @@
 				<autoscroll>true</autoscroll>
 			</control>
 			
-			<!-- Skip Intro? -->
+			<!-- Skip Intro? / Skip Recap? / Skip Outro? / Skip Credits? -->
 			<control type="label">
 				<left>0</left>
 				<top>40</top>
@@ -38,27 +38,27 @@
 				<font>font12</font>
 				<align>right</align>
 				<aligny>top</aligny>
-				<label>[B][COLOR FFFF4444]Skip Intro?[/COLOR][/B]</label>
+				<label>[B][COLOR FFFF4444]$INFO[Window.Property(tmdbmovies.si_action)]?[/COLOR][/B]</label>
 				<textcolor>FFB7B4BB</textcolor>
 				<shadowcolor>ff000000</shadowcolor>
 			</control>
 			
-			<!-- POSTER (raport corect de aspect, latime 160 x inaltime 240) -->
+			<!-- POSTER (160x240), asezat deasupra butoanelor (nu mai sta sub ele) -->
 			<control type="image">
 				<right>0</right>
-				<top>85</top>
+				<top>72</top>
 				<width>160</width>
 				<height>240</height>
 				<aspectratio align="center" aligny="top">keep</aspectratio>
 				<texture background="true">$INFO[Window.Property(tmdbmovies.si_poster)]</texture>
 			</control>
 
-			<!-- Butoane semitransparente, pe poster, jos -->
+			<!-- Butoane: Skip (verde) si No (rosu), sub poster -->
 			<control type="grouplist">
 				<orientation>horizontal</orientation>
 				<align>center</align>
 				<right>0</right>
-				<top>288</top>
+				<top>320</top>
 				<width>160</width>
 				<height>36</height>
 				<itemgap>8</itemgap>
@@ -69,8 +69,8 @@
 					<width>75</width>
 					<height>36</height>
 					<label>[B]Skip[/B]</label>
-					<textcolor>FFFFFFFF</textcolor>
-					<focusedcolor>FFFF4444</focusedcolor>
+					<textcolor>FF6AFB92</textcolor>
+					<focusedcolor>FF07190F</focusedcolor>
 					<font>font12</font>
 					<align>center</align>
 					<aligny>center</aligny>
@@ -80,10 +80,10 @@
 					<!-- ========================================================== -->
 					<pulseonselect>no</pulseonselect>
 					<shadowcolor>ff000000</shadowcolor>
-					<!-- FOCUS: gri mai inchis, doar textul se coloreaza -->
-					<texturefocus border="6" colordiffuse="C0141414">white.png</texturefocus>
-					<!-- NO-FOCUS: gri semitransparent, text alb bold -->
-					<texturenofocus border="6" colordiffuse="80555555">white.png</texturenofocus>
+					<!-- FOCUS: verde aprins, text verde-inchis -->
+					<texturefocus border="6" colordiffuse="FF6AFB92">white.png</texturefocus>
+					<!-- NO-FOCUS: verde inchis semitransparent, text verde deschis -->
+					<texturenofocus border="6" colordiffuse="B00D3B22">white.png</texturenofocus>
 				</control>
 				
 				<control type="button" id="3012">
@@ -91,8 +91,8 @@
 					<width>75</width>
 					<height>36</height>
 					<label>[B]No[/B]</label>
-					<textcolor>FFFFFFFF</textcolor>
-					<focusedcolor>FF6AFB92</focusedcolor>
+					<textcolor>FFFF7A7A</textcolor>
+					<focusedcolor>FF2A0707</focusedcolor>
 					<font>font12</font>
 					<align>center</align>
 					<aligny>center</aligny>
@@ -102,16 +102,18 @@
 					<!-- ========================================================== -->
 					<pulseonselect>no</pulseonselect>
 					<shadowcolor>ff000000</shadowcolor>
-					<texturefocus border="6" colordiffuse="C0141414">white.png</texturefocus>
-					<texturenofocus border="6" colordiffuse="80555555">white.png</texturenofocus>
+					<!-- FOCUS: rosu aprins, text rosu-inchis -->
+					<texturefocus border="6" colordiffuse="FFFF4444">white.png</texturefocus>
+					<!-- NO-FOCUS: rosu inchis semitransparent, text rosu deschis -->
+					<texturenofocus border="6" colordiffuse="B04A1414">white.png</texturenofocus>
 				</control>
 			</control>
 
-			<!-- Progress countdown - mutat sub poster -->
+			<!-- Progress countdown - mutat sub butoane -->
 			<control type="progress" id="5000">
 				<description>Progressbar</description>
 				<right>0</right>
-				<top>330</top>
+				<top>364</top>
 				<width>160</width>
 				<height>12</height>
 				<reveal>true</reveal>

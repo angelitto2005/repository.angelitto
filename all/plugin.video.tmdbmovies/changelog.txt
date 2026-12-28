@@ -1,3 +1,9 @@
+1.1.405
+- Skip Recap / Intro / Outro (TV episodes) and Skip Credits (movies): a top-right dialog with a 15-second countdown jumps over the segment; for movies it lands on the post-credits scene when one exists.
+- Skip settings: each segment has its own mode - Off / Auto / Manual (default Manual) - grouped above Select Action.
+- Skip fallback: Kodi chapters are used when IntroDB has no segment for the title.
+- Resume: playback now starts 15 seconds before the saved position (adjustable 5-60 seconds, can be turned off).
+
 1.1.404
 - Usenet (NZB): the cached source list now refreshes when the enabled indexers change (slots or the extra indexers field); a new search asks only the new indexers, the old ones come from cache.
 - Sources window: Filter by Provider now also lists every Usenet indexer as 'Usenet - <indexer>', with 'Usenet (all indexers)' for the whole provider.
