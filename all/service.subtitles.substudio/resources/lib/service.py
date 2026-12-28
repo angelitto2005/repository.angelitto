@@ -441,7 +441,37 @@ def _spawn_robot_translation(robot_idx, safe_name, activate_done, chosen_lang, p
             {'sub_addon_id': __id__, 'mode': 'slow', 'source_activate_event': activate_done, 'progressive': progressive},
             safe_name
         )
-    elif robot_idx in (0, 8): # Google Translate (Free, No API); 8 = old saved value
+    elif robot_idx == 8 and gemini is not None: # OpenRouter (Claude, ChatGPT, Gemini, DeepSeek via one key)
+        _spawn_translation_thread(
+            gemini.run_translation,
+            {'sub_addon_id': __id__, 'mode': 'fast', 'source_activate_event': activate_done, 'progressive': progressive},
+            safe_name
+        )
+    elif robot_idx == 9 and gemini is not None: # SubMaker (ElfHosted API, user's session token)
+        _spawn_translation_thread(
+            gemini.run_translation,
+            {'sub_addon_id': __id__, 'mode': 'fast', 'source_activate_event': activate_done, 'progressive': progressive},
+            safe_name
+        )
+    elif robot_idx == 10 and gemini is not None: # Groq (OpenAI-compatible API, GPT-OSS 120B)
+        _spawn_translation_thread(
+            gemini.run_translation,
+            {'sub_addon_id': __id__, 'mode': 'fast', 'source_activate_event': activate_done, 'progressive': progressive},
+            safe_name
+        )
+    elif robot_idx == 11 and gemini is not None: # OpenAI direct (GPT-6 Luna / Terra)
+        _spawn_translation_thread(
+            gemini.run_translation,
+            {'sub_addon_id': __id__, 'mode': 'fast', 'source_activate_event': activate_done, 'progressive': progressive},
+            safe_name
+        )
+    elif robot_idx == 12 and gemini is not None: # Claude direct (Anthropic)
+        _spawn_translation_thread(
+            gemini.run_translation,
+            {'sub_addon_id': __id__, 'mode': 'fast', 'source_activate_event': activate_done, 'progressive': progressive},
+            safe_name
+        )
+    elif robot_idx == 0: # Google Translate (Free, No API)
         if google_free is not None:
             _spawn_translation_thread(
                 google_free.run_translation,
@@ -2010,6 +2040,56 @@ def download(params):
                 except Exception as ex_log:
                     _log_debug(f"[TRANSLATION INFO] Error displaying Gemini settings log: {ex_log}")
                 # ------------------------------------------------------------------
+            elif robot_idx == 8:
+                openrouter_key = __addon__.getSetting('openrouter_api_key').strip()
+                if not openrouter_key:
+                    xbmcgui.Dialog().notification(ADDON_NAME, 'Missing OpenRouter API key! Add it in settings.', xbmcgui.NOTIFICATION_ERROR, 5000)
+                    xbmcplugin.endOfDirectory(HANDLE, succeeded=False)
+                    return
+                try:
+                    _log_debug("[TRANSLATION INFO] Translation with OpenRouter Robot starting.")
+                except Exception:
+                    pass
+            elif robot_idx == 9:
+                submaker_raw = __addon__.getSetting('submaker_token').strip()
+                if not re.search(r'[a-fA-F0-9]{32}', submaker_raw):
+                    xbmcgui.Dialog().notification(ADDON_NAME, 'Missing SubMaker token or Install URL! Add it in settings.', xbmcgui.NOTIFICATION_ERROR, 5000)
+                    xbmcplugin.endOfDirectory(HANDLE, succeeded=False)
+                    return
+                try:
+                    _log_debug("[TRANSLATION INFO] Translation with SubMaker Robot starting.")
+                except Exception:
+                    pass
+            elif robot_idx == 10:
+                groq_key = __addon__.getSetting('groq_api_key').strip()
+                if not groq_key:
+                    xbmcgui.Dialog().notification(ADDON_NAME, 'Missing Groq API key! Add it in settings.', xbmcgui.NOTIFICATION_ERROR, 5000)
+                    xbmcplugin.endOfDirectory(HANDLE, succeeded=False)
+                    return
+                try:
+                    _log_debug("[TRANSLATION INFO] Translation with Groq Robot starting.")
+                except Exception:
+                    pass
+            elif robot_idx == 11:
+                oa_key = __addon__.getSetting('openai_api_key').strip()
+                if not oa_key:
+                    xbmcgui.Dialog().notification(ADDON_NAME, 'Missing OpenAI API key! Add it in settings.', xbmcgui.NOTIFICATION_ERROR, 5000)
+                    xbmcplugin.endOfDirectory(HANDLE, succeeded=False)
+                    return
+                try:
+                    _log_debug("[TRANSLATION INFO] Translation with OpenAI Robot starting.")
+                except Exception:
+                    pass
+            elif robot_idx == 12:
+                cl_key = __addon__.getSetting('claude_api_key').strip()
+                if not cl_key:
+                    xbmcgui.Dialog().notification(ADDON_NAME, 'Missing Claude API key! Add it in settings.', xbmcgui.NOTIFICATION_ERROR, 5000)
+                    xbmcplugin.endOfDirectory(HANDLE, succeeded=False)
+                    return
+                try:
+                    _log_debug("[TRANSLATION INFO] Translation with Claude Robot starting.")
+                except Exception:
+                    pass
 
             # Index 0 = Google Translate (Free) -> Passes without verification
 
@@ -2148,14 +2228,7 @@ def _cleanup_orphaned_settings():
         if utils is not None:
             utils.migrate_saved_folder()
 
-        # 2. Migrate old engine index: Google moved from slot 8 to slot 0
-        #    (slot 0 used to be Lingva, which no longer exists)
-        try:
-            if __addon__.getSettingInt('robot_selectat') == 8:
-                __addon__.setSetting('robot_selectat', '0')
-                _log_debug("robot_selectat migrated: 8 -> 0 (Google Translate)")
-        except Exception:
-            pass
+        # Slot 8 is now OpenRouter (Google Translate moved to slot 0 in v1.0.47).
 
         # 3. Clean up orphaned settings (xml)
         addon_dir = xbmcvfs.translatePath(__addon__.getAddonInfo('path'))

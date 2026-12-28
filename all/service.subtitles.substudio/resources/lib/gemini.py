@@ -24,6 +24,60 @@ PAUZA_DUPA_EROARE = 15
 MAX_RETRIES       = 10
 API_TIMEOUT       = 300
 
+# Active engine: "gemini", "openrouter" or "submaker" (chosen in settings by robot_selectat)
+_ACTIVE_PROVIDER = "gemini"
+_last_retry_after = 0.0
+_last_block_reason = ""
+_last_or_error_reason = ""
+_last_or_error_body = ""
+_or_inflight_count = 0
+_or_max_tokens_cap = 16000
+_or_model_meta = {}
+_or_model_meta_loaded = False
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+SUBMAKER_URL = "https://submaker.elfhosted.com/api/translate-file"
+SUBMAKER_SESSION_URL = "https://submaker.elfhosted.com/api/get-session/"
+SUBMAKER_TIMEOUT = 600
+GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models"
+GROQ_DEFAULT_MODEL = "openai/gpt-oss-120b"
+OPENAI_URL = "https://api.openai.com/v1/chat/completions"
+OPENAI_MODELS_URL = "https://api.openai.com/v1/models"
+OPENAI_DEFAULT_MODEL = "gpt-6-luna"
+CLAUDE_URL = "https://api.anthropic.com/v1/messages"
+CLAUDE_MODELS_URL = "https://api.anthropic.com/v1/models"
+CLAUDE_API_VERSION = "2023-06-01"
+CLAUDE_DEFAULT_MODEL = "claude-sonnet-5-5"
+GROQ_TPM_LIMIT = 8000
+_groq_usage = {}            # model -> [(timestamp, total_tokens)] in the last 60 s
+_groq_cooldown = {}         # model -> timestamp until which the model is rate-limited
+_groq_tokens_per_text = {}  # model -> observed total_tokens per subtitle line
+_groq_tpm_limit = {}        # model -> TPM limit reported by Groq headers (default 8000 free)
+
+
+def _engine_label():
+    if _ACTIVE_PROVIDER == "openrouter":
+        return "OpenRouter"
+    if _ACTIVE_PROVIDER == "submaker":
+        return "SubMaker"
+    if _ACTIVE_PROVIDER == "groq":
+        return "Groq"
+    if _ACTIVE_PROVIDER == "openai":
+        return "OpenAI"
+    if _ACTIVE_PROVIDER == "claude":
+        return "Claude"
+    return "Gemini"
+
+
+def _extract_submaker_tokens(raw):
+    """Get the 32-character SubMaker session token from a token or Install URL."""
+    tokens = []
+    for piece in re.split(r'[,;\s]+', raw or ''):
+        match = re.search(r'[a-fA-F0-9]{32}', piece.strip())
+        if match:
+            tokens.append(match.group(0).lower())
+    return list(dict.fromkeys(tokens))
+
 # ═══════════════════════════════════════════════════════════════════
 #  COLORED NAME + ICON
 # ═══════════════════════════════════════════════════════════════════
@@ -107,10 +161,13 @@ def _is_blocked(key):
     with _blocked_lock:
         return key in _blocked_keys
 
-def _block_key(key):
+def _block_key(key, reason=""):
+    global _last_block_reason
     with _blocked_lock:
         _blocked_keys.add(key)
-    _log_warn(f"Blocked key: ...{key[-4:]}")
+    if reason:
+        _last_block_reason = reason
+    _log_warn(f"Blocked key: ...{key[-4:]}" + (f" ({reason})" if reason else ""))
 
 def _reset_blocked():
     global _blocked_keys
@@ -122,7 +179,7 @@ def _reset_blocked():
 # ═══════════════════════════════════════════════════════════════════
 #  SRT PARSING
 # ═══════════════════════════════════════════════════════════════════
-def parse_srt(content):
+def parse_srt(content, keep_empty=False):
     if isinstance(content, bytes):
         content = content.decode('utf-8-sig', errors='replace')
 
@@ -145,7 +202,7 @@ def parse_srt(content):
         text = re.sub(r'\{.*?\}', '', text)
         
         text = text.strip()
-        if text:
+        if text or keep_empty:
             blocks.append((bid.strip(), timing.strip(), text))
 
     _log_debug(f"parse_srt: {len(blocks)} blocks parsed")
@@ -155,7 +212,7 @@ def parse_srt(content):
 # ═══════════════════════════════════════════════════════════════════
 #  UNIVERSAL PROFESSIONAL PROMPT
 # ═══════════════════════════════════════════════════════════════════
-def _build_prompt(target_lang, num_texts):
+def _build_prompt(target_lang, num_texts, json_object=False):
     """
     Builds the translation prompt adapted for the target language.
     Universal — works for any language.
@@ -308,15 +365,26 @@ def _build_prompt(target_lang, num_texts):
     diacritics_rule = lang_info.get('diacritics', '')
     style_rules = lang_info.get('style', '')
 
+    if json_object:
+        format_rules = (
+            "- Return ONLY a valid JSON object. No markdown, no code fences.\n"
+            "- Format strictly as: {\"items\": [{\"index\": \"ID\", \"text\": \"translated text\"}]}\n"
+            "- Example: {\"items\": [{\"index\": \"1\", \"text\": \"Hello\"}, {\"index\": \"2\", \"text\": \"How are you?\"}]}\n"
+            f"- You MUST return exactly {num_texts} items in the items array."
+        )
+    else:
+        format_rules = (
+            "- Return ONLY a valid JSON array of objects. No markdown, no code fences.\n"
+            "- Format strictly as: [{\"index\": \"ID\", \"text\": \"translated text\"}]\n"
+            "- Example: [{\"index\": \"1\", \"text\": \"Hello\"}, {\"index\": \"2\", \"text\": \"How are you?\"}]\n"
+            f"- You MUST return exactly {num_texts} items in the array."
+        )
     prompt = f"""**MISSION:**
 You are a world-class expert in video subtitle localization and cultural adaptation.
 Translate ALL subtitle texts below into natural, modern, impactful {lang_name}.
 
 **OUTPUT FORMAT (CRITICAL):**
-- Return ONLY a valid JSON array of objects. No markdown, no code fences.
-- Format strictly as: [{{"index": "ID", "text": "translated text"}}]
-- Example: [{{"index": "1", "text": "Hello"}}, {{"index": "2", "text": "How are you?"}}]
-- You MUST return exactly {num_texts} items in the array.
+{format_rules}
 
 **MULTILINGUAL SOURCE HANDLING:**
 - The source text may be in ANY language (English, Arabic, French, etc.).
@@ -504,6 +572,805 @@ def translate_gemini(texts_dict, target_lang, api_key, model_name, timeout=API_T
     except Exception as e:
         _log_error(f"JSON Parse Error: {e}")
         return None, 0
+
+
+# ═══════════════════════════════════════════════════════════════════
+#  OPENROUTER API CALL (OpenAI-compatible chat/completions)
+# ═══════════════════════════════════════════════════════════════════
+def _extract_json_payload(raw_text):
+    text = re.sub(r'(?s)<think>.*?</think>', '', raw_text or '').strip()
+    if text.startswith('```'):
+        text = re.sub(r'^```[a-zA-Z0-9]*\s*', '', text)
+        text = re.sub(r'\s*```\s*$', '', text).strip()
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except Exception:
+        pass
+    for open_ch, close_ch in (('[', ']'), ('{', '}')):
+        start = text.find(open_ch)
+        end = text.rfind(close_ch)
+        if start != -1 and end > start:
+            try:
+                return json.loads(text[start:end + 1])
+            except Exception:
+                continue
+    return None
+
+
+def _translation_dict_from_json(payload):
+    items = None
+    if isinstance(payload, list):
+        items = payload
+    elif isinstance(payload, dict):
+        for key in ('items', 'lines', 'translations', 'results', 'data', 'subtitles'):
+            value = payload.get(key)
+            if isinstance(value, list):
+                items = value
+                break
+        if items is None:
+            mapped = {}
+            for key, value in payload.items():
+                if isinstance(value, str):
+                    mapped[str(key)] = value
+                elif isinstance(value, dict) and 'text' in value:
+                    mapped[str(key)] = str(value.get('text'))
+            if mapped:
+                return mapped
+    if not isinstance(items, list):
+        return None
+    result = {}
+    for item in items:
+        if isinstance(item, str):
+            m = re.match(r'^\s*(\d+)[.)]\s+(.*)$', item, re.DOTALL)
+            if m:
+                result[str(int(m.group(1)))] = m.group(2).strip()
+            continue
+        if not isinstance(item, dict):
+            continue
+        idx = item.get('index', item.get('id', item.get('n')))
+        text = item.get('text', item.get('t'))
+        if idx is not None and text is not None:
+            result[str(idx)] = str(text)
+    return result if result else None
+
+
+def _groq_estimate_tokens(n_texts, model):
+    tpt = _groq_tokens_per_text.get(model, 60.0)
+    return int(max(1200.0, tpt * max(1, n_texts) + 400.0))
+
+
+def _groq_wait_seconds(model, est_tokens):
+    """Seconds to wait before the next request on this model (TPM window + 429 cooldown)."""
+    now = time.time()
+    lst = [e for e in _groq_usage.get(model, []) if now - e[0] < 60.0]
+    _groq_usage[model] = lst
+    used = sum(e[1] for e in lst)
+    wait = max(0.0, _groq_cooldown.get(model, 0.0) - now)
+    limit = _groq_tpm_limit.get(model, GROQ_TPM_LIMIT)
+    if used + est_tokens > limit:
+        need = used + est_tokens - limit
+        freed = 0
+        for ts, tok in lst:
+            freed += tok
+            if freed >= need:
+                wait = max(wait, (ts + 60.0) - now + 0.5)
+                break
+        else:
+            wait = max(wait, 60.0)
+    return wait
+
+
+def _groq_record_usage(model, total_tokens, n_texts):
+    try:
+        tok = int(total_tokens or 0)
+    except Exception:
+        tok = 0
+    if tok <= 0:
+        return
+    _groq_usage.setdefault(model, []).append((time.time(), tok))
+    if n_texts > 0:
+        _groq_tokens_per_text[model] = float(tok) / float(n_texts)
+
+
+def translate_groq(texts_dict, target_lang, api_key, model_name=None, timeout=API_TIMEOUT):
+    """Groq (OpenAI-compatible) like Nuvio: gpt-oss-120b, reasoning_effort low, JSON object reply."""
+    model = model_name or GROQ_DEFAULT_MODEL
+    prompt = _build_prompt(target_lang, len(texts_dict), json_object=True)
+    json_input = [{"index": str(k), "text": v} for k, v in texts_dict.items()]
+    model_l = str(model or '').lower()
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": prompt},
+            {"role": "user", "content": json.dumps(json_input, ensure_ascii=False)},
+        ],
+        "response_format": {"type": "json_object"},
+    }
+    if 'gpt-oss' in model_l:
+        payload["reasoning_effort"] = "low"   # gpt-oss defaults to medium; low saves thinking tokens
+    elif 'qwen' in model_l:
+        payload["reasoning_effort"] = "none"  # qwen defaults to none; keep it off
+    headers = {
+        'Authorization': f'Bearer {api_key}',
+        'Content-Type': 'application/json; charset=utf-8',
+        'Accept': 'application/json',
+        # Groq is behind Cloudflare: the default "Python-urllib" User-Agent gets 403 (error 1010)
+        'User-Agent': 'SubStudio/1.0',
+    }
+    est_tokens = _groq_estimate_tokens(len(texts_dict), model)
+    wait = _groq_wait_seconds(model, est_tokens)
+    if wait > 0.5:
+        _log_info(f"Groq pacing: waiting {int(wait + 0.999)}s for {model} "
+                  f"(TPM {GROQ_TPM_LIMIT}, est={est_tokens})")
+        deadline = time.time() + wait
+        while time.time() < deadline:
+            if not _player_has_media():
+                return None, -1
+            time.sleep(0.5)
+    _log_debug(f"Groq API call: model={model}, key=...{api_key[-4:]}, "
+               f"{len(texts_dict)} texts, est_tokens={est_tokens}, language={target_lang}, timeout={timeout}s")
+
+    result_container = {'response': None, 'error': None, 'code': 0, 'retry_after': 0.0, 'tpm_limit': 0}
+
+    def _read_headers(hdrs):
+        try:
+            lim = hdrs.get('x-ratelimit-limit-tokens') if hdrs else None
+            if lim:
+                result_container['tpm_limit'] = int(float(lim))
+        except Exception:
+            pass
+
+    def _do_request():
+        try:
+            body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+            req = urllib.request.Request(GROQ_URL, data=body, headers=headers, method='POST')
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                _read_headers(getattr(resp, 'headers', None))
+                result_container['response'] = resp.read().decode('utf-8')
+        except urllib.error.HTTPError as e:
+            result_container['code'] = e.code
+            _read_headers(getattr(e, 'headers', None))
+            try:
+                ra = e.headers.get('Retry-After') if getattr(e, 'headers', None) else None
+                result_container['retry_after'] = float(ra) if ra else 0.0
+            except Exception:
+                result_container['retry_after'] = 0.0
+            try:
+                result_container['error'] = e.read().decode('utf-8', errors='replace')[:500]
+            except Exception:
+                result_container['error'] = str(e)
+        except Exception as e:
+            result_container['error'] = f"{type(e).__name__}: {e}"
+
+    req_thread = threading.Thread(target=_do_request, daemon=True)
+    req_thread.start()
+    while req_thread.is_alive():
+        req_thread.join(timeout=1.0)
+        if not _player_has_media():
+            return None, -1
+
+    global _last_retry_after
+    _last_retry_after = 0.0
+    if result_container.get('tpm_limit'):
+        _groq_tpm_limit[model] = result_container['tpm_limit']
+    if result_container['code'] > 0:
+        if result_container['code'] == 429:
+            ra = result_container['retry_after']
+            _last_retry_after = ra
+            cool = min(max(ra if ra else 10.0, 2.0), 120.0)
+            _groq_cooldown[model] = time.time() + cool
+            _log_warn(f"Groq 429 on {model}: cooldown {int(cool)}s")
+        _log_error(f"HTTP Error {result_container['code']} from Groq API: {result_container['error']}")
+        return None, result_container['code']
+    if not result_container['response']:
+        if result_container['error']:
+            _log_error(f"Groq connection/timeout error: {result_container['error']}")
+        else:
+            _log_error("Groq timeout expired or response was completely empty.")
+        return None, 0
+
+    try:
+        res_data = json.loads(result_container['response'])
+    except Exception:
+        return None, 0
+
+    if isinstance(res_data, dict) and res_data.get('error'):
+        err = res_data['error']
+        code = 0
+        try:
+            code = int(err.get('code', 0)) if isinstance(err, dict) else 0
+        except Exception:
+            code = 0
+        _log_error(f"Groq API error: {str(err)[:300]}")
+        return None, code
+
+    finish_reason = None
+    usage = {}
+    try:
+        choice = res_data['choices'][0]
+        finish_reason = choice.get('finish_reason')
+        usage = res_data.get('usage') or {}
+        message = choice.get('message') or {}
+        content = message.get('content')
+        if isinstance(content, list):
+            content = ''.join(str(part.get('text', '')) for part in content if isinstance(part, dict))
+    except Exception:
+        return None, 0
+    _groq_record_usage(model, usage.get('total_tokens'), len(texts_dict))
+    if finish_reason == 'length':
+        c = content or ''
+        _log_warn(f"Groq response TRUNCATED (finish_reason=length, model={model}, usage={usage}) "
+                  f"content_len={len(c)} head={c[:200]!r} tail={c[-150:]!r}")
+        return None, "TRUNCATED"
+    if not content:
+        _log_warn(f"Groq returned empty content (finish_reason={finish_reason}, model={model}, usage={usage})")
+        return None, 0
+
+    parsed_json = _extract_json_payload(content)
+    result = _translation_dict_from_json(parsed_json) if parsed_json is not None else None
+    if not result:
+        _log_error(f"Groq JSON Parse Error or empty translation (finish_reason={finish_reason}, usage={usage}). "
+                   f"head={content[:160]!r} tail={content[-100:]!r}")
+        return None, 0
+    _log_debug(f"Groq usage: {usage} finish_reason={finish_reason}")
+    return result, 0
+
+
+def _load_openrouter_model_meta():
+    """Fetch OpenRouter model metadata (reasoning capabilities) once per process."""
+    global _or_model_meta, _or_model_meta_loaded
+    if _or_model_meta_loaded:
+        return _or_model_meta
+    _or_model_meta_loaded = True
+    try:
+        req = urllib.request.Request("https://openrouter.ai/api/v1/models")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode('utf-8', errors='replace'))
+        items = data.get('data', []) if isinstance(data, dict) else []
+        for m in items:
+            if isinstance(m, dict) and m.get('id'):
+                _or_model_meta[str(m['id'])] = m.get('reasoning')
+        _log_debug(f"OpenRouter model metadata loaded: {len(_or_model_meta)} models")
+    except Exception as exc:
+        _log_debug(f"OpenRouter model metadata fetch failed: {exc}")
+    return _or_model_meta
+
+
+def _openrouter_reasoning_config(model_name, force_minimal=False):
+    """Pick the reasoning effort for a model.
+
+    Reasoning models spend max_tokens on thinking first (completion_tokens_details.reasoning_tokens),
+    so a free reasoning model can hit finish_reason=length with no answer at all. Disable reasoning
+    where the model allows it; cap it to the lowest effort where reasoning is mandatory.
+    """
+    meta = _load_openrouter_model_meta().get(model_name, 'missing')
+    if meta == 'missing':
+        return {'effort': 'minimal'} if force_minimal else None
+    if not isinstance(meta, dict):
+        return {'effort': 'minimal'} if force_minimal else None
+    mandatory = bool(meta.get('mandatory'))
+    efforts = meta.get('supported_efforts')
+    if mandatory:
+        if isinstance(efforts, list) and efforts:
+            for cand in ('minimal', 'low', 'medium', 'high'):
+                if cand in efforts:
+                    return {'effort': cand}
+            return None
+        return {'effort': 'minimal'}
+    if isinstance(efforts, list) and efforts and 'none' not in efforts:
+        return None
+    return {'effort': 'none'}
+
+
+def _openrouter_provider_for(model_name):
+    """The provider Nuvio pins for each tested model (None for custom models)."""
+    m = str(model_name or '').strip().lower()
+    if m in ('openai/gpt-6-luna', 'openai/gpt-6.1-terra'):
+        return 'openai'
+    if m in ('google/gemini-3.1-flash-lite', 'google/gemini-3.6-flash'):
+        return 'google-ai-studio'
+    return None
+
+
+def translate_openrouter(texts_dict, target_lang, api_key, model_name, timeout=API_TIMEOUT, thinking_level=None, temperature=None, reasoning_override=None):
+    global _last_or_error_body
+    _last_or_error_body = ''
+    prompt = _build_prompt(target_lang, len(texts_dict), json_object=True)
+    json_input = [{"index": str(k), "text": v} for k, v in texts_dict.items()]
+    # Size the output budget to the batch: OpenRouter reserves credits for max_tokens
+    # while the request is in flight, and a fixed 16000 both over-reserves credit and
+    # still truncates 300-line batches (finish_reason=length -> broken JSON).
+    total_chars = sum(len(str(v)) for v in texts_dict.values())
+    est_tokens = int(total_chars / 2.5) + len(texts_dict) * 12 + 256
+    model_l = str(model_name or '').lower()
+    if reasoning_override is not None:
+        reasoning_cfg = reasoning_override
+    elif model_l in ('openai/gpt-6-luna', 'openai/gpt-6.1-terra'):
+        reasoning_cfg = {'effort': 'low'}   # Nuvio: only Luna/Terra take reasoning low
+    else:
+        reasoning_cfg = None
+    base_out = int(est_tokens * 1.6)
+    if reasoning_cfg:
+        base_out += 2048
+    max_out = max(1024, min(_or_max_tokens_cap, base_out))
+    payload = {
+        "model": model_name,
+        "messages": [
+            {"role": "system", "content": prompt},
+            {"role": "user", "content": json.dumps(json_input, ensure_ascii=False)},
+        ],
+        "max_tokens": max_out,
+        "response_format": {"type": "json_object"},
+    }
+    provider = _openrouter_provider_for(model_name)
+    routing = {"allow_fallbacks": False, "data_collection": "deny", "require_parameters": True}
+    if provider:
+        routing["only"] = [provider]
+    payload["provider"] = routing
+    payload["usage"] = {"include": True}
+    if reasoning_cfg:
+        payload['reasoning'] = reasoning_cfg
+    if not model_l.startswith('anthropic/claude'):
+        payload['temperature'] = max(0.0, min(2.0, temperature if temperature is not None else 0.2))
+
+    headers = {
+        'Authorization': f'Bearer {api_key}',
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        'User-Agent': 'SubStudio/1.0',
+        'X-Title': 'SubStudio',
+        'HTTP-Referer': 'https://kodi.tv',
+    }
+
+    _log_debug(f"OpenRouter API call: model={model_name}, key=...{api_key[-4:]}, "
+               f"{len(texts_dict)} texts, max_tokens={max_out}, reasoning={payload.get('reasoning')}, "
+               f"provider={provider or 'auto'}, language={target_lang}, timeout={timeout}s")
+
+    result_container = {'response': None, 'error': None, 'code': 0, 'retry_after': 0.0, 'reason': ''}
+
+    def _do_request():
+        try:
+            body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+            req = urllib.request.Request(OPENROUTER_URL, data=body, headers=headers, method='POST')
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                result_container['response'] = resp.read().decode('utf-8')
+        except urllib.error.HTTPError as e:
+            result_container['code'] = e.code
+            try:
+                ra = e.headers.get('Retry-After') if getattr(e, 'headers', None) else None
+                result_container['retry_after'] = float(ra) if ra else 0.0
+            except Exception:
+                result_container['retry_after'] = 0.0
+            try:
+                body_text = e.read().decode('utf-8', errors='replace')
+                result_container['error'] = body_text[:500]
+                try:
+                    eb = json.loads(body_text)
+                    eo = eb.get('error') if isinstance(eb, dict) else None
+                    meta = eo.get('metadata') if isinstance(eo, dict) else None
+                    if isinstance(meta, dict) and meta.get('reason'):
+                        result_container['reason'] = str(meta.get('reason'))
+                except Exception:
+                    pass
+            except Exception:
+                result_container['error'] = str(e)
+        except Exception as e:
+            result_container['error'] = f"{type(e).__name__}: {e}"
+
+    req_thread = threading.Thread(target=_do_request, daemon=True)
+    req_thread.start()
+    while req_thread.is_alive():
+        req_thread.join(timeout=1.0)
+        if not _player_has_media():
+            return None, -1
+
+    global _last_retry_after, _last_or_error_reason, _or_inflight_count
+    _last_retry_after = 0.0
+    _last_or_error_reason = ''
+    if result_container['code'] > 0:
+        _last_or_error_reason = result_container.get('reason') or ''
+        _last_or_error_body = result_container.get('error') or ''
+        if result_container['code'] == 429 and result_container['retry_after']:
+            _last_retry_after = result_container['retry_after']
+        _log_error(f"HTTP Error {result_container['code']} from OpenRouter API: {result_container['error']}")
+        return None, result_container['code']
+    if not result_container['response']:
+        if result_container['error']:
+            _log_error(f"OpenRouter connection/timeout error: {result_container['error']}")
+        else:
+            _log_error("OpenRouter timeout expired or response was completely empty.")
+        return None, 0
+
+    try:
+        res_data = json.loads(result_container['response'])
+    except Exception:
+        return None, 0
+
+    if isinstance(res_data, dict) and res_data.get('error'):
+        err = res_data['error']
+        code = err.get('code', 0) if isinstance(err, dict) else 0
+        try:
+            code = int(code)
+        except Exception:
+            code = 0
+        try:
+            meta = err.get('metadata') if isinstance(err, dict) else None
+            if isinstance(meta, dict) and meta.get('reason'):
+                _last_or_error_reason = str(meta.get('reason'))
+        except Exception:
+            pass
+        _last_or_error_body = str(err)[:500]
+        _log_error(f"OpenRouter API error: {str(err)[:300]}")
+        return None, code or 0
+
+    finish_reason = None
+    usage = {}
+    try:
+        choice = res_data['choices'][0]
+        finish_reason = choice.get('finish_reason')
+        usage = res_data.get('usage') or {}
+        message = choice.get('message') or {}
+        content = message.get('content')
+        if isinstance(content, list):
+            content = ''.join(str(part.get('text', '')) for part in content if isinstance(part, dict))
+    except Exception:
+        return None, 0
+    if finish_reason == 'length':
+        c = content or ''
+        reasoning_text = message.get('reasoning') if isinstance(message, dict) else None
+        comp_tokens = usage.get('completion_tokens') if isinstance(usage, dict) else None
+        r_tokens = None
+        if isinstance(usage, dict) and isinstance(usage.get('completion_tokens_details'), dict):
+            r_tokens = usage['completion_tokens_details'].get('reasoning_tokens')
+        _log_warn(f"OpenRouter response TRUNCATED (finish_reason=length, max_tokens={max_out}, "
+                  f"completion_tokens={comp_tokens}, reasoning_tokens={r_tokens}, content_len={len(c)}, "
+                  f"reasoning_len={len(reasoning_text or '')}, model={model_name}, reasoning_cfg={payload.get('reasoning')})")
+        _log_warn(f"OpenRouter truncated content: head={c[:300]!r} tail={c[-200:]!r}")
+        if reasoning_text:
+            _log_warn(f"OpenRouter reasoning head: {str(reasoning_text)[:200]!r}")
+        if 'reasoning' not in payload and reasoning_override is None:
+            _log_warn(f"OpenRouter: retrying once with reasoning=minimal for {model_name}")
+            return translate_openrouter(texts_dict, target_lang, api_key, model_name, timeout=timeout,
+                                        thinking_level=thinking_level, temperature=temperature,
+                                        reasoning_override={'effort': 'minimal'})
+        return None, "TRUNCATED"
+    if not content:
+        _log_warn(f"OpenRouter returned empty content (finish_reason={finish_reason}, model={model_name}, usage={usage})")
+        return None, 0
+
+    parsed_json = _extract_json_payload(content)
+    result = _translation_dict_from_json(parsed_json) if parsed_json is not None else None
+    if not result:
+        _log_error(f"OpenRouter JSON Parse Error or empty translation (finish_reason={finish_reason}, usage={usage}). "
+                   f"head={content[:160]!r} tail={content[-100:]!r}")
+        return None, 0
+    _log_debug(f"OpenRouter usage: {usage} finish_reason={finish_reason}")
+    _or_inflight_count = 0
+    return result, 0
+
+
+def translate_openai_direct(texts_dict, target_lang, api_key, model_name=None, timeout=API_TIMEOUT, temperature=0.2):
+    """OpenAI direct (ChatGPT), like Nuvio: chat/completions, json_object, reasoning_effort low for gpt-6."""
+    global _last_or_error_body, _last_retry_after
+    _last_or_error_body = ''
+    _last_retry_after = 0.0
+    model = model_name or OPENAI_DEFAULT_MODEL
+    prompt = _build_prompt(target_lang, len(texts_dict), json_object=True)
+    json_input = [{"index": str(k), "text": v} for k, v in texts_dict.items()]
+    short = str(model or '').lower().split('/')[-1]
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": prompt},
+            {"role": "user", "content": json.dumps(json_input, ensure_ascii=False)},
+        ],
+        "response_format": {"type": "json_object"},
+    }
+    reasoning = short.startswith(('gpt-5', 'gpt-6', 'gpt-oss')) or bool(re.match(r'^o\d', short))
+    if reasoning:
+        payload["reasoning_effort"] = "low"
+    else:
+        payload["temperature"] = max(0.0, min(2.0, temperature if temperature is not None else 0.2))
+    headers = {
+        'Authorization': f'Bearer {api_key}',
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        'User-Agent': 'SubStudio/1.0',
+    }
+    _log_debug(f"OpenAI API call: model={model}, key=...{api_key[-4:]}, "
+               f"{len(texts_dict)} texts, language={target_lang}, timeout={timeout}s")
+
+    result_container = {'response': None, 'error': None, 'code': 0, 'retry_after': 0.0}
+
+    def _do_request():
+        try:
+            body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+            req = urllib.request.Request(OPENAI_URL, data=body, headers=headers, method='POST')
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                result_container['response'] = resp.read().decode('utf-8')
+        except urllib.error.HTTPError as e:
+            result_container['code'] = e.code
+            try:
+                ra = e.headers.get('Retry-After') if getattr(e, 'headers', None) else None
+                result_container['retry_after'] = float(ra) if ra else 0.0
+            except Exception:
+                result_container['retry_after'] = 0.0
+            try:
+                result_container['error'] = e.read().decode('utf-8', errors='replace')[:500]
+            except Exception:
+                result_container['error'] = str(e)
+        except Exception as e:
+            result_container['error'] = f"{type(e).__name__}: {e}"
+
+    req_thread = threading.Thread(target=_do_request, daemon=True)
+    req_thread.start()
+    while req_thread.is_alive():
+        req_thread.join(timeout=1.0)
+        if not _player_has_media():
+            return None, -1
+
+    if result_container['code'] > 0:
+        _last_or_error_body = result_container['error'] or ''
+        if result_container['code'] == 429 and result_container['retry_after']:
+            _last_retry_after = result_container['retry_after']
+        _log_error(f"HTTP Error {result_container['code']} from OpenAI API: {result_container['error']}")
+        return None, result_container['code']
+    if not result_container['response']:
+        if result_container['error']:
+            _log_error(f"OpenAI connection/timeout error: {result_container['error']}")
+        else:
+            _log_error("OpenAI timeout expired or response was completely empty.")
+        return None, 0
+
+    try:
+        res_data = json.loads(result_container['response'])
+    except Exception:
+        return None, 0
+    if isinstance(res_data, dict) and res_data.get('error'):
+        err = res_data['error']
+        code = 0
+        try:
+            code = int(err.get('code', 0)) if isinstance(err, dict) else 0
+        except Exception:
+            code = 0
+        _last_or_error_body = str(err)[:500]
+        _log_error(f"OpenAI API error: {str(err)[:300]}")
+        return None, code
+
+    finish_reason = None
+    usage = {}
+    try:
+        choice = res_data['choices'][0]
+        finish_reason = choice.get('finish_reason')
+        usage = res_data.get('usage') or {}
+        message = choice.get('message') or {}
+        content = message.get('content')
+        if isinstance(content, list):
+            content = ''.join(str(part.get('text', '')) for part in content if isinstance(part, dict))
+    except Exception:
+        return None, 0
+    if finish_reason == 'length':
+        c = content or ''
+        _log_warn(f"OpenAI response TRUNCATED (finish_reason=length, model={model}, usage={usage}) "
+                  f"content_len={len(c)} head={c[:200]!r} tail={c[-150:]!r}")
+        return None, "TRUNCATED"
+    if finish_reason == 'content_filter':
+        _log_warn(f"OpenAI content_filter on {model}")
+        return None, "BAD_ANSWER"
+    try:
+        if isinstance(message, dict) and message.get('refusal') is not None:
+            _log_warn(f"OpenAI refusal on {model}: {str(message.get('refusal'))[:200]}")
+            return None, "BAD_ANSWER"
+    except Exception:
+        pass
+    if not content:
+        _log_warn(f"OpenAI returned empty content (finish_reason={finish_reason}, model={model}, usage={usage})")
+        return None, 0
+
+    parsed_json = _extract_json_payload(content)
+    result = _translation_dict_from_json(parsed_json) if parsed_json is not None else None
+    if not result:
+        _log_error(f"OpenAI JSON Parse Error or empty translation (finish_reason={finish_reason}, usage={usage}). "
+                   f"head={content[:160]!r} tail={content[-100:]!r}")
+        return None, 0
+    _log_debug(f"OpenAI usage: {usage} finish_reason={finish_reason}")
+    return result, 0
+
+
+def translate_claude_direct(texts_dict, target_lang, api_key, model_name=None, timeout=API_TIMEOUT):
+    """Claude direct (Anthropic Messages API), like Nuvio: max_tokens 16000, system prompt, JSON text reply."""
+    global _last_or_error_body, _last_retry_after
+    _last_or_error_body = ''
+    _last_retry_after = 0.0
+    model = model_name or CLAUDE_DEFAULT_MODEL
+    prompt = _build_prompt(target_lang, len(texts_dict), json_object=True)
+    json_input = [{"index": str(k), "text": v} for k, v in texts_dict.items()]
+    payload = {
+        "model": model,
+        "max_tokens": 16000,
+        "system": prompt,
+        "messages": [{"role": "user", "content": json.dumps(json_input, ensure_ascii=False)}],
+    }
+    headers = {
+        'x-api-key': api_key,
+        'anthropic-version': CLAUDE_API_VERSION,
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        'User-Agent': 'SubStudio/1.0',
+    }
+    _log_debug(f"Claude API call: model={model}, key=...{api_key[-4:]}, "
+               f"{len(texts_dict)} texts, language={target_lang}, timeout={timeout}s")
+
+    result_container = {'response': None, 'error': None, 'code': 0, 'retry_after': 0.0}
+
+    def _do_request():
+        try:
+            body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+            req = urllib.request.Request(CLAUDE_URL, data=body, headers=headers, method='POST')
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                result_container['response'] = resp.read().decode('utf-8')
+        except urllib.error.HTTPError as e:
+            result_container['code'] = e.code
+            try:
+                ra = e.headers.get('Retry-After') if getattr(e, 'headers', None) else None
+                result_container['retry_after'] = float(ra) if ra else 0.0
+            except Exception:
+                result_container['retry_after'] = 0.0
+            try:
+                result_container['error'] = e.read().decode('utf-8', errors='replace')[:500]
+            except Exception:
+                result_container['error'] = str(e)
+        except Exception as e:
+            result_container['error'] = f"{type(e).__name__}: {e}"
+
+    req_thread = threading.Thread(target=_do_request, daemon=True)
+    req_thread.start()
+    while req_thread.is_alive():
+        req_thread.join(timeout=1.0)
+        if not _player_has_media():
+            return None, -1
+
+    if result_container['code'] > 0:
+        _last_or_error_body = result_container['error'] or ''
+        if result_container['code'] == 429 and result_container['retry_after']:
+            _last_retry_after = result_container['retry_after']
+        _log_error(f"HTTP Error {result_container['code']} from Claude API: {result_container['error']}")
+        return None, result_container['code']
+    if not result_container['response']:
+        if result_container['error']:
+            _log_error(f"Claude connection/timeout error: {result_container['error']}")
+        else:
+            _log_error("Claude timeout expired or response was completely empty.")
+        return None, 0
+
+    try:
+        res_data = json.loads(result_container['response'])
+    except Exception:
+        return None, 0
+    if isinstance(res_data, dict) and res_data.get('error'):
+        err = res_data['error']
+        _last_or_error_body = str(err)[:500]
+        _log_error(f"Claude API error: {str(err)[:300]}")
+        return None, 0
+
+    stop_reason = res_data.get('stop_reason') if isinstance(res_data, dict) else None
+    usage = res_data.get('usage') or {}
+    content_blocks = res_data.get('content') or []
+    text = ''
+    try:
+        for block in content_blocks:
+            if isinstance(block, dict) and block.get('type') == 'text':
+                text += str(block.get('text', ''))
+    except Exception:
+        text = ''
+    if stop_reason == 'refusal':
+        _log_warn(f"Claude refusal (model={model}, usage={usage})")
+        return None, "BAD_ANSWER"
+    if stop_reason == 'max_tokens':
+        _log_warn(f"Claude response TRUNCATED (stop_reason=max_tokens, model={model}, usage={usage}) "
+                  f"content_len={len(text)} head={text[:200]!r} tail={text[-150:]!r}")
+        return None, "TRUNCATED"
+    if not text:
+        _log_warn(f"Claude returned empty content (stop_reason={stop_reason}, model={model}, usage={usage})")
+        return None, 0
+
+    parsed_json = _extract_json_payload(text)
+    result = _translation_dict_from_json(parsed_json) if parsed_json is not None else None
+    if not result:
+        _log_error(f"Claude JSON Parse Error or empty translation (stop_reason={stop_reason}, usage={usage}). "
+                   f"head={text[:160]!r} tail={text[-100:]!r}")
+        return None, 0
+    _log_debug(f"Claude usage: {usage} stop_reason={stop_reason}")
+    return result, 0
+
+
+# ═══════════════════════════════════════════════════════════════════
+#  SUBMAKER API CALL (ElfHosted public instance, user's session token)
+# ═══════════════════════════════════════════════════════════════════
+def _submaker_ts(seconds):
+    seconds = max(0, int(seconds))
+    return f"{seconds // 3600:02d}:{(seconds % 3600) // 60:02d}:{seconds % 60:02d},000"
+
+
+def _build_submaker_srt(texts_dict):
+    items = list(texts_dict.items())
+    blocks = []
+    for pos, (bid, text) in enumerate(items):
+        blocks.append(
+            f"{pos + 1}\n{_submaker_ts(pos)} --> {_submaker_ts(pos + 1)}\n{text}\n"
+        )
+    return "\n".join(blocks), items
+
+
+def translate_submaker(texts_dict, target_lang, token, model_name=None, timeout=SUBMAKER_TIMEOUT):
+    srt_text, items = _build_submaker_srt(texts_dict)
+    payload = {
+        "content": srt_text,
+        "targetLanguage": target_lang,
+        "configStr": token,
+    }
+    headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "Accept": "text/plain",
+        "X-Title": "SubStudio",
+    }
+    _log_debug(f"SubMaker API call: token=...{token[-4:]}, {len(texts_dict)} texts, language={target_lang}, timeout={timeout}s")
+
+    result_container = {'response': None, 'error': None, 'code': 0}
+
+    def _do_request():
+        try:
+            body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+            req = urllib.request.Request(SUBMAKER_URL, data=body, headers=headers, method='POST')
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                result_container['response'] = resp.read().decode('utf-8', errors='replace')
+        except urllib.error.HTTPError as e:
+            result_container['code'] = e.code
+            try:
+                result_container['error'] = e.read().decode('utf-8', errors='replace')[:300]
+            except Exception:
+                result_container['error'] = str(e)
+        except Exception as e:
+            result_container['error'] = f"{type(e).__name__}: {e}"
+
+    req_thread = threading.Thread(target=_do_request, daemon=True)
+    req_thread.start()
+    while req_thread.is_alive():
+        req_thread.join(timeout=1.0)
+        if not _player_has_media():
+            return None, -1
+
+    if result_container['code'] > 0:
+        _log_error(f"HTTP Error {result_container['code']} from SubMaker API: {result_container['error']}")
+        return None, result_container['code']
+    if not result_container['response']:
+        if result_container['error']:
+            _log_error(f"SubMaker connection/timeout error: {result_container['error']}")
+        else:
+            _log_error("SubMaker timeout expired or response was completely empty.")
+        return None, 0
+
+    raw_text = result_container['response'].lstrip('\ufeff\r\n')
+    error_pos = raw_text.find('[TRANSLATION_ERROR]')
+    if error_pos != -1:
+        message = raw_text[error_pos + len('[TRANSLATION_ERROR]'):].strip().replace('\n', ' ')[:240]
+        _log_error(f"SubMaker translation error: {message}")
+        return None, 0
+
+    parsed_blocks = parse_srt(raw_text)
+    if not parsed_blocks:
+        _log_error("SubMaker returned no subtitle blocks.")
+        return None, 0
+    if len(parsed_blocks) != len(items):
+        _log_warn(f"SubMaker block count mismatch: sent {len(items)}, got {len(parsed_blocks)}")
+        return None, 0
+
+    result = {}
+    for (orig_bid, _orig_text), (_p_bid, _p_timing, translated) in zip(items, parsed_blocks):
+        result[str(orig_bid)] = translated
+    return result, 0
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -1100,12 +1967,16 @@ def translate_one_batch(batch, target_lang, all_keys, batch_index=0, thinking_le
         _log_info(f"Pre-cleaned {cleaned_count} texts before translation.")
 
     if batch_index == 0:
-        models_to_use = [FIRST_BATCH_MODEL]
+        models_to_use = MODEL_PREFERAT if _ACTIVE_PROVIDER == 'groq' else [FIRST_BATCH_MODEL]
         batch_timeout = FIRST_BATCH_TIMEOUT
-        _log_info(f"First batch: model={FIRST_BATCH_MODEL}, timeout={FIRST_BATCH_TIMEOUT}s")
+        _log_info(f"First batch: model={models_to_use[0]}, timeout={FIRST_BATCH_TIMEOUT}s")
     else:
         models_to_use = MODEL_PREFERAT
-        batch_timeout = API_TIMEOUT
+        batch_timeout = SUBMAKER_TIMEOUT if _ACTIVE_PROVIDER == 'submaker' else API_TIMEOUT
+
+    if _ACTIVE_PROVIDER == 'groq' and len(models_to_use) > 1:
+        models_to_use = sorted(models_to_use,
+                               key=lambda m: _groq_wait_seconds(m, _groq_estimate_tokens(len(to_translate), m)))
 
     _but_retry_count = 0
     _untrans_retry_count = 0
@@ -1114,16 +1985,59 @@ def translate_one_batch(batch, target_lang, all_keys, batch_index=0, thinking_le
         _log_debug(f"Trying key {key_idx+1}/{len(all_keys)}: ...{current_key[-4:]}")
 
         for model_idx, current_model in enumerate(models_to_use):
-            result, err_code = translate_gemini(
-                to_translate, target_lang, current_key,
-                current_model, timeout=batch_timeout,
-                thinking_level=thinking_level,
-                temperature=temperature
-            )
+            if _ACTIVE_PROVIDER == 'openrouter':
+                result, err_code = translate_openrouter(
+                    to_translate, target_lang, current_key,
+                    current_model, timeout=batch_timeout,
+                    temperature=temperature
+                )
+            elif _ACTIVE_PROVIDER == 'submaker':
+                result, err_code = translate_submaker(
+                    to_translate, target_lang, current_key,
+                    current_model, timeout=batch_timeout
+                )
+            elif _ACTIVE_PROVIDER == 'groq':
+                result, err_code = translate_groq(
+                    to_translate, target_lang, current_key,
+                    current_model, timeout=batch_timeout
+                )
+            elif _ACTIVE_PROVIDER == 'openai':
+                result, err_code = translate_openai_direct(
+                    to_translate, target_lang, current_key,
+                    current_model, timeout=batch_timeout, temperature=temperature
+                )
+            elif _ACTIVE_PROVIDER == 'claude':
+                result, err_code = translate_claude_direct(
+                    to_translate, target_lang, current_key,
+                    current_model, timeout=batch_timeout
+                )
+            else:
+                result, err_code = translate_gemini(
+                    to_translate, target_lang, current_key,
+                    current_model, timeout=batch_timeout,
+                    thinking_level=thinking_level,
+                    temperature=temperature
+                )
 
             if err_code == -1:
                 _log_info("Player stopped, aborting batch.")
                 return None, "ABORT"
+
+            if err_code == "TRUNCATED":
+                # Output hit max_tokens: split the batch and retry each half (smaller output).
+                if len(batch) > 10:
+                    mid = len(batch) // 2
+                    _log_warn(f"{_engine_label()} truncated {len(batch)} lines -> splitting into {mid} + {len(batch) - mid}")
+                    c1, m1 = translate_one_batch(batch[:mid], target_lang, all_keys, batch_index=batch_index,
+                                                 thinking_level=thinking_level, temperature=temperature)
+                    c2, m2 = translate_one_batch(batch[mid:], target_lang, all_keys, batch_index=batch_index,
+                                                 thinking_level=thinking_level, temperature=temperature)
+                    if c1 and c2:
+                        return c1 + c2, (m2 or m1)
+                    _log_error("OpenRouter split batch failed on one half.")
+                    return None, ""
+                _log_warn(f"OpenRouter truncated a {len(batch)}-line batch (cannot split further).")
+                continue
 
             if result is not None:
                 sent_count = len(to_translate)
@@ -1139,9 +2053,10 @@ def translate_one_batch(batch, target_lang, all_keys, batch_index=0, thinking_le
                     _log_warn(f"MISSING indices: {diff_missing}. RETRYING.")
                     continue
                 elif diff_extra:
-                    _log_warn(f"Extra indices detected and ignored: {diff_extra}")
-                    for extra_id in diff_extra:
-                        result.pop(extra_id, None)
+                    # The model answered lines that were not sent (e.g. gpt-oss-20b continuing
+                    # past the batch): its numbering is off, so the whole batch can be shifted.
+                    _log_warn(f"Extra indices detected: {sorted(diff_extra)[:10]}. RETRY.")
+                    continue
 
                 # PROTECTION 2: EXACT logic from the Windows script
                 validation_failed = False
@@ -1242,11 +2157,54 @@ def translate_one_batch(batch, target_lang, all_keys, batch_index=0, thinking_le
 
                 return chunk, current_model
 
-            if err_code == 403:
-                _block_key(current_key)
+            if err_code in (401, 403):
+                if _ACTIVE_PROVIDER == 'openrouter' and err_code == 403:
+                    # OpenRouter 403 = content moderation / provider or model restriction, not a bad key.
+                    # Never blacklist the key for the whole run because of one flagged batch.
+                    if model_idx + 1 < len(models_to_use):
+                        _log_warn(f"403 (forbidden/moderation) on {current_model} ...{current_key[-4:]}, trying next model")
+                        time.sleep(2)
+                        continue
+                    _log_warn(f"403 (forbidden/moderation) on {current_model} ...{current_key[-4:]}, batch skipped")
+                    return None, "NO_RETRY"
+                _block_key(current_key, "OpenRouter 401 (invalid key)" if _ACTIVE_PROVIDER == 'openrouter' else "")
+                break
+            elif err_code == 402:
+                if _ACTIVE_PROVIDER == 'openrouter' and 'in_flight' in (_last_or_error_reason or '').lower():
+                    # OpenRouter reserves credits for max_tokens while a request is in flight.
+                    # Usually transient (wait and retry); after 3 tries in a row it means the
+                    # remaining credit is too low for any request, so stop retrying this key.
+                    global _or_inflight_count, _or_max_tokens_cap
+                    _or_inflight_count += 1
+                    if _or_inflight_count >= 3:
+                        _log_warn(f"402 in-flight budget exhausted 3 times on ...{current_key[-4:]} -> low credits")
+                        _block_key(current_key, "OpenRouter 402 (low credits / in-flight budget)")
+                        break
+                    if _or_max_tokens_cap > 1024:
+                        _or_max_tokens_cap = max(1024, _or_max_tokens_cap // 2)
+                    _log_warn(f"402 in-flight budget exhausted on ...{current_key[-4:]} ({_last_or_error_reason}); "
+                              f"retry {_or_inflight_count}/3 later with max_tokens cap {_or_max_tokens_cap}")
+                    time.sleep(3)
+                    break
+                _log_warn(f"402 (no credit) on ...{current_key[-4:]}")
+                _block_key(current_key, "OpenRouter 402 (insufficient credits)" if _ACTIVE_PROVIDER == 'openrouter' else "")
                 break
             elif err_code == 429:
-                _log_warn(f"429 (quota) on ...{current_key[-4:]}")
+                _log_warn(f"429 (quota/rate limit) on ...{current_key[-4:]}")
+                if _ACTIVE_PROVIDER == 'openrouter':
+                    if model_idx + 1 < len(models_to_use):
+                        time.sleep(2)
+                        continue
+                    # last model: let the outer loop wait and retry instead of switching
+                    break
+                if _ACTIVE_PROVIDER == 'submaker':
+                    break
+                if _ACTIVE_PROVIDER == 'groq':
+                    if model_idx + 1 < len(models_to_use):
+                        _log_warn(f"Groq 429 on {current_model} ...{current_key[-4:]} (retry_after={_last_retry_after}); "
+                                  f"switching to {models_to_use[model_idx + 1]}")
+                        continue
+                    break
                 time.sleep(PAUZA_DUPA_EROARE)
                 break
             elif err_code in (503, 504):
@@ -1258,6 +2216,8 @@ def translate_one_batch(batch, target_lang, all_keys, batch_index=0, thinking_le
                 continue
             else:
                 _log_debug(f"  Error {err_code}, different model")
+                if _ACTIVE_PROVIDER == 'groq' and err_code == 400:
+                    continue
                 time.sleep(PAUZA_DUPA_EROARE)
                 continue
 
@@ -1272,11 +2232,15 @@ def _build_srt_from_chunks(all_chunks):
     full_srt = ""
     counter = 1
 
+    # Non-Gemini engines keep empty blocks (a space) so every source block keeps its timing slot;
+    # Gemini keeps its original behaviour (empty blocks dropped).
+    keep_empty = (_ACTIVE_PROVIDER != 'gemini')
     for chunk_idx, chunk in enumerate(all_chunks):
-        entries = parse_srt(chunk)
+        entries = parse_srt(chunk, keep_empty=keep_empty)
         _log_debug(f"Chunk {chunk_idx+1}: {len(entries)} entries")
         for _bid, timing, text in entries:
-            full_srt += f"{counter}\r\n{timing}\r\n{text}\r\n\r\n"
+            shown = text if text else " "
+            full_srt += f"{counter}\r\n{timing}\r\n{shown}\r\n\r\n"
             counter += 1
 
     _log_debug(f"Total SRT: {counter-1} blocks, {len(full_srt)} characters")
@@ -1388,8 +2352,9 @@ def _write_and_activate(output_path, all_chunks, target_lang="ro", activate=True
         _log_error("Built SRT is empty!")
         return False
 
-    # NEW: If it's the fully translated final file, apply duration adjustments
-    if is_final:
+    # Gemini keeps its reading-speed duration adjustment (unchanged, tuned for Gemini);
+    # the other engines (Groq, OpenRouter, OpenAI, Claude, SubMaker) keep the source timings exactly.
+    if is_final and _ACTIVE_PROVIDER == 'gemini':
         _log_info("--- Adjusting subtitle durations (final) ---")
         try:
             srt_content = adjust_srt_durations(srt_content)
@@ -1574,8 +2539,414 @@ def _save_translation(output_path, output_name, sub_addon_id):
 # ═══════════════════════════════════════════════════════════════════
 #  MAIN FUNCTION
 # ═══════════════════════════════════════════════════════════════════
+def _prep_batch_texts(batch):
+    to_translate = {}
+    cleaned_count = 0
+    for b_id, _timing, text in batch:
+        clean = re.sub(r'<[^>]*>', '', text).strip()
+        if not clean:
+            clean = text.strip()
+        original = clean
+        clean = _clean_hi_text(clean)
+        clean = _split_inline_dialogue(clean)
+        clean = _fix_dialog_format(clean)
+        clean = _fix_double_dash(clean)
+        clean = _clean_interjections(clean, is_translated=False)
+        if re.fullmatch(r'[♪\s]+', clean) or re.fullmatch(r'[.\s]+', clean):
+            clean = ""
+        if clean != original:
+            cleaned_count += 1
+            _log_debug(f"  Pre-cleaned [{b_id}]: '{original}' → '{clean}'")
+        if not clean or clean.strip() == '':
+            clean = '(nothing)'
+        to_translate[b_id] = clean
+    if cleaned_count > 0:
+        _log_info(f"Pre-cleaned {cleaned_count} texts before translation.")
+    return to_translate
+
+
+def _build_batch_chunk(batch, to_translate, result):
+    chunk = ""
+    for b_id, timing, original_srt_text in batch:
+        sent_text = to_translate.get(b_id, "")
+        if sent_text == "(nothing)":
+            tr = ""
+        else:
+            tr = result.get(str(b_id), "")
+            tr = re.sub(r'\n{2,}', '\n', tr)
+            clean_tr = tr.strip().lower()
+            if clean_tr in ["(nothing)", "(nimic)", "[nothing]", "[nimic]"]:
+                tr = ""
+        if tr:
+            tr = _clean_hi_text(tr)
+            tr = _clean_interjections(tr, is_translated=True)
+        if tr:
+            tr = _post_process_text(tr)
+            tr = _restore_formatting(original_srt_text, tr)
+        chunk += f"{b_id}\n{timing}\n{tr}\n\n"
+    return chunk
+
+
+def _build_empty_chunk(batch):
+    chunk = ""
+    for b_id, timing, _text in batch:
+        chunk += f"{b_id}\n{timing}\n \n\n"
+    return chunk
+
+
+def _run_nuvio_robot(provider, sub_addon_id, target_lang, blocks, total_lines, profile_path,
+                     output_path, output_name, active_sub_path, all_keys,
+                     thinking_level, temperature, robot_idx):
+    """Nuvio-style translation run (OpenRouter / OpenAI direct / Claude direct).
+
+    Small batches (20 first, then 50 max), strict line check, the batch is halved on a bad answer,
+    and a model chain with per-model rest on 429/5xx. A single bad line is left empty and the run goes on.
+    """
+    global _last_or_error_body, _last_retry_after
+    label = _engine_label()
+    _LANG_NAME = {"ro": "Romanian", "en": "English", "es": "Spanish", "fr": "French", "de": "German",
+                  "it": "Italian", "hu": "Hungarian", "pt": "Portuguese", "ru": "Russian", "tr": "Turkish",
+                  "bg": "Bulgarian", "el": "Greek", "pl": "Polish", "cs": "Czech", "nl": "Dutch",
+                  "id": "Indonesian", "ar": "Arabic"}
+    lang_display = _LANG_NAME.get(target_lang, target_lang.upper())
+    models = list(MODEL_PREFERAT) or ["openai/gpt-6-luna"]
+    first_size = 20
+    max_size = 50
+    _log_info(f"{label} run: models={models}, first batch={first_size}, max batch={max_size}")
+    _notify(f'[B][COLOR orange]{lang_display}[/COLOR][/B]: [B][COLOR yellow]{total_lines}[/COLOR][/B] lines, '
+            f'[B][COLOR lime]{len(models)} model(s)[/COLOR][/B]')
+
+    pDialog = xbmcgui.DialogProgressBG()
+    pDialog.create(ADDON_NAME, f'Translating → [B][COLOR orange]{lang_display}[/COLOR][/B]')
+
+    start_time = time.time()
+    all_chunks = []
+    pos = 0
+    size = first_size
+    model_index = 0
+    key_index = 0
+    rest_until = {}
+    busy_in_row = 0
+    busy_total = 0
+    switch_after = 2 if provider == 'openrouter' else 4   # Nuvio: OpenRouter tries once more, others 4
+    failures_in_row = 0
+    skipped_lines = 0
+    first_done = False
+    player_stopped = False
+    stop_reason = ""
+    MODEL_REFUSALS = ("not found", "does not exist", "decommissioned", "deprecated", "no longer",
+                      "not supported", "does not have access", "do not have access", "not available",
+                      "model_not_found", "not allowed to use")
+
+    def _model_refused(body):
+        b = (body or "").lower()
+        return "model" in b and "api key" not in b and any(x in b for x in MODEL_REFUSALS)
+
+    try:
+        while pos < len(blocks):
+            if not _player_has_media():
+                player_stopped = True
+                _log_info("Player stopped completely, stopping translation.")
+                break
+            now = time.time()
+            usable = [m for m in models[model_index:] if rest_until.get(m, 0.0) <= now]
+            if not usable:
+                waits = [rest_until.get(m, 0.0) - now for m in models[model_index:]]
+                wait = max(1.0, min(60.0, min(waits) if waits else 1.0))
+                _log_debug(f"{label}: all models resting, waiting {int(wait + 0.999)}s")
+                end = time.time() + wait
+                while time.time() < end:
+                    if not _player_has_media():
+                        player_stopped = True
+                        break
+                    time.sleep(0.5)
+                if player_stopped:
+                    break
+                continue
+
+            model = usable[0]
+            batch = blocks[pos:pos + size]
+            batch_size = len(batch)
+            _log_info(f"Batch {pos + 1}-{pos + batch_size}/{total_lines} ({batch_size} lines) model={model}...")
+            to_translate = _prep_batch_texts(batch)
+            batch_start = time.time()
+            try:
+                if provider == 'openrouter':
+                    result, err_code = translate_openrouter(
+                        to_translate, target_lang, all_keys[key_index % len(all_keys)], model,
+                        timeout=FIRST_BATCH_TIMEOUT, temperature=temperature)
+                elif provider == 'openai':
+                    result, err_code = translate_openai_direct(
+                        to_translate, target_lang, all_keys[key_index % len(all_keys)], model,
+                        timeout=FIRST_BATCH_TIMEOUT, temperature=temperature)
+                else:
+                    result, err_code = translate_claude_direct(
+                        to_translate, target_lang, all_keys[key_index % len(all_keys)], model,
+                        timeout=FIRST_BATCH_TIMEOUT)
+            except Exception as exc:
+                _log_error(f"{label} call error: {type(exc).__name__}: {exc}")
+                result, err_code = None, 0
+
+            if err_code == -1:
+                player_stopped = True
+                break
+
+            # ---------- success ----------
+            if result is not None:
+                sent = set(str(b) for b in to_translate.keys())
+                got = set(str(k) for k in result.keys())
+                missing = sent - got
+                extra = got - sent
+                bad = bool(missing)
+                if missing:
+                    _log_warn(f"{label} missing indices: {sorted(missing)[:8]} -> bad answer")
+                if extra:
+                    _log_warn(f"{label} extra indices: {sorted(extra)[:8]} -> bad answer")
+                    bad = True
+                    for e in extra:
+                        result.pop(e, None)
+                if not bad:
+                    seen_text = {}
+                    for b_id, _timing, orig in batch:
+                        src = to_translate.get(b_id, "")
+                        tr = str(result.get(str(b_id), "") or "").strip()
+                        if src != "(nothing)" and len(src.strip()) > 10 and tr.lower() in ("", "(nothing)", "(nimic)", "[nothing]", "[nimic]"):
+                            _log_warn(f"Empty translation at {b_id} -> bad answer")
+                            bad = True
+                            break
+                        if len(tr) >= 20:
+                            norm_tr = re.sub(r"\s+", " ", tr.lower())
+                            norm_src = re.sub(r"\s+", " ", orig.lower())
+                            prev = seen_text.get(norm_tr)
+                            if prev is not None and prev != norm_src:
+                                _log_warn(f"Repeated translation across different lines at {b_id} -> bad answer")
+                                bad = True
+                                break
+                            seen_text[norm_tr] = norm_src
+                if not bad:
+                    all_chunks.append(_build_batch_chunk(batch, to_translate, result))
+                    pos += batch_size
+                    failures_in_row = 0
+                    busy_in_row = 0
+                    busy_total = 0
+                    size = min(max_size, size * 2)
+                    ms = int((time.time() - batch_start) * 1000)
+                    _log_info(f"Batch OK: {batch_size} lines, model={model}, {ms} ms")
+                    ok = _write_and_activate(output_path, all_chunks, target_lang,
+                                             activate=True, activate_path=active_sub_path)
+                    if not first_done and ok:
+                        first_done = True
+                        _notify(f'First [B][COLOR yellow]{batch_size}[/COLOR][/B] lines translated '
+                                f'[B][COLOR lime]({int(time.time() - start_time)}s)[/COLOR][/B]!')
+                    pDialog.update(int(pos * 100 / max(1, total_lines)), ADDON_NAME,
+                                   f'{pos}/{total_lines} | {model} | {size} lines/batch')
+                    if pos < len(blocks):
+                        for _ in range(2):
+                            if not _player_has_media():
+                                player_stopped = True
+                                break
+                            time.sleep(1)
+                    continue
+                err_code = "BAD_ANSWER"
+
+            # ---------- bad answer / truncation: halve the batch ----------
+            if err_code in ("BAD_ANSWER", "TRUNCATED") or (result is None and err_code == 0):
+                failures_in_row += 1
+                if failures_in_row >= 8:
+                    _log_error(f"{label}: too many bad answers in a row, stopping.")
+                    stop_reason = "FAILING"
+                    break
+                if batch_size > 1:
+                    new_size = max(1, batch_size // 2)
+                    _log_warn(f"{label} bad answer ({batch_size} lines) -> retrying with {new_size} lines")
+                    size = new_size
+                else:
+                    _log_warn(f"{label} line {batch[0][0]} could not be translated -> left empty")
+                    all_chunks.append(_build_empty_chunk(batch))
+                    skipped_lines += 1
+                    pos += 1
+                    failures_in_row = 0
+                continue
+
+            # ---------- HTTP errors ----------
+            code = err_code
+            body = _last_or_error_body or ""
+            low = body.lower()
+            if code == 400 and ('api_key_invalid' in low or 'api key not valid' in low or 'incorrect api key' in low):
+                if key_index + 1 < len(all_keys):
+                    key_index += 1
+                    _log_warn(f"{label} 400 invalid API key, trying next key")
+                    continue
+                stop_reason = "BAD_KEY"
+                _log_error(f"{label}: API key invalid (400)")
+                break
+            if code == 401:
+                if key_index + 1 < len(all_keys):
+                    key_index += 1
+                    _log_warn(f"{label} 401 on key, trying next key")
+                    continue
+                stop_reason = "BAD_KEY"
+                _log_error(f"{label}: API key invalid (401)")
+                break
+            if code == 402:
+                if provider == 'openrouter':
+                    stop_reason = "CREDIT_LOW"
+                    _log_error("OpenRouter: HTTP 402 (credit low / in-flight budget) - stopping run")
+                    break
+                # OpenAI / Claude 402 = billing / no credit -> next model or stop
+                if model_index + 1 < len(models):
+                    model_index += 1
+                    _log_warn(f"{label} 402 (billing/credit) on {model}, switching to {models[model_index]}")
+                    continue
+                stop_reason = "OUT_OF_ALLOWANCE"
+                _log_error(f"{label}: HTTP 402 (credit/billing) - stopping run")
+                break
+            if code == 400 and ('json' in low or 'failed_generation' in low or 'invalid_request' in low and 'model' not in low):
+                # malformed JSON / bad request shape from the model -> halve the batch like a bad answer
+                failures_in_row += 1
+                if batch_size > 1:
+                    new_size = max(1, batch_size // 2)
+                    _log_warn(f"{label} 400 bad answer ({batch_size} lines) -> retrying with {new_size} lines")
+                    size = new_size
+                else:
+                    _log_warn(f"{label} line {batch[0][0]} rejected (400) -> left empty")
+                    all_chunks.append(_build_empty_chunk(batch))
+                    skipped_lines += 1
+                    pos += 1
+                    failures_in_row = 0
+                continue
+            if code == 403:
+                if _model_refused(low) and model_index + 1 < len(models):
+                    model_index += 1
+                    _log_warn(f"{label} model refused (403), switching to {models[model_index]}")
+                    continue
+                if key_index + 1 < len(all_keys):
+                    key_index += 1
+                    continue
+                stop_reason = "BAD_KEY"
+                _log_error(f"{label}: 403 forbidden")
+                break
+            if code == 404 or (code == 400 and _model_refused(low)):
+                if model_index + 1 < len(models):
+                    model_index += 1
+                    _log_warn(f"{label} model refused ({code}), switching to {models[model_index]}")
+                    continue
+                stop_reason = "MODELS_REFUSED"
+                _log_error(f"{label}: no usable model left")
+                break
+            if code == 429:
+                ra = _last_retry_after or 0.0
+                if not ra:
+                    m = re.search(r"try again in ([0-9.]+)s", low)
+                    if m:
+                        try:
+                            ra = float(m.group(1))
+                        except Exception:
+                            ra = 0.0
+                per_day = any(x in low for x in ("per day", "perday", "per_day", "insufficient_quota"))
+                if per_day:
+                    _log_warn(f"{label} 429 daily/quota on {model}, switching model")
+                    rest_until[model] = time.time() + 600
+                    if model_index + 1 < len(models):
+                        model_index += 1
+                    else:
+                        stop_reason = "OUT_OF_ALLOWANCE"
+                        break
+                    continue
+                busy_in_row += 1
+                busy_total += 1
+                if busy_total >= 12:
+                    stop_reason = "BUSY"
+                    _log_error(f"{label}: too many busy answers in a row, stopping")
+                    break
+                wait = min(max(ra if ra else float(2 ** min(busy_in_row, 5)), 2.0), 60.0)
+                rest_until[model] = time.time() + wait
+                _log_warn(f"{label} 429 on {model}: resting {int(wait)}s (busy {busy_in_row})")
+                if busy_in_row >= switch_after and model_index + 1 < len(models):
+                    busy_in_row = 0
+                    model_index += 1
+                continue
+            if code >= 500 or code == 408 or code == 0:
+                busy_in_row += 1
+                busy_total += 1
+                if busy_total >= 12:
+                    stop_reason = "BUSY"
+                    _log_error(f"{label}: too many busy answers in a row, stopping")
+                    break
+                wait = min(60.0, 2.0 * (2 ** min(busy_in_row - 1, 5)))
+                _log_warn(f"{label} error {code} on {model}: backoff {int(wait)}s")
+                if busy_in_row >= switch_after and model_index + 1 < len(models):
+                    busy_in_row = 0
+                    model_index += 1
+                else:
+                    rest_until[model] = time.time() + wait
+                continue
+            stop_reason = "REJECTED"
+            _log_error(f"{label}: request rejected ({code}) - stopping")
+            break
+    except Exception as exc:
+        _log_error(f"CRITICAL ERROR in {label} loop: {type(exc).__name__}: {exc}")
+        stop_reason = "ERROR"
+    finally:
+        try:
+            pDialog.close()
+        except Exception:
+            pass
+        xbmc.sleep(300)
+        try:
+            pDialog.close()
+        except Exception:
+            pass
+
+    total_time = int(time.time() - start_time)
+    minutes = total_time // 60
+    seconds = total_time % 60
+    complete = (pos >= len(blocks)) and skipped_lines == 0 and not player_stopped and not stop_reason
+
+    if all_chunks:
+        try:
+            _write_and_activate(output_path, all_chunks, target_lang, activate=True,
+                                is_final=True, activate_path=active_sub_path)
+        except Exception as exc:
+            _log_error(f"Final write failed: {exc}")
+
+    if complete:
+        try:
+            _save_translation(output_path, output_name, sub_addon_id)
+            xbmc.sleep(3200)
+        except Exception as exc:
+            _log_warn(f"Save failed: {exc}")
+        _notify(f'[B][COLOR lime]Complete![/COLOR][/B] [B]{total_lines}[/B] lines in '
+                f'[B][COLOR pink]{minutes}m{seconds}s[/COLOR][/B]', duration=5000)
+    elif all_chunks:
+        msg = f'[B][COLOR lime]Partially done![/COLOR][/B] {pos}/{total_lines} in {minutes}m{seconds}s'
+        if skipped_lines:
+            msg += f' ({skipped_lines} skipped)'
+        if stop_reason:
+            msg += f' [{stop_reason}]'
+        _notify(msg, duration=6000)
+        if stop_reason == "CREDIT_LOW":
+            _notify('OpenRouter credit is too low - top up and try again.', duration=6000)
+        elif stop_reason == "BAD_KEY":
+            _notify('OpenRouter API key is invalid!', duration=6000)
+    else:
+        _notify('[B][COLOR red]Translation failed completely![/COLOR][/B]', duration=5000)
+
+    _log_info(f"FINISHED — {pos}/{total_lines} lines, skipped={skipped_lines}, "
+              f"stop={stop_reason or 'ok'}, {minutes}m{seconds}s. Complete: {complete}")
+    _log_debug("═══ END TRANSLATION ═══")
+
+
 def run_translation(sub_addon_id, mode="fast", source_activate_event=None, progressive=False):
+    global _ACTIVE_PROVIDER
+    _ACTIVE_PROVIDER = "gemini"
     _reset_blocked()
+    global _last_block_reason, _last_retry_after, _last_or_error_reason, _or_inflight_count, _or_max_tokens_cap
+    _last_block_reason = ""
+    _last_retry_after = 0.0
+    _last_or_error_reason = ""
+    _or_inflight_count = 0
+    _or_max_tokens_cap = 16000
     # Wait for service.py's delayed activation of the original SRT so it
     # cannot override the first translated batch in the player.
     if source_activate_event is not None:
@@ -1613,7 +2984,96 @@ def run_translation(sub_addon_id, mode="fast", source_activate_event=None, progr
     except:
         temperature = 1.0
 
-    if robot_idx == 3:
+    if robot_idx == 8:
+        # --- OPTION: OpenRouter (OpenAI-compatible API, many models) ---
+        _ACTIVE_PROVIDER = "openrouter"
+        try:
+            or_choice = _addon.getSettingInt('openrouter_model_choice')
+        except Exception:
+            or_choice = 0
+        try:
+            or_custom = _addon.getSetting('openrouter_model_custom').strip()
+        except Exception:
+            or_custom = ''
+        or_map = {
+            0: ["openai/gpt-6-luna", "google/gemini-3.1-flash-lite"],
+            1: ["openai/gpt-6-luna"],
+            2: ["openai/gpt-6.1-terra"],
+            3: ["google/gemini-3.1-flash-lite"],
+            4: ["google/gemini-3.6-flash"],
+        }
+        if or_choice == 5 and or_custom:
+            openrouter_models = [or_custom]
+        else:
+            openrouter_models = list(or_map.get(or_choice, or_map[0]))
+        MODEL_PREFERAT = openrouter_models
+        FIRST_BATCH_MODEL = openrouter_models[0]
+        FIRST_BATCH_TIMEOUT = 300
+        FIRST_BATCH_SIZE = 20
+        NEXT_BATCH_SIZE = 50
+        temperature = 0.2
+        _log_info(f"OpenRouter mode activated: models={openrouter_models}, First batch={FIRST_BATCH_SIZE}, Next={NEXT_BATCH_SIZE}.")
+
+    elif robot_idx == 9:
+        # --- OPTION: SubMaker (ElfHosted API, user's session token) ---
+        _ACTIVE_PROVIDER = "submaker"
+        MODEL_PREFERAT = ["submaker"]
+        FIRST_BATCH_MODEL = "submaker"
+        FIRST_BATCH_TIMEOUT = SUBMAKER_TIMEOUT
+        FIRST_BATCH_SIZE = 100
+        NEXT_BATCH_SIZE = 300
+        _log_info(f"SubMaker mode activated: First batch={FIRST_BATCH_SIZE}, Next={NEXT_BATCH_SIZE}, timeout={SUBMAKER_TIMEOUT}s.")
+
+    elif robot_idx == 10:
+        # --- OPTION: Groq (OpenAI-compatible API, GPT-OSS 120B only - like Nuvio) ---
+        _ACTIVE_PROVIDER = "groq"
+        MODEL_PREFERAT = [GROQ_DEFAULT_MODEL]
+        FIRST_BATCH_MODEL = GROQ_DEFAULT_MODEL
+        FIRST_BATCH_TIMEOUT = 300
+        FIRST_BATCH_SIZE = 100
+        NEXT_BATCH_SIZE = 100   # free Groq TPM is 8K: ~100 lines per request fits, 150 can exceed it
+        _log_info(f"Groq mode activated: model={GROQ_DEFAULT_MODEL}, First batch={FIRST_BATCH_SIZE}, Next={NEXT_BATCH_SIZE}.")
+
+    elif robot_idx == 11:
+        # --- OPTION: OpenAI direct (ChatGPT: GPT-6 Luna / Terra) ---
+        _ACTIVE_PROVIDER = "openai"
+        try:
+            oa_choice = _addon.getSettingInt('openai_model_choice')
+        except Exception:
+            oa_choice = 0
+        oa_map = {
+            0: ["gpt-6-luna"],
+            1: ["gpt-6.1-terra", "gpt-6-luna"],
+        }
+        oa_models = list(oa_map.get(oa_choice, oa_map[0]))
+        MODEL_PREFERAT = oa_models
+        FIRST_BATCH_MODEL = oa_models[0]
+        FIRST_BATCH_TIMEOUT = 300
+        FIRST_BATCH_SIZE = 20
+        NEXT_BATCH_SIZE = 50
+        _log_info(f"OpenAI mode activated: models={oa_models}, First batch={FIRST_BATCH_SIZE}, Next={NEXT_BATCH_SIZE}.")
+
+    elif robot_idx == 12:
+        # --- OPTION: Claude direct (Anthropic: Sonnet 5.5 / Haiku 5.5) ---
+        _ACTIVE_PROVIDER = "claude"
+        try:
+            cl_choice = _addon.getSettingInt('claude_model_choice')
+        except Exception:
+            cl_choice = 0
+        cl_map = {
+            0: ["claude-sonnet-5-5", "claude-haiku-5-5"],
+            1: ["claude-sonnet-5-5"],
+            2: ["claude-haiku-5-5"],
+        }
+        cl_models = list(cl_map.get(cl_choice, cl_map[0]))
+        MODEL_PREFERAT = cl_models
+        FIRST_BATCH_MODEL = cl_models[0]
+        FIRST_BATCH_TIMEOUT = 300
+        FIRST_BATCH_SIZE = 20
+        NEXT_BATCH_SIZE = 50
+        _log_info(f"Claude mode activated: models={cl_models}, First batch={FIRST_BATCH_SIZE}, Next={NEXT_BATCH_SIZE}.")
+
+    elif robot_idx == 3:
         # --- OPTION: Gemini Slow (Flash 3 Preview) ---
         MODEL_PREFERAT = ["gemini-3-flash-preview"]
         FIRST_BATCH_MODEL = "gemini-3-flash-preview"
@@ -1733,28 +3193,117 @@ def run_translation(sub_addon_id, mode="fast", source_activate_event=None, progr
 
     _log_debug("═══ START TRANSLATION ═══")
 
-# ── Collect API keys ───────────────────────────────────────
+    # ── Collect API keys ───────────────────────────────────────
     all_keys = []
-    for i in range(1, 6):
-        k = _addon.getSetting(f'api_key_{i}')
-        if k and k.strip():
-            all_keys.append(k.strip())
-            _log_debug(f"Key {i}: ...{k.strip()[-4:]} ({len(k.strip())} char)")
+    if robot_idx == 8:
+        try:
+            raw_keys = _addon.getSetting('openrouter_api_key') or ''
+        except Exception:
+            raw_keys = ''
+        for k in re.split(r'[,;\s]+', raw_keys):
+            if k.strip():
+                all_keys.append(k.strip())
+                _log_debug(f"OpenRouter key: ...{k.strip()[-4:]} ({len(k.strip())} char)")
+    elif robot_idx == 9:
+        try:
+            raw_sm = _addon.getSetting('submaker_token') or ''
+        except Exception:
+            raw_sm = ''
+        for tok in _extract_submaker_tokens(raw_sm):
+            all_keys.append(tok)
+            _log_debug(f"SubMaker token: ...{tok[-4:]} ({len(tok)} char)")
+        if raw_sm and not all_keys:
+            _log_warn("SubMaker setting has no 32-character session token.")
+    elif robot_idx == 10:
+        try:
+            raw_groq = _addon.getSetting('groq_api_key') or ''
+        except Exception:
+            raw_groq = ''
+        for k in re.split(r'[,;\s]+', raw_groq):
+            if k.strip():
+                all_keys.append(k.strip())
+                _log_debug(f"Groq key: ...{k.strip()[-4:]} ({len(k.strip())} char)")
+    elif robot_idx == 11:
+        try:
+            raw_oa = _addon.getSetting('openai_api_key') or ''
+        except Exception:
+            raw_oa = ''
+        for k in re.split(r'[,;\s]+', raw_oa):
+            if k.strip():
+                all_keys.append(k.strip())
+                _log_debug(f"OpenAI key: ...{k.strip()[-4:]} ({len(k.strip())} char)")
+    elif robot_idx == 12:
+        try:
+            raw_cl = _addon.getSetting('claude_api_key') or ''
+        except Exception:
+            raw_cl = ''
+        for k in re.split(r'[,;\s]+', raw_cl):
+            if k.strip():
+                all_keys.append(k.strip())
+                _log_debug(f"Claude key: ...{k.strip()[-4:]} ({len(k.strip())} char)")
+    else:
+        for i in range(1, 6):
+            k = _addon.getSetting(f'api_key_{i}')
+            if k and k.strip():
+                all_keys.append(k.strip())
+                _log_debug(f"Key {i}: ...{k.strip()[-4:]} ({len(k.strip())} char)")
 
     all_keys = list(dict.fromkeys(all_keys))
 
     # 1. MISSING KEYS PROTECTION: If there are absolutely no keys entered
     if not all_keys:
-        xbmcgui.Dialog().ok(
-            "SubStudio - Error",
-            "No API key configured!\n\n"
-            "1. Go to aistudio.google.com\n"
-            "2. Create a free API key\n"
-            "3. Add it in Settings → Gemini API Key"
-        )
+        if robot_idx == 8:
+            xbmcgui.Dialog().ok(
+                "SubStudio - Error",
+                "No OpenRouter API key configured!\n\n"
+                "1. Go to openrouter.ai/keys\n"
+                "2. Create an API key\n"
+                "3. Add it in Settings → OpenRouter API Key"
+            )
+        elif robot_idx == 9:
+            xbmcgui.Dialog().ok(
+                "SubStudio - Error",
+                "No SubMaker token configured!\n\n"
+                "1. Open submaker.elfhosted.com\n"
+                "2. Add your Gemini API key and save\n"
+                "3. Copy the Install URL (.../addon/TOKEN/manifest.json)\n"
+                "4. Paste the URL in Settings → SubMaker Token or Install URL"
+            )
+        elif robot_idx == 10:
+            xbmcgui.Dialog().ok(
+                "SubStudio - Error",
+                "No Groq API key configured!\n\n"
+                "1. Go to console.groq.com/keys\n"
+                "2. Create an API key\n"
+                "3. Add it in Settings → Groq API Key"
+            )
+        elif robot_idx == 11:
+            xbmcgui.Dialog().ok(
+                "SubStudio - Error",
+                "No OpenAI API key configured!\n\n"
+                "1. Go to platform.openai.com/api-keys\n"
+                "2. Create an API key\n"
+                "3. Add it in Settings → OpenAI API Key"
+            )
+        elif robot_idx == 12:
+            xbmcgui.Dialog().ok(
+                "SubStudio - Error",
+                "No Claude (Anthropic) API key configured!\n\n"
+                "1. Go to console.anthropic.com/settings/keys\n"
+                "2. Create an API key\n"
+                "3. Add it in Settings → Claude API Key"
+            )
+        else:
+            xbmcgui.Dialog().ok(
+                "SubStudio - Error",
+                "No API key configured!\n\n"
+                "1. Go to aistudio.google.com\n"
+                "2. Create a free API key\n"
+                "3. Add it in Settings → Gemini API Key"
+            )
         return
 
-    # --- NEW: ONLINE VALIDATION FOR GEMINI KEYS ---
+    # --- ONLINE KEY VALIDATION ---
     def _validate_gemini_key(key):
         try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models?key={key}"
@@ -1765,19 +3314,131 @@ def run_translation(sub_addon_id, mode="fast", source_activate_event=None, progr
         except Exception: return True # Network error, let it pass
         return True
 
-    # Only if it passed the check above (meaning it HAS keys), validate them online
-    valid_keys = [k for k in all_keys if _validate_gemini_key(k)]
-    
+    def _validate_openrouter_key(key):
+        try:
+            req = urllib.request.Request(
+                "https://openrouter.ai/api/v1/key",
+                headers={"Authorization": f"Bearer {key}"},
+            )
+            with urllib.request.urlopen(req, timeout=6): return True
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403): return False
+        except Exception: return True # Network error, let it pass
+        return True
+
+    def _openrouter_credits(key):
+        try:
+            req = urllib.request.Request(
+                "https://openrouter.ai/api/v1/credits",
+                headers={"Authorization": f"Bearer {key}"},
+            )
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                data = json.loads(resp.read().decode('utf-8', errors='replace'))
+            d = data.get('data') if isinstance(data, dict) else None
+            if isinstance(d, dict):
+                total = float(d.get('total_credits') or 0.0)
+                used = float(d.get('total_usage') or 0.0)
+                return total, used
+        except Exception:
+            pass
+        return None
+
+    def _validate_groq_key(key):
+        try:
+            req = urllib.request.Request(
+                GROQ_MODELS_URL,
+                headers={"Authorization": f"Bearer {key}", "Accept": "application/json",
+                         "User-Agent": "SubStudio/1.0"},
+            )
+            with urllib.request.urlopen(req, timeout=6): return True
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403): return False
+        except Exception: return True
+        return True
+
+    def _validate_openai_key(key):
+        try:
+            req = urllib.request.Request(
+                OPENAI_MODELS_URL,
+                headers={"Authorization": f"Bearer {key}", "Accept": "application/json",
+                         "User-Agent": "SubStudio/1.0"},
+            )
+            with urllib.request.urlopen(req, timeout=6): return True
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403): return False
+        except Exception: return True
+        return True
+
+    def _validate_claude_key(key):
+        try:
+            req = urllib.request.Request(
+                CLAUDE_MODELS_URL,
+                headers={"x-api-key": key, "anthropic-version": CLAUDE_API_VERSION,
+                         "Accept": "application/json", "User-Agent": "SubStudio/1.0"},
+            )
+            with urllib.request.urlopen(req, timeout=6): return True
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403): return False
+        except Exception: return True
+        return True
+
+    def _validate_submaker_token(token):
+        try:
+            req = urllib.request.Request(
+                f"{SUBMAKER_SESSION_URL}{token}",
+                headers={"Accept": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=8): return True
+        except urllib.error.HTTPError as e:
+            if e.code in (400, 401, 404): return False
+        except Exception: return True # Network error, let it pass
+        return True
+
+    if robot_idx == 8:
+        valid_keys = [k for k in all_keys if _validate_openrouter_key(k)]
+    elif robot_idx == 9:
+        valid_keys = [k for k in all_keys if _validate_submaker_token(k)]
+    elif robot_idx == 10:
+        valid_keys = [k for k in all_keys if _validate_groq_key(k)]
+    elif robot_idx == 11:
+        valid_keys = [k for k in all_keys if _validate_openai_key(k)]
+    elif robot_idx == 12:
+        valid_keys = [k for k in all_keys if _validate_claude_key(k)]
+    else:
+        valid_keys = [k for k in all_keys if _validate_gemini_key(k)]
+
     # 2. INVALID KEYS PROTECTION: Keys were entered, but they are wrong/expired
     if not valid_keys:
-        xbmcgui.Dialog().notification("Gemini Robot", "The entered API keys are INVALID!", xbmcgui.NOTIFICATION_ERROR, 5000)
+        if robot_idx == 8:
+            xbmcgui.Dialog().notification("OpenRouter Robot", "The entered API key is INVALID!", xbmcgui.NOTIFICATION_ERROR, 5000)
+        elif robot_idx == 9:
+            xbmcgui.Dialog().notification("SubMaker Robot", "The entered SubMaker token is INVALID or expired!", xbmcgui.NOTIFICATION_ERROR, 5000)
+        elif robot_idx == 10:
+            xbmcgui.Dialog().notification("Groq Robot", "The entered API key is INVALID!", xbmcgui.NOTIFICATION_ERROR, 5000)
+        elif robot_idx == 11:
+            xbmcgui.Dialog().notification("OpenAI Robot", "The entered API key is INVALID!", xbmcgui.NOTIFICATION_ERROR, 5000)
+        elif robot_idx == 12:
+            xbmcgui.Dialog().notification("Claude Robot", "The entered API key is INVALID!", xbmcgui.NOTIFICATION_ERROR, 5000)
+        else:
+            xbmcgui.Dialog().notification("Gemini Robot", "The entered API keys are INVALID!", xbmcgui.NOTIFICATION_ERROR, 5000)
         return
-        
+
     all_keys = valid_keys
     # ---------------------------------------------
 
     masked = [f"...{k[-4:]}" for k in all_keys]
     _log_info(f"{len(all_keys)} API keys: {masked}")
+
+    if robot_idx == 8:
+        for k in all_keys:
+            credits = _openrouter_credits(k)
+            if credits is not None:
+                total, used = credits
+                left = total - used
+                _log_info(f"OpenRouter credits ...{k[-4:]}: total=${total:.2f}, used=${used:.2f}, left=${left:.2f}")
+                if left < 0.25:
+                    _log_warn(f"OpenRouter credit is very low (${left:.2f}); large batches can fail with HTTP 402 "
+                              f"(in-flight budget). Top up or choose a cheaper/free model.")
 
     # ── Target Language ──────────────────────────────────────────────
     langs = ["ro", "en", "es", "fr", "de", "it", "hu", "pt", "ru", "tr",
@@ -1873,6 +3534,16 @@ def run_translation(sub_addon_id, mode="fast", source_activate_event=None, progr
         suffix = "(3.7)"
     elif robot_idx == 7:
         suffix = "(helium)"
+    elif robot_idx == 8:
+        suffix = "(OpenRouter)"
+    elif robot_idx == 9:
+        suffix = "(SubMaker)"
+    elif robot_idx == 10:
+        suffix = "(Groq)"
+    elif robot_idx == 11:
+        suffix = "(OpenAI)"
+    elif robot_idx == 12:
+        suffix = "(Claude)"
     else:
         suffix = ""
     output_name = _make_output_name(original_name, target_lang, suffix)
@@ -1894,6 +3565,13 @@ def run_translation(sub_addon_id, mode="fast", source_activate_event=None, progr
         _run_progressive_gemini(sub_addon_id, target_lang, original_name, sub_path,
                                 output_path, output_name, active_sub_path, all_keys,
                                 selected_thinking_level, temperature, robot_idx, blocks)
+        return
+
+    if robot_idx in (8, 11, 12):
+        provider = 'openrouter' if robot_idx == 8 else ('openai' if robot_idx == 11 else 'claude')
+        _run_nuvio_robot(provider, sub_addon_id, target_lang, blocks, total_lines, profile_path,
+                         output_path, output_name, active_sub_path, all_keys,
+                         selected_thinking_level, temperature, robot_idx)
         return
 
     _LANG_NAME = {"ro":"Romanian","en":"English","es":"Spanish","fr":"French","de":"German","it":"Italian","hu":"Hungarian","pt":"Portuguese","ru":"Russian","tr":"Turkish","bg":"Bulgarian","el":"Greek","pl":"Polish","cs":"Czech","nl":"Dutch","id":"Indonesian","ar":"Arabic"}
@@ -1945,8 +3623,8 @@ def run_translation(sub_addon_id, mode="fast", source_activate_event=None, progr
 
                 active_keys = [k for k in all_keys if not _is_blocked(k)]
                 if not active_keys:
-                    _log_error("All keys blocked!")
-                    _notify('All API keys are blocked!', duration=5000)
+                    _log_error(f"All keys blocked! {_last_block_reason}".strip())
+                    _notify(f'All API keys are blocked! {_last_block_reason}'.strip(), duration=5000)
                     break
 
                 chunk, model_used = translate_one_batch(
@@ -1963,9 +3641,18 @@ def run_translation(sub_addon_id, mode="fast", source_activate_event=None, progr
                 if chunk:
                     break
 
+                # 2b. Non-retryable batch error (OpenRouter 403 moderation/restriction):
+                # do not waste 10 retries, keep the key active and move to the next batch.
+                if model_used == "NO_RETRY":
+                    _log_warn(f"Batch {batch_idx+1} skipped without retries ({_last_block_reason or 'forbidden/moderation'}).")
+                    break
+
                 wait = PAUZA_DUPA_EROARE * (attempt + 1)
+                if _ACTIVE_PROVIDER in ('openrouter', 'groq') and _last_retry_after > 0:
+                    wait = max(wait, min(120.0, _last_retry_after))
+                    _last_retry_after = 0.0
                 _log_warn(f"Batch {batch_idx+1} failed, retry {attempt+1}/{MAX_RETRIES} "
-                          f"(waiting {wait}s)")
+                          f"(waiting {int(wait)}s)")
                 pDialog.update(
                     int(batch_idx / total_batches * 100),
                     ADDON_NAME,
@@ -2073,7 +3760,7 @@ def run_translation(sub_addon_id, mode="fast", source_activate_event=None, progr
     seconds = total_time % 60
 
     if completed > 0:
-        # Re-write and activate with duration adjustment at the end (for everything that was translated)
+        # Re-write and activate the final file (original timings kept)
         _write_and_activate(
             output_path, all_chunks, target_lang,
             activate=True, is_final=True, activate_path=active_sub_path
@@ -2311,7 +3998,7 @@ def _run_progressive_gemini(sub_addon_id, target_lang, original_name, sub_path, 
         except Exception as exc:
             _log_warn(f"Save translation error: {exc}")
         _log_info(f"LIVE FINISHED — {len(translated)}/{len(blocks)} blocks in {elapsed}s")
-        _notify(f'[B][COLOR lime]Gemini[/COLOR][/B]: '
+        _notify(f'[B][COLOR lime]{_engine_label()}[/COLOR][/B]: '
                 f'[B][COLOR yellow]{len(translated)}[/COLOR][/B] lines translated', duration=5000)
     else:
         _notify('[B][COLOR red]Translation failed completely![/COLOR][/B]', duration=5000)
