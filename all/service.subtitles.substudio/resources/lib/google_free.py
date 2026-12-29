@@ -440,7 +440,7 @@ def _write_output(output_path, srt_content, target_lang, activate=True, is_final
     return True
 
 
-def run_translation(sub_addon_id, source_activate_event=None, progressive=False):
+def run_translation(sub_addon_id, source_activate_event=None, progressive=False, result_info=None):
     global _status_callback, _current_request_delay, _last_request_time
     # Wait for service.py's delayed activation of the original subtitle to
     # finish first; otherwise that delayed call would switch the player back
@@ -617,7 +617,8 @@ def run_translation(sub_addon_id, source_activate_event=None, progressive=False)
     elapsed = int(time.time() - start_time)
     minutes = elapsed // 60
     seconds = elapsed % 60
-    if completed and processed == total:
+    is_complete = bool(completed and processed == total and total > 0)
+    if is_complete:
         srt_final = _build_srt(blocks, translated)
         _write_output(
             output_path, srt_final, target_lang,
@@ -649,6 +650,13 @@ def run_translation(sub_addon_id, source_activate_event=None, progressive=False)
         )
     else:
         _notify('[B][COLOR red]Google Translate failed![/COLOR][/B] Try again later.', duration=5000)
+    if isinstance(result_info, dict):
+        result_info.update({
+            'complete': is_complete,
+            'output_path': output_path,
+            'output_name': output_name,
+            'active_path': active_sub_path or '',
+        })
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -709,6 +717,26 @@ def _read_live_source(path):
         return ''
 
 
+def _live_source_marker_complete(path):
+    """True only when the embedded live reader reached the END of the track.
+    The worker writes 'done' when follower.done, 'stopped' when playback ended early."""
+    try:
+        if not (xbmcvfs.exists(path) or os.path.exists(path)):
+            return False
+        fh = xbmcvfs.File(path)
+        raw = fh.read()
+        fh.close()
+        if isinstance(raw, bytes):
+            raw = raw.decode('utf-8', errors='ignore')
+        return (raw or '').strip().lower() == 'done'
+    except Exception:
+        try:
+            with open(path, 'r', encoding='utf-8', errors='ignore') as fh:
+                return (fh.read() or '').strip().lower() == 'done'
+        except Exception:
+            return False
+
+
 def _run_progressive_google(sub_addon_id, target_lang, original_name, sub_path,
                             output_path, output_name, active_sub_path, first_blocks):
     global _current_request_delay, _last_request_time
@@ -743,11 +771,7 @@ def _run_progressive_google(sub_addon_id, target_lang, original_name, sub_path,
                 key = (timing, text)
                 if key not in translated:
                     pending.append((key, text))
-            source_done = False
-            try:
-                source_done = bool(xbmcvfs.exists(done_marker)) or os.path.exists(done_marker)
-            except Exception:
-                source_done = False
+            source_done = _live_source_marker_complete(done_marker)
             now = time.time()
             if pending:
                 if pending_since is None:
@@ -821,20 +845,34 @@ def _run_progressive_google(sub_addon_id, target_lang, original_name, sub_path,
         except Exception as exc:
             _log(f"Live leftover error: {exc}", xbmc.LOGWARNING)
     elapsed = int(time.time() - started)
+    source_complete = _live_source_marker_complete(done_marker)
+    all_translated = bool(blocks) and all(
+        (timing, text) in translated for _bid, timing, text in blocks)
+    can_save = bool(all_translated and source_complete)
     if blocks and translated:
         srt_final = _srt_from_map(blocks, translated)
         _write_output(output_path, srt_final, target_lang,
                       activate=True, is_final=True, activate_path=active_sub_path)
-        if _gemini is not None:
-            try:
-                _gemini._save_translation(output_path, output_name, sub_addon_id)
-            except Exception as exc:
-                _log(f"Save translation error: {exc}", xbmc.LOGWARNING)
-        _log(f"LIVE FINISHED - {len(translated)}/{len(blocks)} blocks in {elapsed}s", xbmc.LOGINFO)
-        _notify(
-            f'[B][COLOR lime]Google Translate[/COLOR][/B]: '
-            f'[B][COLOR yellow]{len(translated)}[/COLOR][/B] lines translated',
-            duration=5000
-        )
+        if can_save:
+            if _gemini is not None:
+                try:
+                    _gemini._save_translation(output_path, output_name, sub_addon_id)
+                except Exception as exc:
+                    _log(f"Save translation error: {exc}", xbmc.LOGWARNING)
+            _log(f"LIVE FINISHED - {len(translated)}/{len(blocks)} blocks in {elapsed}s", xbmc.LOGINFO)
+            _notify(
+                f'[B][COLOR lime]Google Translate[/COLOR][/B]: '
+                f'[B][COLOR yellow]{len(translated)}[/COLOR][/B] lines translated',
+                duration=5000
+            )
+        else:
+            _log(f"LIVE STOPPED - {len(translated)}/{len(blocks)} blocks in {elapsed}s "
+                 f"(not saved: source_complete={source_complete}, all_translated={all_translated})",
+                 xbmc.LOGINFO)
+            _notify(
+                f'[B][COLOR orange]Google Translate stopped[/COLOR][/B]: '
+                f'[B][COLOR yellow]{len(translated)}[/COLOR][/B]/[B]{len(blocks)}[/B] lines (not saved)',
+                duration=5000
+            )
     else:
         _notify('[B][COLOR red]Google Translate failed![/COLOR][/B] Try again later.', duration=5000)

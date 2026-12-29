@@ -17,12 +17,26 @@
         <setting label="[I][COLOR gray]When active: see all subtitles, translate from any language.[/COLOR][/I]" type="lsep" />
 
         <setting id="filter_sdh" type="bool" label="Filter [B]SDH[/B] (Hearing Impaired) subtitles" default="true" />
+        <setting id="strip_sdh" type="bool" label="Strip [B]SDH[/B] tags from subtitle text (sound descriptions, speaker labels)" default="false" />
+        <setting label="[I][COLOR gray]Hides [sound], (sound) and JOHN: labels from downloaded, local and in-video subtitles. Sound-only cues are removed. Normal dialogue stays. Runs before translation.[/COLOR][/I]" type="lsep" />
 
         <setting id="embedded_http" type="bool" label="Read subtitles inside the video ([B]HTTP/debrid[/B] and [B]Usenet VFS[/B])" default="true" />
         <setting label="[I][COLOR gray]Shows the SRT tracks inside the playing MKV for debrid links (small HTTP Range reads) and for Usenet played through the TMDb Movies VFS.[/COLOR][/I]" type="lsep" />
         <setting id="embedded_vfs_ahead" type="bool" label="Usenet: read the whole subtitle before translating ([B]extra Usenet traffic[/B])" default="true" />
+        <setting id="embedded_hide_reading_notifications" type="bool" label="[B][COLOR orange]Hide embedded subtitle reading notifications[/COLOR][/B] (also hides the reading progress dialog)" default="false" />
         <setting label="[I][COLOR gray]For Usenet releases whose MKV index lists the subtitle tracks: reads only the articles with subtitle blocks (about 1 GB per film) so the robot translates in full batches (120 / 300-500 lines). Releases without a subtitle index are read live while the film plays, without extra traffic.[/COLOR][/I]" type="lsep" />
-		
+
+        <setting label="[B][COLOR orange]Subtitle Sync[/COLOR][/B]" type="lsep" />
+        <setting id="auto_sync_enabled" type="bool" label="[B][COLOR lime]Auto Sync Subtitles[/COLOR][/B] (match timing to the embedded subtitles)" default="true" />
+        <setting id="auto_sync_tolerance" type="enum" label="Auto Sync Tolerance"
+                 values="Off|100 ms|200 ms|300 ms|400 ms|500 ms"
+                 default="3" />
+        <setting id="auto_sync_alt_lang" type="enum" label="No embedded SRT: sync from another SRT"
+                 values="Auto (English, French, ...)|Off"
+                 default="0" />
+        <setting id="auto_sync_hide_notifications" type="bool" label="[B][COLOR orange]Hide Auto Sync notifications[/COLOR][/B] (only sync notifications; other notifications stay unchanged)" default="false" />
+        <setting label="[I][COLOR gray]Aligns a downloaded or saved subtitle to the subtitle track inside the playing video. For a Usenet subtitle without an index, it starts live and improves as more lines arrive. If the video has no subtitle at all, it can use another-language SRT from OpenSubtitles as timing reference. Only confident matches are applied; the original timing is kept otherwise. Tolerance keeps the original timing when the needed correction is this small or smaller. Sync runs before translation.[/COLOR][/I]" type="lsep" />
+
         <setting label="[B][COLOR orange]Robot[/COLOR][/B]" type="lsep" />
 
         <setting id="robot_activat" type="bool" label="[B][COLOR lime]Enable Translator Robot[/COLOR][/B]" default="true" />

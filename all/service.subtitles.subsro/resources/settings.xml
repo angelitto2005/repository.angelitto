@@ -8,5 +8,19 @@
 		<setting type="lsep3" label="[COLOR gray]* [B][COLOR orange]subs.ro[/COLOR][/B] [COLOR gray]ca [B][COLOR lime]'default'[/B] [COLOR gray]in [B][COLOR yellow]Kodi/Settings/Player/Subtitle[/COLOR][/B]" />
 		<setting type="sep"/>
 		<setting id="debug_log" type="bool" label="Activează Debug Log (pentru depanare)" default="false" />
+		<setting type="sep"/>
+		<setting label="[B][COLOR orange]Subtitle Sync[/COLOR][/B]" type="lsep"/>
+		<setting id="auto_sync_enabled" type="bool" label="[B][COLOR lime]Auto Sync Subtitles[/COLOR][/B] (match timing to the embedded subtitles)" default="true"/>
+		<setting id="auto_sync_tolerance" type="enum" label="Auto Sync Tolerance"
+		         values="Off|100 ms|200 ms|300 ms|400 ms|500 ms"
+		         default="3"/>
+		<setting id="auto_sync_alt_lang" type="enum" label="No embedded SRT: sync from another SRT"
+		         values="Auto (English, French, ...)|Off"
+		         default="0"/>
+		<setting id="embedded_http" type="bool" label="Read subtitles inside the video (HTTP/debrid and Usenet VFS)" default="true"/>
+		<setting id="embedded_vfs_ahead" type="bool" label="Usenet: read the whole subtitle before sync (extra Usenet traffic)" default="true"/>
+		<setting id="strip_sdh" type="bool" label="Strip [B]SDH[/B] tags from subtitle text (sound descriptions, speaker labels)" default="false"/>
+		<setting type="sep"/>
+		<setting id="auto_sync_hide_notifications" type="bool" label="[B][COLOR orange]Ascunde toate notificările despre Auto Sync[/COLOR][/B]" default="false"/>
     </category>
 </settings>

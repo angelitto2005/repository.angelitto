@@ -1,3 +1,22 @@
+[B][COLOR FF00BFFF]v1.0.50[/COLOR][/B]
+- Auto Sync: downloaded SRTs are translated fully first, then live-synced; progressive translation only for subtitles read live from the video.
+- Incomplete translations are no longer saved; saving requires a complete source track and all lines translated.
+- Gemini quota fallback: 3x429 per key/quota group per day; slow models fall back to 3.5-lite → 3.1-lite → 2.5-lite only after all keys are exhausted.
+- Fresh playback from the start ignores cached embedded blocks; cache is reused only when resuming/seeking.
+- New settings to hide Auto Sync notifications and embedded subtitle reading notifications.
+
+[B][COLOR FF00BFFF]v1.0.49[/COLOR][/B]
+- Auto Sync: downloaded or saved subtitles are aligned to the subtitle track embedded in the playing video (HTTP/debrid MKV and Usenet VFS with a Cues index).
+- Corrects a constant delay and frame-rate drift (23.976 / 24 / 25). Only confident matches are applied; otherwise the original timing is kept.
+- Settings → General: Auto Sync Subtitles (on/off) and Auto Sync Tolerance (Off, 100-500 ms; default 300 ms).
+- Auto Sync runs before translation, so the translated SRT keeps the corrected timing.
+- Auto Sync runs in the background: the subtitle window closes at once and the player stays usable. The synced (or original) SRT is activated when ready; translation starts after sync.
+- Clear message when a Usenet release has embedded SRT tracks without a Cues index (they cannot be read ahead for sync).
+- Auto Sync live: for a Usenet subtitle track without an index, the first sync starts as soon as enough lines are read ahead (8 lines / 15 s), then improves as more lines arrive. No extra Usenet traffic; the player stays usable. Small refinements inside the Auto Sync Tolerance no longer reload the active subtitle.
+- Auto Sync from another SRT: if the video has no embedded subtitle, another-language SRT from OpenSubtitles can be used as timing reference. Choice in Settings → Subtitle Sync (Auto / Off).
+- New setting: Strip SDH tags from subtitle text. Removes sound descriptions in [brackets] or (parentheses) and speaker labels like JOHN: from downloaded, local and in-video subtitles before playback and translation. Sound-only cues are removed; normal dialogue and timings stay.
+- Only confident matches change timing; the original timing stays otherwise. Sync still runs before translation.
+
 [B][COLOR FF00BFFF]v1.0.48[/COLOR][/B]
 - New translation engines in Settings → Robot: OpenRouter, SubMaker (ElfHosted), Groq, OpenAI and Claude.
 - OpenRouter: Auto (GPT-6 Luna → Gemini 3.1 Flash Lite), a specific model or a custom ID.

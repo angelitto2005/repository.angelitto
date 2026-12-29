@@ -58,6 +58,12 @@ import requests
 from bs4 import BeautifulSoup
 import PTN
 
+subsro_sync = None
+try:
+    import subsro_sync
+except Exception:
+    subsro_sync = None
+
 from requests.packages.urllib3.exceptions import InsecureRequestWarning
 requests.packages.urllib3.disable_warnings(InsecureRequestWarning)
 
@@ -85,6 +91,36 @@ def log(module, msg):
         if py3: xbmc.log(full_msg, level=xbmc.LOGINFO)
         else: xbmc.log(full_msg.encode('utf-8'), level=xbmc.LOGNOTICE)
     except: pass
+
+
+def _auto_sync_prepare(src_path):
+    """Copy the SRT to a stable profile file for playback and auto sync."""
+    if subsro_sync is None or not src_path:
+        return src_path
+    try:
+        raw_link = xbmc.Player().getPlayingFile() or ''
+    except Exception:
+        raw_link = ''
+    try:
+        active_path = subsro_sync.prepare_target(src_path, raw_link, log)
+        log(__name__, "[AUTO_SYNC] prepared %s" % os.path.basename(active_path))
+        return active_path
+    except Exception as e:
+        log(__name__, "[AUTO_SYNC] prepare error: %s" % str(e))
+        return src_path
+
+
+def _auto_sync_start(active_path):
+    if subsro_sync is None or not active_path:
+        return
+    try:
+        raw_link = xbmc.Player().getPlayingFile() or ''
+    except Exception:
+        raw_link = ''
+    try:
+        subsro_sync.start_worker(active_path, raw_link, log)
+    except Exception as e:
+        log(__name__, "[AUTO_SYNC] start error: %s" % str(e))
 
 
 def get_ids_from_window_properties():
@@ -711,7 +747,9 @@ def Search(item):
                     try: os.rename(final_path_auto, new_path); final_path_auto = new_path
                     except: pass
             
+            final_path_auto = _auto_sync_prepare(final_path_auto)
             xbmc.Player().setSubtitles(final_path_auto)
+            _auto_sync_start(final_path_auto)
             trad_auto = candidate.get('Traducator', '')
             msg = "Subtitrare aplicată! [B][COLOR FF00BFFF] '%s'[/COLOR][/B]" % trad_auto
             xbmcgui.Dialog().notification(__scriptname__, msg, SUBSRO_ICON, 3000)
@@ -1821,7 +1859,9 @@ elif action == 'setsub':
         
         def set_sub_delayed():
             time.sleep(1.0)
-            xbmc.Player().setSubtitles(final_sub_path)
+            active_path = _auto_sync_prepare(final_sub_path)
+            xbmc.Player().setSubtitles(active_path)
+            _auto_sync_start(active_path)
             
             msg = "Subtitrare aplicată! [B][COLOR FF00BFFF] '%s'[/COLOR][/B]" % trad_name
             xbmcgui.Dialog().notification(__scriptname__, msg, SUBSRO_ICON, 3000)

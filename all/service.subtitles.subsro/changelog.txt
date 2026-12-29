@@ -1,3 +1,11 @@
+2.5.33
+- Auto Sync: align the downloaded subtitle to the embedded subtitle track (HTTP/debrid MKV and TMDb Movies Usenet VFS).
+- Live sync for Usenet tracks without an index: starts while the film plays and improves as lines arrive.
+- Sync from another-language SRT from OpenSubtitles when the video has no readable embedded subtitle.
+- New settings: Auto Sync on/off, tolerance, sync from another SRT, embedded read and Usenet ahead read.
+- Strip SDH tags from the downloaded subtitle text (sound descriptions, speaker labels). New setting: Strip SDH tags.
+- Auto Sync notifications: seconds, speed and reference language are colored.
+
 2.5.32
 - Secure logs: a user:password inside a playback URL and token/key/signature query values are masked with *** before they reach kodi.log.
 

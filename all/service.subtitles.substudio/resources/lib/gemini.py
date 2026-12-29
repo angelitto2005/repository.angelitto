@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 import xbmc, xbmcgui, xbmcvfs, xbmcaddon
-import os, sys, re, json, time
+import os, sys, re, json, time, hashlib
 import urllib.parse, urllib.request, urllib.error
 import threading
 
@@ -174,6 +174,238 @@ def _reset_blocked():
     with _blocked_lock:
         _blocked_keys = set()
     _log_debug("Key blacklist reset.")
+
+
+# ═══════════════════════════════════════════════════════════════════
+#  GEMINI KEY QUOTA + SLOW → LITE FALLBACK
+# ═══════════════════════════════════════════════════════════════════
+GEMINI_SLOW_FALLBACK_MODELS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite"]
+GEMINI_429_STRIKES_LIMIT = 3
+
+_gemini_slow_fallback_enabled = False
+_gemini_primary_model = ""
+_gemini_fallback_models = []
+_gemini_in_fallback = False
+_gemini_429_strikes = {}
+_gemini_exhausted_by_group = {}
+_gemini_quota_path = ""
+_gemini_quota_date = ""
+_gemini_quota_lock = threading.RLock()
+
+
+def _gemini_quota_group(model):
+    """Quota group shared by Gemini models:
+      - class-3 slow models (3 preview, 3.5, 3.6, 3.7) share one daily quota;
+      - class-3 lite models (3.5-lite, 3.1-lite) share another quota;
+      - 2.5-lite has its own quota;
+      - Helium is kept as a separate group until its sharing is confirmed.
+    """
+    name = str(model or '').strip().lower()
+    if name == "gemini-helium":
+        return "gemini-helium"
+    if name.startswith("gemini-3"):
+        return "gemini3-lite" if "lite" in name else "gemini3-slow"
+    if name.startswith("gemini-2.5"):
+        return "gemini25"
+    return name or "unknown"
+
+
+def _gemini_key_fp(key):
+    try:
+        return hashlib.sha256(str(key).encode('utf-8')).hexdigest()[:16]
+    except Exception:
+        return str(key)[-4:]
+
+
+def _reset_gemini_quota_state():
+    global _gemini_slow_fallback_enabled, _gemini_primary_model
+    global _gemini_fallback_models, _gemini_in_fallback, _gemini_429_strikes
+    global _gemini_exhausted_by_group, _gemini_quota_path, _gemini_quota_date
+    with _gemini_quota_lock:
+        _gemini_slow_fallback_enabled = False
+        _gemini_primary_model = ""
+        _gemini_fallback_models = []
+        _gemini_in_fallback = False
+        _gemini_429_strikes = {}
+        _gemini_exhausted_by_group = {}
+        _gemini_quota_path = ""
+        _gemini_quota_date = ""
+
+
+def _save_gemini_quota_state_locked():
+    """Persist today's 429 strikes/exhausted keys per quota group (fingerprints
+    only). Lock must be held."""
+    if not _gemini_quota_path:
+        return
+    try:
+        strikes_out = {}
+        for (group, key), count in _gemini_429_strikes.items():
+            if count > 0:
+                strikes_out.setdefault(group, {})[_gemini_key_fp(key)] = int(count)
+        data = {
+            'date': _gemini_quota_date or time.strftime('%Y-%m-%d'),
+            'strikes': strikes_out,
+            'exhausted': {
+                group: sorted({_gemini_key_fp(k) for k in keys})
+                for group, keys in _gemini_exhausted_by_group.items() if keys
+            },
+        }
+        tmp = _gemini_quota_path + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, _gemini_quota_path)
+    except Exception as exc:
+        _log_warn(f"Could not save Gemini quota state: {exc}")
+
+
+def _init_gemini_quota_state(primary_model, fallback_models, all_keys, profile_path):
+    """Enable slow→lite quota fallback and load today's exhausted keys."""
+    global _gemini_slow_fallback_enabled, _gemini_primary_model
+    global _gemini_fallback_models, _gemini_in_fallback, _gemini_429_strikes
+    global _gemini_exhausted_by_group, _gemini_quota_path, _gemini_quota_date
+    _reset_gemini_quota_state()
+    if not primary_model:
+        return
+    date = time.strftime('%Y-%m-%d')
+    with _gemini_quota_lock:
+        _gemini_slow_fallback_enabled = True
+        _gemini_primary_model = primary_model
+        _gemini_fallback_models = list(fallback_models or [])
+        _gemini_in_fallback = False
+        _gemini_quota_path = os.path.join(profile_path, 'gemini_quota_exhausted.json') if profile_path else ''
+        _gemini_quota_date = date
+
+    stored = {}
+    if _gemini_quota_path:
+        try:
+            if os.path.exists(_gemini_quota_path):
+                with open(_gemini_quota_path, 'r', encoding='utf-8') as fh:
+                    data = json.load(fh)
+                if isinstance(data, dict) and data.get('date') == date:
+                    stored = data
+        except Exception as exc:
+            _log_warn(f"Could not read Gemini quota state: {exc}")
+
+    fp_to_key = {_gemini_key_fp(k): k for k in all_keys}
+    exhausted = {}
+    stored_exhausted = stored.get('exhausted') if isinstance(stored, dict) else None
+    if isinstance(stored_exhausted, dict):
+        for stored_name, fps in stored_exhausted.items():
+            group = _gemini_quota_group(stored_name)
+            keys = {fp_to_key[fp] for fp in (fps or []) if fp in fp_to_key}
+            if keys:
+                exhausted.setdefault(group, set()).update(keys)
+    strikes = {}
+    stored_strikes = stored.get('strikes') if isinstance(stored, dict) else None
+    if isinstance(stored_strikes, dict):
+        for stored_name, by_fp in stored_strikes.items():
+            if not isinstance(by_fp, dict):
+                continue
+            group = _gemini_quota_group(stored_name)
+            for fp, count in by_fp.items():
+                if fp in fp_to_key:
+                    try:
+                        current = strikes.get((group, fp_to_key[fp]), 0)
+                        strikes[(group, fp_to_key[fp])] = max(current, int(count))
+                    except Exception:
+                        pass
+    with _gemini_quota_lock:
+        _gemini_exhausted_by_group = exhausted
+        _gemini_429_strikes = strikes
+    loaded = sum(len(keys) for keys in exhausted.values())
+    if loaded or strikes:
+        _log_info(f"Gemini quota state for {date}: {loaded} key/quota-group pair(s) exhausted, "
+                  f"{len(strikes)} strike counter(s) loaded")
+    _log_info(f"Gemini quota fallback enabled: {primary_model} "
+              f"[group {_gemini_quota_group(primary_model)}] → "
+              f"{' → '.join(_gemini_fallback_models)} "
+              f"(key marked exhausted after {GEMINI_429_STRIKES_LIMIT} 429s in a day, "
+              f"shared per quota group)")
+
+
+def _gemini_key_exhausted(model, key):
+    group = _gemini_quota_group(model)
+    with _gemini_quota_lock:
+        return key in _gemini_exhausted_by_group.get(group, set())
+
+
+def _gemini_record_success(model, key):
+    """A successful call clears the 429 strikes of this key for the model's
+    quota group (e.g. success on 3.1-lite resets the shared 3.5/3.1-lite
+    strikes, but never the class-3 slow or Helium strikes)."""
+    group = _gemini_quota_group(model)
+    with _gemini_quota_lock:
+        removed = _gemini_429_strikes.pop((group, key), None)
+        if removed:
+            _log_debug(f"Gemini key ...{key[-4:]} succeeded on {model} (group {group}); "
+                       f"429 strike counter reset (was {removed})")
+            _save_gemini_quota_state_locked()
+
+
+def _gemini_record_429(model, key):
+    """Count a 429 for this key in the model's quota group across the whole day
+    (persisted); a success on any model of the same group resets the counter.
+    After N 429s in a day the key is considered exhausted for the whole group
+    today and skipped until tomorrow."""
+    group = _gemini_quota_group(model)
+    with _gemini_quota_lock:
+        count = _gemini_429_strikes.get((group, key), 0) + 1
+        _gemini_429_strikes[(group, key)] = count
+        if count < GEMINI_429_STRIKES_LIMIT:
+            _log_warn(f"Gemini 429 on {model} [group {group}] ...{key[-4:]} "
+                      f"({count}/{GEMINI_429_STRIKES_LIMIT} today, trying next key/model)")
+        else:
+            exhausted = _gemini_exhausted_by_group.setdefault(group, set())
+            if key not in exhausted:
+                exhausted.add(key)
+            _log_warn(f"Gemini key ...{key[-4:]} exhausted on group {group} "
+                      f"(from {model}) after {count} 429s today — skipped for the rest of "
+                      f"{_gemini_quota_date}")
+        _save_gemini_quota_state_locked()
+        return count >= GEMINI_429_STRIKES_LIMIT
+
+
+def _activate_lite_fallback_if_exhausted(all_keys):
+    """Switch from the slow model to the lite chain only when every usable API
+    key has been 429-exhausted on the slow model's quota group."""
+    global _gemini_in_fallback
+    with _gemini_quota_lock:
+        if not _gemini_slow_fallback_enabled or _gemini_in_fallback:
+            return False
+        usable = [k for k in all_keys if not _is_blocked(k)]
+        if not usable:
+            return False
+        primary = _gemini_primary_model
+        primary_group = _gemini_quota_group(primary)
+        exhausted = _gemini_exhausted_by_group.get(primary_group, set())
+        if any(k not in exhausted for k in usable):
+            return False
+        _gemini_in_fallback = True
+        fallback = list(_gemini_fallback_models)
+    _log_warn(f"Gemini quota: all {len(usable)} usable key(s) are exhausted on "
+              f"{primary} [group {primary_group}]; switching to "
+              f"{' → '.join(fallback)} (keys restart from key 1)")
+    return True
+
+
+def _gemini_quota_fully_exhausted(all_keys):
+    """True when no usable key has quota left on slow OR any lite fallback quota group."""
+    with _gemini_quota_lock:
+        if not _gemini_slow_fallback_enabled:
+            return False
+        usable = [k for k in all_keys if not _is_blocked(k)]
+        if not usable:
+            return False
+        groups = []
+        for model in [_gemini_primary_model] + list(_gemini_fallback_models):
+            group = _gemini_quota_group(model)
+            if group not in groups:
+                groups.append(group)
+        for group in groups:
+            exhausted = _gemini_exhausted_by_group.get(group, set())
+            if any(k not in exhausted for k in usable):
+                return False
+        return True
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -831,7 +1063,10 @@ def _load_openrouter_model_meta():
         items = data.get('data', []) if isinstance(data, dict) else []
         for m in items:
             if isinstance(m, dict) and m.get('id'):
-                _or_model_meta[str(m['id'])] = m.get('reasoning')
+                _or_model_meta[str(m['id'])] = {
+                    'reasoning': m.get('reasoning'),
+                    'supported_parameters': m.get('supported_parameters') or [],
+                }
         _log_debug(f"OpenRouter model metadata loaded: {len(_or_model_meta)} models")
     except Exception as exc:
         _log_debug(f"OpenRouter model metadata fetch failed: {exc}")
@@ -845,8 +1080,9 @@ def _openrouter_reasoning_config(model_name, force_minimal=False):
     so a free reasoning model can hit finish_reason=length with no answer at all. Disable reasoning
     where the model allows it; cap it to the lowest effort where reasoning is mandatory.
     """
-    meta = _load_openrouter_model_meta().get(model_name, 'missing')
-    if meta == 'missing':
+    entry = _load_openrouter_model_meta().get(model_name)
+    meta = entry.get('reasoning') if isinstance(entry, dict) else None
+    if meta is None:
         return {'effort': 'minimal'} if force_minimal else None
     if not isinstance(meta, dict):
         return {'effort': 'minimal'} if force_minimal else None
@@ -862,6 +1098,22 @@ def _openrouter_reasoning_config(model_name, force_minimal=False):
     if isinstance(efforts, list) and efforts and 'none' not in efforts:
         return None
     return {'effort': 'none'}
+
+
+def _openrouter_supports_param(model_name, param):
+    """True if the model accepts this request parameter (per OpenRouter /models metadata).
+
+    With provider.require_parameters=True, sending even one unsupported parameter (e.g. temperature
+    to openai/gpt-6-luna) filters out every endpoint -> HTTP 404 "No endpoints found that can handle
+    the requested parameters". Unknown models keep the old behaviour (send it).
+    """
+    entry = _load_openrouter_model_meta().get(model_name)
+    if not isinstance(entry, dict):
+        return True
+    params = entry.get('supported_parameters')
+    if not isinstance(params, list) or not params:
+        return True
+    return param in params
 
 
 def _openrouter_provider_for(model_name):
@@ -890,9 +1142,12 @@ def translate_openrouter(texts_dict, target_lang, api_key, model_name, timeout=A
     elif model_l in ('openai/gpt-6-luna', 'openai/gpt-6.1-terra'):
         reasoning_cfg = {'effort': 'low'}   # Nuvio: only Luna/Terra take reasoning low
     else:
-        reasoning_cfg = None
+        # Metadata driven: gemini-3.6-flash has mandatory reasoning (default medium eats the
+        # whole max_tokens -> finish_reason=length), gemini-3.1-flash-lite can turn it off.
+        reasoning_cfg = _openrouter_reasoning_config(model_name)
+    reasoning_active = bool(reasoning_cfg) and str(reasoning_cfg.get('effort', '')).lower() != 'none'
     base_out = int(est_tokens * 1.6)
-    if reasoning_cfg:
+    if reasoning_active:
         base_out += 2048
     max_out = max(1024, min(_or_max_tokens_cap, base_out))
     payload = {
@@ -912,7 +1167,7 @@ def translate_openrouter(texts_dict, target_lang, api_key, model_name, timeout=A
     payload["usage"] = {"include": True}
     if reasoning_cfg:
         payload['reasoning'] = reasoning_cfg
-    if not model_l.startswith('anthropic/claude'):
+    if not model_l.startswith('anthropic/claude') and _openrouter_supports_param(model_name, 'temperature'):
         payload['temperature'] = max(0.0, min(2.0, temperature if temperature is not None else 0.2))
 
     headers = {
@@ -1966,7 +2221,15 @@ def translate_one_batch(batch, target_lang, all_keys, batch_index=0, thinking_le
     if cleaned_count > 0:
         _log_info(f"Pre-cleaned {cleaned_count} texts before translation.")
 
-    if batch_index == 0:
+    _gemini_slow_mode = (_ACTIVE_PROVIDER == 'gemini' and _gemini_slow_fallback_enabled)
+    if _gemini_slow_mode:
+        _activate_lite_fallback_if_exhausted(all_keys)
+        models_to_use = (list(_gemini_fallback_models) if _gemini_in_fallback
+                         else [_gemini_primary_model])
+        batch_timeout = FIRST_BATCH_TIMEOUT if batch_index == 0 else API_TIMEOUT
+        _log_debug(f"Gemini models: {models_to_use} (lite_fallback={_gemini_in_fallback}), "
+                   f"batch_index={batch_index}")
+    elif batch_index == 0:
         models_to_use = MODEL_PREFERAT if _ACTIVE_PROVIDER == 'groq' else [FIRST_BATCH_MODEL]
         batch_timeout = FIRST_BATCH_TIMEOUT
         _log_info(f"First batch: model={models_to_use[0]}, timeout={FIRST_BATCH_TIMEOUT}s")
@@ -1982,9 +2245,24 @@ def translate_one_batch(batch, target_lang, all_keys, batch_index=0, thinking_le
     _untrans_retry_count = 0
     for key_idx, current_key in enumerate(all_keys):
         if _is_blocked(current_key): continue
+        if _gemini_slow_mode and all(_gemini_key_exhausted(m, current_key) for m in models_to_use):
+            _log_debug(f"Key {key_idx+1}/{len(all_keys)} ...{current_key[-4:]} exhausted on "
+                       f"all quota groups of {'/'.join(models_to_use)} today, skipping")
+            continue
         _log_debug(f"Trying key {key_idx+1}/{len(all_keys)}: ...{current_key[-4:]}")
+        _key_429_groups = set()
 
         for model_idx, current_model in enumerate(models_to_use):
+            if _gemini_slow_mode:
+                _cur_group = _gemini_quota_group(current_model)
+                if _gemini_key_exhausted(current_model, current_key):
+                    _log_debug(f"  Key ...{current_key[-4:]} quota group {_cur_group} exhausted today, "
+                               f"skipping {current_model}")
+                    continue
+                if _cur_group in _key_429_groups:
+                    _log_debug(f"  Quota group {_cur_group} already returned 429 for key "
+                               f"...{current_key[-4:]} in this attempt; skipping {current_model}")
+                    continue
             if _ACTIVE_PROVIDER == 'openrouter':
                 result, err_code = translate_openrouter(
                     to_translate, target_lang, current_key,
@@ -2155,6 +2433,8 @@ def translate_one_batch(batch, target_lang, all_keys, batch_index=0, thinking_le
 
                     chunk += f"{b_id}\n{timing}\n{tr}\n\n"
 
+                if _gemini_slow_mode:
+                    _gemini_record_success(current_model, current_key)
                 return chunk, current_model
 
             if err_code in (401, 403):
@@ -2190,6 +2470,14 @@ def translate_one_batch(batch, target_lang, all_keys, batch_index=0, thinking_le
                 _block_key(current_key, "OpenRouter 402 (insufficient credits)" if _ACTIVE_PROVIDER == 'openrouter' else "")
                 break
             elif err_code == 429:
+                if _gemini_slow_mode:
+                    _gemini_record_429(current_model, current_key)
+                    # Shared quota: skip the rest of this quota group for this key,
+                    # but still allow a model from a different quota group (2.5-lite).
+                    _key_429_groups.add(_gemini_quota_group(current_model))
+                    if model_idx + 1 < len(models_to_use):
+                        continue
+                    break
                 _log_warn(f"429 (quota/rate limit) on ...{current_key[-4:]}")
                 if _ACTIVE_PROVIDER == 'openrouter':
                     if model_idx + 1 < len(models_to_use):
@@ -2221,6 +2509,10 @@ def translate_one_batch(batch, target_lang, all_keys, batch_index=0, thinking_le
                 time.sleep(PAUZA_DUPA_EROARE)
                 continue
 
+    if _gemini_slow_mode and _activate_lite_fallback_if_exhausted(all_keys):
+        return translate_one_batch(
+            batch, target_lang, all_keys, batch_index=batch_index,
+            thinking_level=thinking_level, temperature=temperature)
     _log_error("All keys/models exhausted!")
     return None, ""
 
@@ -2447,7 +2739,7 @@ def _make_output_name(original_name, target_lang, suffix=""):
     return f"{base}.{target_lang}{ext}"
 
 
-def _save_translation(output_path, output_name, sub_addon_id):
+def _save_translation(output_path, output_name, sub_addon_id, notify=True):
     """Copies the COMPLETE translation to 'Translated Subtitles' + updates index."""
     try:
         _addon = xbmcaddon.Addon(sub_addon_id)
@@ -2479,9 +2771,24 @@ def _save_translation(output_path, output_name, sub_addon_id):
 
         # ── Index with IMDB/TMDB + complete flag ───────────────────
         try:
-            # Extract IDs EXACTLY as service.py does when searching
-            imdb_id = xbmc.getInfoLabel("VideoPlayer.IMDBNumber") or xbmc.getInfoLabel("ListItem.Property(imdb_id)") or ""
-            tmdb_id = xbmc.getInfoLabel("VideoPlayer.TMDbId") or xbmc.getInfoLabel("ListItem.Property(tmdb_id)") or xbmc.getInfoLabel("Window(10000).Property(tmdb_id)") or ""
+            # Extract IDs, ignore missing labels that return the label name itself
+            def _clean_id(value):
+                value = str(value or '').strip()
+                if value in ('None', '0', '') or value.startswith('VideoPlayer.') or value.startswith('ListItem.'):
+                    return ''
+                return value
+            imdb_id = _clean_id(xbmc.getInfoLabel("VideoPlayer.IMDBNumber")) or _clean_id(xbmc.getInfoLabel("ListItem.Property(imdb_id)"))
+            tmdb_id = _clean_id(xbmc.getInfoLabel("VideoPlayer.TMDbId")) or _clean_id(xbmc.getInfoLabel("ListItem.Property(tmdb_id)")) or _clean_id(xbmc.getInfoLabel("Window(10000).Property(tmdb_id)"))
+            try:
+                _home = xbmcgui.Window(10000)
+                if not imdb_id:
+                    imdb_id = _clean_id(_home.getProperty('IMDb')) or _clean_id(_home.getProperty('imdb_id'))
+                if not tmdb_id:
+                    tmdb_id = _clean_id(_home.getProperty('TMDb')) or _clean_id(_home.getProperty('tmdb_id'))
+            except Exception:
+                pass
+            if imdb_id and not imdb_id.startswith('tt') and imdb_id.isdigit():
+                imdb_id = 'tt%s' % imdb_id
             video_title = xbmc.getInfoLabel("VideoPlayer.TVShowTitle") or xbmc.getInfoLabel("VideoPlayer.OriginalTitle") or xbmc.getInfoLabel("VideoPlayer.Title") or ""
             video_year = xbmc.getInfoLabel("VideoPlayer.Year") or ""
             
@@ -2530,7 +2837,8 @@ def _save_translation(output_path, output_name, sub_addon_id):
         except Exception as e:
             _log_warn(f"Index update failed (non-fatal): {e}")
 
-        _notify(f'[B][COLOR lime]Saved permanently: [COLOR orange]{output_name}[/COLOR][/B]', duration=3000)
+        if notify:
+            _notify(f'[B][COLOR lime]Saved permanently: [COLOR orange]{output_name}[/COLOR][/B]', duration=3000)
 
     except Exception as e:
         _log_error(f"Permanent save error: {e}")
@@ -2935,12 +3243,19 @@ def _run_nuvio_robot(provider, sub_addon_id, target_lang, blocks, total_lines, p
     _log_info(f"FINISHED — {pos}/{total_lines} lines, skipped={skipped_lines}, "
               f"stop={stop_reason or 'ok'}, {minutes}m{seconds}s. Complete: {complete}")
     _log_debug("═══ END TRANSLATION ═══")
+    return complete
 
 
-def run_translation(sub_addon_id, mode="fast", source_activate_event=None, progressive=False):
+def run_translation(sub_addon_id, mode="fast", source_activate_event=None, progressive=False, result_info=None):
     global _ACTIVE_PROVIDER
+    if isinstance(result_info, dict):
+        result_info.setdefault('complete', False)
+        result_info.setdefault('output_path', '')
+        result_info.setdefault('output_name', '')
+        result_info.setdefault('active_path', '')
     _ACTIVE_PROVIDER = "gemini"
     _reset_blocked()
+    _reset_gemini_quota_state()
     global _last_block_reason, _last_retry_after, _last_or_error_reason, _or_inflight_count, _or_max_tokens_cap
     _last_block_reason = ""
     _last_retry_after = 0.0
@@ -3426,6 +3741,16 @@ def run_translation(sub_addon_id, mode="fast", source_activate_event=None, progr
     all_keys = valid_keys
     # ---------------------------------------------
 
+    if _ACTIVE_PROVIDER == 'gemini' and robot_idx in (3, 4, 5, 6, 7):
+        try:
+            _quota_profile = xbmcvfs.translatePath(
+                f'special://profile/addon_data/{sub_addon_id}/')
+        except Exception:
+            _quota_profile = ''
+        _init_gemini_quota_state(
+            MODEL_PREFERAT[0] if MODEL_PREFERAT else FIRST_BATCH_MODEL,
+            GEMINI_SLOW_FALLBACK_MODELS, all_keys, _quota_profile)
+
     masked = [f"...{k[-4:]}" for k in all_keys]
     _log_info(f"{len(all_keys)} API keys: {masked}")
 
@@ -3436,7 +3761,11 @@ def run_translation(sub_addon_id, mode="fast", source_activate_event=None, progr
                 total, used = credits
                 left = total - used
                 _log_info(f"OpenRouter credits ...{k[-4:]}: total=${total:.2f}, used=${used:.2f}, left=${left:.2f}")
-                if left < 0.25:
+                if left <= 0:
+                    _log_warn(f"OpenRouter account has NO credits (${left:.2f}); paid models will fail with HTTP 402. "
+                              f"Add credits at https://openrouter.ai/settings/credits or pick a free model "
+                              f"(Custom model ID: openrouter/free).")
+                elif left < 0.25:
                     _log_warn(f"OpenRouter credit is very low (${left:.2f}); large batches can fail with HTTP 402 "
                               f"(in-flight budget). Top up or choose a cheaper/free model.")
 
@@ -3564,14 +3893,22 @@ def run_translation(sub_addon_id, mode="fast", source_activate_event=None, progr
     if progressive:
         _run_progressive_gemini(sub_addon_id, target_lang, original_name, sub_path,
                                 output_path, output_name, active_sub_path, all_keys,
-                                selected_thinking_level, temperature, robot_idx, blocks)
+                                selected_thinking_level, temperature, robot_idx, blocks,
+                                result_info=result_info)
         return
 
     if robot_idx in (8, 11, 12):
         provider = 'openrouter' if robot_idx == 8 else ('openai' if robot_idx == 11 else 'claude')
-        _run_nuvio_robot(provider, sub_addon_id, target_lang, blocks, total_lines, profile_path,
-                         output_path, output_name, active_sub_path, all_keys,
-                         selected_thinking_level, temperature, robot_idx)
+        nuvio_complete = _run_nuvio_robot(provider, sub_addon_id, target_lang, blocks, total_lines, profile_path,
+                                          output_path, output_name, active_sub_path, all_keys,
+                                          selected_thinking_level, temperature, robot_idx)
+        if isinstance(result_info, dict):
+            result_info.update({
+                'complete': bool(nuvio_complete),
+                'output_path': output_path,
+                'output_name': output_name,
+                'active_path': active_sub_path or '',
+            })
         return
 
     _LANG_NAME = {"ro":"Romanian","en":"English","es":"Spanish","fr":"French","de":"German","it":"Italian","hu":"Hungarian","pt":"Portuguese","ru":"Russian","tr":"Turkish","bg":"Bulgarian","el":"Greek","pl":"Polish","cs":"Czech","nl":"Dutch","id":"Indonesian","ar":"Arabic"}
@@ -3593,6 +3930,7 @@ def run_translation(sub_addon_id, mode="fast", source_activate_event=None, progr
     start_time = time.time()
     all_chunks = []
     player_stopped = False
+    quota_exhausted = False
 
     try:
         for batch_idx, batch in enumerate(batches):
@@ -3647,6 +3985,14 @@ def run_translation(sub_addon_id, mode="fast", source_activate_event=None, progr
                     _log_warn(f"Batch {batch_idx+1} skipped without retries ({_last_block_reason or 'forbidden/moderation'}).")
                     break
 
+                # No key has any quota left on the slow OR the lite models today:
+                # retrying this or the remaining batches would fail the same way.
+                if (_ACTIVE_PROVIDER == 'gemini' and _gemini_slow_fallback_enabled
+                        and _gemini_quota_fully_exhausted(all_keys)):
+                    _log_error("All Gemini keys and fallback models are quota-exhausted today; stopping translation.")
+                    quota_exhausted = True
+                    break
+
                 wait = PAUZA_DUPA_EROARE * (attempt + 1)
                 if _ACTIVE_PROVIDER in ('openrouter', 'groq') and _last_retry_after > 0:
                     wait = max(wait, min(120.0, _last_retry_after))
@@ -3666,7 +4012,7 @@ def run_translation(sub_addon_id, mode="fast", source_activate_event=None, progr
                 if player_stopped:
                     break
 
-            if player_stopped:
+            if player_stopped or quota_exhausted:
                 break
 
             batch_elapsed = int(time.time() - batch_start)
@@ -3771,18 +4117,30 @@ def run_translation(sub_addon_id, mode="fast", source_activate_event=None, progr
             msg += f' ({failed} errors)'
         if player_stopped:
             msg += ' (stopped)'
+        if quota_exhausted:
+            msg += ' (quota exhausted)'
 
         if fully_complete:
             _save_translation(output_path, output_name, sub_addon_id)
             xbmc.sleep(3200)  # Let "Saved permanently" appear, then "Complete!"
         _notify(msg, duration=5000)
     else:
-        _notify('[B][COLOR red]Translation failed completely![/COLOR][/B]', duration=5000)
+        if quota_exhausted:
+            _notify('[B][COLOR red]Translation failed completely! (API quota exhausted)[/COLOR][/B]', duration=5000)
+        else:
+            _notify('[B][COLOR red]Translation failed completely![/COLOR][/B]', duration=5000)
 
     _log_info(f"FINISHED — {completed}/{total_batches} OK, "
               f"{failed} errors, {minutes}m{seconds}s. "
-              f"Complete: {fully_complete}")
+              f"Complete: {fully_complete}, quota_exhausted={quota_exhausted}")
     _log_debug("═══ END TRANSLATION ═══")
+    if isinstance(result_info, dict):
+        result_info.update({
+            'complete': bool(fully_complete),
+            'output_path': output_path,
+            'output_name': output_name,
+            'active_path': active_sub_path or '',
+        })
 
 # ═══════════════════════════════════════════════════════════════════
 #  PROGRESSIVE (LIVE) TRANSLATION — Usenet VFS embedded subtitle
@@ -3840,6 +4198,26 @@ def _read_live_source(path):
         return ''
 
 
+def _live_source_marker_complete(path):
+    """True only when the embedded live reader reached the END of the track.
+    The worker writes 'done' when follower.done, 'stopped' when playback ended early."""
+    try:
+        if not (xbmcvfs.exists(path) or os.path.exists(path)):
+            return False
+        fh = xbmcvfs.File(path)
+        raw = fh.read()
+        fh.close()
+        if isinstance(raw, bytes):
+            raw = raw.decode('utf-8', errors='ignore')
+        return (raw or '').strip().lower() == 'done'
+    except Exception:
+        try:
+            with open(path, 'r', encoding='utf-8', errors='ignore') as fh:
+                return (fh.read() or '').strip().lower() == 'done'
+        except Exception:
+            return False
+
+
 def _srt_from_live_map(blocks, translated):
     parts = []
     for b_id, timing, text in blocks:
@@ -3864,7 +4242,7 @@ def _write_live_file(path, srt_content):
 
 def _run_progressive_gemini(sub_addon_id, target_lang, original_name, sub_path, output_path,
                             output_name, active_sub_path, all_keys, thinking_level,
-                            temperature, robot_idx, first_blocks):
+                            temperature, robot_idx, first_blocks, result_info=None):
     translated = {}
     last_sig = None
     pending_since = None
@@ -3894,10 +4272,7 @@ def _run_progressive_gemini(sub_addon_id, target_lang, original_name, sub_path, 
                 key = (timing, text)
                 if key not in translated:
                     pending.append((key, b_id, timing, text))
-            try:
-                source_done = bool(xbmcvfs.exists(done_marker)) or os.path.exists(done_marker)
-            except Exception:
-                source_done = False
+            source_done = _live_source_marker_complete(done_marker)
             now = time.time()
             if pending:
                 if pending_since is None:
@@ -3932,9 +4307,13 @@ def _run_progressive_gemini(sub_addon_id, target_lang, original_name, sub_path, 
                         for key, b_id, timing, text in batch:
                             translated[key] = parsed.get(str(b_id), '')
                     else:
-                        _log_warn("Live batch failed after retries; keeping the source lines.")
-                        for key, b_id, timing, text in batch:
-                            translated[key] = text
+                        # Never mark untranslated lines as translated: they stay pending
+                        # (and the file is not saved permanently unless all blocks succeed).
+                        _log_warn("Live batch failed after retries; lines left untranslated.")
+                        if (_ACTIVE_PROVIDER == 'gemini' and _gemini_slow_fallback_enabled
+                                and _gemini_quota_fully_exhausted(all_keys)):
+                            _log_error("All Gemini keys and fallback models are quota-exhausted today; ending live translation.")
+                            break
             else:
                 pending_since = None
             sig = (len(blocks), len(translated))
@@ -3972,6 +4351,10 @@ def _run_progressive_gemini(sub_addon_id, target_lang, original_name, sub_path, 
                 chunk = leftover[start:start + NEXT_BATCH_SIZE]
                 if not active_keys:
                     break
+                if (_ACTIVE_PROVIDER == 'gemini' and _gemini_slow_fallback_enabled
+                        and _gemini_quota_fully_exhausted(all_keys)):
+                    _log_warn("Skipping live leftover: all Gemini keys and fallback models are quota-exhausted today.")
+                    break
                 result_chunk, _model = translate_one_batch(
                     chunk, target_lang, active_keys, batch_index=batch_no,
                     thinking_level=thinking_level, temperature=temperature)
@@ -3987,18 +4370,36 @@ def _run_progressive_gemini(sub_addon_id, target_lang, original_name, sub_path, 
         except Exception as exc:
             _log_warn(f"Live leftover error: {exc}")
     elapsed = int(time.time() - started)
+    source_complete = _live_source_marker_complete(done_marker)
+    all_translated = bool(blocks) and all(
+        (item[1], item[2]) in translated for item in blocks)
+    can_save = bool(all_translated and source_complete)
     if blocks and translated:
         srt_final = _srt_from_live_map(blocks, translated)
         _write_live_file(output_path, srt_final)
         if _player_has_media():
             _write_and_activate(output_path, [srt_final], target_lang, activate=True,
                                 is_final=True, activate_path=active_sub_path)
-        try:
-            _save_translation(output_path, output_name, sub_addon_id)
-        except Exception as exc:
-            _log_warn(f"Save translation error: {exc}")
-        _log_info(f"LIVE FINISHED — {len(translated)}/{len(blocks)} blocks in {elapsed}s")
-        _notify(f'[B][COLOR lime]{_engine_label()}[/COLOR][/B]: '
-                f'[B][COLOR yellow]{len(translated)}[/COLOR][/B] lines translated', duration=5000)
+        if can_save:
+            try:
+                _save_translation(output_path, output_name, sub_addon_id)
+            except Exception as exc:
+                _log_warn(f"Save translation error: {exc}")
+            _log_info(f"LIVE FINISHED — {len(translated)}/{len(blocks)} blocks in {elapsed}s")
+            _notify(f'[B][COLOR lime]{_engine_label()}[/COLOR][/B]: '
+                    f'[B][COLOR yellow]{len(translated)}[/COLOR][/B] lines translated', duration=5000)
+        else:
+            _log_info(f"LIVE STOPPED — {len(translated)}/{len(blocks)} blocks in {elapsed}s "
+                      f"(not saved: source_complete={source_complete}, all_translated={all_translated})")
+            _notify(f'[B][COLOR orange]{_engine_label()} stopped[/COLOR][/B]: '
+                    f'[B][COLOR yellow]{len(translated)}[/COLOR][/B]/[B]{len(blocks)}[/B] lines (not saved)',
+                    duration=5000)
     else:
         _notify('[B][COLOR red]Translation failed completely![/COLOR][/B]', duration=5000)
+    if isinstance(result_info, dict):
+        result_info.update({
+            'complete': can_save,
+            'output_path': output_path,
+            'output_name': output_name,
+            'active_path': active_sub_path or '',
+        })
