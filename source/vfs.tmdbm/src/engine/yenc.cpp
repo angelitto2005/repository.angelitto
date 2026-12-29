@@ -10,7 +10,8 @@
 #define YENC_SSE2 1
 #endif
 
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || ((defined(__arm__) || defined(__aarch64__)) && defined(__linux__) && defined(__ARM_NEON))
+#define YENC_NEON 1
 // NEON decode lives in its own translation unit, built with -mfpu=neon and
 // entered only when the CPU reports NEON support.
 namespace engine
@@ -149,7 +150,7 @@ void DecodeSpan(const uint8_t* source, size_t size, std::vector<uint8_t>& out, b
       index += 16;
       written += 16;
     }
-#elif defined(__ANDROID__)
+#elif defined(YENC_NEON)
     if (neon && size - index >= 16)
     {
       const size_t used = YencNeonClean(source + index, size - index, target + written);
@@ -294,7 +295,7 @@ void YencStreamDecoder::DecodeBodyLine(const std::string& line)
   if (line.empty())
     return;
   bool neon = false;
-#if defined(__ANDROID__)
+#if defined(YENC_NEON)
   neon = YencNeonAvailable();
 #endif
   const size_t before = out_.size();
@@ -445,7 +446,7 @@ YencResult YencDecode(const std::vector<uint8_t>& article)
     return result;
   }
   bool neon = false;
-#if defined(__ANDROID__)
+#if defined(YENC_NEON)
   neon = YencNeonAvailable();
 #endif
   DecodeSpan(article.data() + position, body_end - position, result.data, neon);

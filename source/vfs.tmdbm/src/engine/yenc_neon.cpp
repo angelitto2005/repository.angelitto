@@ -1,7 +1,7 @@
 #include <cstddef>
 #include <cstdint>
 
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || ((defined(__arm__) || defined(__aarch64__)) && defined(__linux__) && defined(__ARM_NEON))
 
 #include <arm_neon.h>
 #include <elf.h>

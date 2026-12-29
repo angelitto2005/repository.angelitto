@@ -1,10 +1,11 @@
-TMDb Movies VFS (vfs.tmdbm) 0.1.15 - source package
+TMDb Movies VFS (vfs.tmdbm) 0.1.16 - source package
 
-This archive contains the complete source used to build all three release
-binaries: vfs.tmdbm.dll for Windows x86_64 and libvfs.tmdbm.so for Android
-armeabi-v7a and arm64-v8a. The source is identical for all three builds; only
-the toolchain, ABI and output file differ. The repository publishes them as
-separate per-platform zips (see Packaging below).
+This archive contains the complete source used to build all five release
+binaries: vfs.tmdbm.dll for Windows x86_64, libvfs.tmdbm.so for Android
+armeabi-v7a and arm64-v8a, and libvfs.tmdbm.so for Linux ARM 32-bit hard-float
+(LibreELEC armv7ve / armv8a) and Linux ARM 64-bit (aarch64). The source is
+identical for all builds; only the toolchain, ABI and output file differ. The
+repository publishes them as separate per-platform zips (see Packaging below).
 
 Contents
 - src/                     add-on entry point and Usenet engine (C++17)
@@ -12,7 +13,8 @@ Contents
 - vendor/xbmc/             Kodi 21.3-Omega source snapshot (GPL-2.0-or-later)
 - tools/                   test harnesses and diagnostics
 - licenses/                full license texts
-- CMakeLists.txt           build definition for all three builds
+- cmake/                   cross toolchain files for the Linux ARM builds
+- CMakeLists.txt           build definition for all builds
 - build.cmd                Windows configure and build with the bundled layout
 - addon.xml                add-on metadata (platform libraries)
 - BUILD.txt                this file
@@ -77,16 +79,60 @@ Requirements: the same NDK r21e, CMake and Ninja as above.
 Output
   build-arm64-android/dist/vfs.tmdbm/libvfs.tmdbm.so
 
+Linux ARM 32-bit build (armv7ve hard-float, LibreELEC armv7ve / armv8a 32-bit)
+------------------------------------------------------------------------------
+Requirements (not included, download separately)
+- Arm GNU Toolchain 13.2.rel1, target arm-none-linux-gnueabihf (mingw-w64 or
+  Linux host). LibreELEC 12 / CoreELEC 21 use GCC 13.2 and glibc 2.39, so the
+  resulting binary (glibc >= 2.38, GLIBCXX_3.4.30) matches their ABI.
+  https://developer.arm.com/downloads/-/arm-gnu-toolchain-downloads
+  (arm-gnu-toolchain-13.2.rel1-mingw-w64-i686-arm-none-linux-gnueabihf.zip)
+- CMake 3.20 or newer, Ninja
+- Keep the toolchain folder path short (e.g. toolchain/arm-linux-gnueabihf):
+  the mingw-hosted compiler fails to find headers on very long paths.
+
+Configure and build (from this folder)
+  cmake -S . -B build-arm-linux -G Ninja ^
+    -DCMAKE_MAKE_PROGRAM=toolchain\mingw64\bin\ninja.exe ^
+    -DCMAKE_BUILD_TYPE=Release ^
+    -DCMAKE_TOOLCHAIN_FILE=cmake\toolchain-armv7ve-linux-gnueabihf.cmake ^
+    -DARM_TOOLCHAIN_ROOT=toolchain/arm-linux-gnueabihf
+  cmake --build build-arm-linux --config Release
+
+Flags: -march=armv7ve -mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard -fPIC
+(ARMv7 code also runs in AArch32 on ARMv8 SoCs, e.g. CoreELEC armv8a 32-bit).
+
+Output
+  build-arm-linux/dist/vfs.tmdbm/libvfs.tmdbm.so
+
+Linux ARM 64-bit build (aarch64)
+--------------------------------
+Requirements: Arm GNU Toolchain 13.2.rel1, target aarch64-none-linux-gnu
+  (arm-gnu-toolchain-13.2.rel1-mingw-w64-i686-aarch64-none-linux-gnu.zip),
+  CMake and Ninja as above; short toolchain path (toolchain/aarch64-linux-gnu).
+
+  cmake -S . -B build-arm64-linux -G Ninja ^
+    -DCMAKE_MAKE_PROGRAM=toolchain\mingw64\bin\ninja.exe ^
+    -DCMAKE_BUILD_TYPE=Release ^
+    -DCMAKE_TOOLCHAIN_FILE=cmake\toolchain-aarch64-linux-gnu.cmake ^
+    -DARM_TOOLCHAIN_ROOT=toolchain/aarch64-linux-gnu
+  cmake --build build-arm64-linux --config Release
+
+Flags: -march=armv8-a -mtune=cortex-a53 -fPIC
+
+Output
+  build-arm64-linux/dist/vfs.tmdbm/libvfs.tmdbm.so
+
 Packaging per platform
 ----------------------
 The repository publishes one zip per platform under
 zips/vfs.tmdbm+<platform>/ (vfs.tmdbm+windows-x86_64,
-vfs.tmdbm+android-armv7 and vfs.tmdbm+android-aarch64). Each zip contains a
-manifest with only the matching library_* attribute and only that platform's
-binary:
+vfs.tmdbm+android-armv7, vfs.tmdbm+android-aarch64, vfs.tmdbm+linux and
+vfs.tmdbm+linux-aarch64). Each zip contains a manifest with only the matching
+library_* attribute and only that platform's binary:
   vfs.tmdbm/addon.xml
   vfs.tmdbm/vfs.tmdbm.dll          (Windows zip only)
-  vfs.tmdbm/libvfs.tmdbm.so        (Android zips only)
+  vfs.tmdbm/libvfs.tmdbm.so        (Android and Linux zips only)
   vfs.tmdbm/LICENSE.txt
   vfs.tmdbm/THIRD-PARTY-NOTICES.txt
   vfs.tmdbm/licenses/
@@ -94,6 +140,14 @@ and zip the folder itself (the archive must contain vfs.tmdbm/addon.xml). The
 same manifest copied next to the zip provides the metadata and assets. Do not
 put more than one binary in one zip: Kodi would install all of them on every
 platform.
+
+Note on the Linux platform tags: the 32-bit Linux ARM zip uses <platform>linux
+</platform> because Kodi on armv8a 32-bit builds (CoreELEC/LibreELEC Amlogic
+arm) only accepts "linux" (it is compiled with -march=armv8-a, so the
+"linux-armv7" tag is not offered). The 64-bit zip uses "linux-aarch64". Kodi
+also accepts "linux" on aarch64, so the aarch64 entry must come before the
+generic "linux" entry in addons.xml (the repository generator sorts it that
+way) - on equal versions Kodi keeps the first compatible entry.
 
 Tests
   python tools/engine_harness.py   (local, no provider; uses build stream_test)

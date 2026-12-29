@@ -29,6 +29,10 @@ if(ANDROID)
   if(ANDROID_ABI STREQUAL "armeabi-v7a")
     set_source_files_properties(src/engine/yenc_neon.cpp PROPERTIES COMPILE_OPTIONS "-mfpu=neon")
   endif()
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm|aarch64)")
+  # LibreELEC / Linux ARM (armv7ve 32-bit hard-float or aarch64): NEON is part of the
+  # target ABI, so the NEON yEnc decoder is built as well.
+  target_sources(tmdbusenet_core PRIVATE src/engine/yenc_neon.cpp)
 endif()
 target_include_directories(tmdbusenet_core PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -46,6 +50,17 @@ if(ANDROID)
   target_compile_definitions(vfs.tmdbusenet PRIVATE
     BUILD_KODI_ADDON
     TARGET_ANDROID
+    TARGET_POSIX
+    ADDON_GLOBAL_VERSION_MAIN_USED
+    ADDON_GLOBAL_VERSION_GENERAL_USED
+    ADDON_GLOBAL_VERSION_FILESYSTEM_USED
+    ADDON_INSTANCE_VERSION_VFS_USED)
+  set(ADDON_PREFIX "lib")
+  set(ADDON_SUFFIX ".so")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_compile_definitions(vfs.tmdbusenet PRIVATE
+    BUILD_KODI_ADDON
+    TARGET_LINUX
     TARGET_POSIX
     ADDON_GLOBAL_VERSION_MAIN_USED
     ADDON_GLOBAL_VERSION_GENERAL_USED
@@ -74,7 +89,7 @@ set_target_properties(vfs.tmdbusenet PROPERTIES
 target_link_libraries(vfs.tmdbusenet PRIVATE tmdbusenet_core)
 if(WIN32)
   target_link_options(vfs.tmdbusenet PRIVATE -static -static-libgcc -static-libstdc++ -s)
-elseif(ANDROID)
+elseif(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_options(vfs.tmdbusenet PRIVATE -Wl,-s)
 endif()
 

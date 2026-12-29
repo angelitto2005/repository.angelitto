@@ -9,9 +9,9 @@
     <import addon="kodi.binary.global.filesystem" minversion="1.1.7" version="1.1.9"/>
     <import addon="kodi.binary.instance.vfs" minversion="3.0.1" version="3.0.1"/>
   </requires>
-  <extension point="kodi.vfs" protocols="tmdbm" files="true" directories="false" filedirectories="false" supportBrowsing="false" supportDialog="false" supportWrite="false" label="TMDb Movies VFS" library_windows="vfs.tmdbm.dll" library_android="libvfs.tmdbm.so"/>
+  <extension point="kodi.vfs" protocols="tmdbm" files="true" directories="false" filedirectories="false" supportBrowsing="false" supportDialog="false" supportWrite="false" label="TMDb Movies VFS" library_windows="vfs.tmdbm.dll" library_android="libvfs.tmdbm.so" library_linux="libvfs.tmdbm.so"/>
   <extension point="xbmc.addon.metadata">
-    <platform>windows-x86_64 android-armv7 android-aarch64</platform>
+    <platform>windows-x86_64 android-armv7 android-aarch64 linux linux-aarch64</platform>
     <summary lang="en_GB">Native stream reader for TMDb Movies</summary>
     <summary lang="ro_RO">Cititor nativ de flux pentru TMDb Movies</summary>
     <description lang="en_GB">Reads the video stream through the native engine, without the local HTTP server and without Python in the data path.</description>

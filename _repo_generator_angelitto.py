@@ -175,9 +175,14 @@ class Generator:
         root = os.path.join(self.release_path, folder, "platforms")
         if not os.path.isdir(root):
             return []
+        # "linux" is accepted by Kodi on every Linux architecture (including
+        # aarch64), so keep it after the arch-specific entries: on equal versions
+        # Kodi keeps the first compatible entry, and aarch64 must get
+        # linux-aarch64 instead of the 32-bit linux build.
         return sorted(
-            d for d in os.listdir(root)
-            if os.path.isdir(os.path.join(root, d))
+            (d for d in os.listdir(root)
+             if os.path.isdir(os.path.join(root, d))),
+            key=lambda p: (p == "linux", p),
         )
 
     @staticmethod
