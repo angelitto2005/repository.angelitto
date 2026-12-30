@@ -36,7 +36,7 @@
         <license>Non commercial. See https://github.com/elgatito/plugin.video.elementum/blob/master/LICENSE</license>
         <assets>
             <icon>icon.png</icon>
-            <fanart>fanart.jpg</fanart>
+            <fanart>icon.png</fanart>
             <screenshot>resources/screenshots/home.png</screenshot>
             <screenshot>resources/screenshots/movies.png</screenshot>
             <screenshot>resources/screenshots/webui.png</screenshot>
