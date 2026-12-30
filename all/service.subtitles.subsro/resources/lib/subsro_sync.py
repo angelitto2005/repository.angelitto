@@ -695,10 +695,14 @@ def _extract_http(link, track_num, log_fn):
     return ''
 
 
-# An auto-sync offset needs a few hundred cues spread over the film, not every
-# cue in the file: reading all of them pulled 2.4 GB of articles through side
-# connections on a 4K remux while the film was playing.
+# An auto-sync offset needs a sample of cues, not the whole subtitle track:
+# reading every cue pulled gigabytes of articles through side connections on a
+# 4K remux while the film was playing. The cost is capped by BYTES (a release
+# with 4 MB articles costs 4 MB per cue, not 700 KB), and the window starts
+# near the playback position where the player's own articles are already warm.
+SYNC_BYTE_BUDGET = 250 * 1024 * 1024
 SYNC_MAX_CUES = 600
+SYNC_MIN_CUES = 60
 SYNC_MAX_WORKERS = 6
 
 
@@ -710,22 +714,58 @@ def _sync_vfs_workers():
     return max(2, min(SYNC_MAX_WORKERS, base))
 
 
-def _extract_vfs(link, track_num, log_fn):
-    cache = _embedded_vfs_srt_cache_path(link, track_num)
-    cached = _read_cache(cache)
-    if cached:
-        _log(log_fn, 'VFS cache hit for track %s' % track_num)
-        return cached
+def _sync_window(link, plan, near_playback=True):
+    """(start_cue, max_cues) for one side read, capped at SYNC_BYTE_BUDGET bytes."""
+    size = 0
     try:
-        plan = mkv_live.ahead_points(link, track_num)
+        size = mkv_live.article_size(mkv_live.link_token(link))
+    except Exception:
+        size = 0
+    if size <= 0:
+        size = 1024 * 1024
+    # ~1.3 articles are fetched per cue (a window can cross an article edge).
+    cues = int(SYNC_BYTE_BUDGET // max(1, int(size * 1.3)))
+    cues = max(SYNC_MIN_CUES, min(SYNC_MAX_CUES, cues))
+    total = len(plan.get('points') or [])
+    if total <= cues:
+        return None, cues
+    start = None
+    if near_playback:
+        try:
+            seconds = float(xbmc.Player().getTime() or 0.0)
+        except Exception:
+            seconds = 0.0
+        if seconds > 0.5:
+            index = mkv_live.cue_index_at(plan['points'], plan['head'].tick_to_ms,
+                                          max(0.0, seconds - 1.0))
+            start = max(0, min(int(index), total - cues))
+    return start, cues
+
+
+def _extract_vfs(link, track_num, log_fn, plan=None, start_cue=None, max_cues=None,
+                 near_playback=True, use_cache=True):
+    cache = _embedded_vfs_srt_cache_path(link, track_num)
+    if use_cache:
+        cached = _read_cache(cache)
+        if cached:
+            _log(log_fn, 'VFS cache hit for track %s' % track_num)
+            return cached
+    try:
+        if plan is None:
+            plan = mkv_live.ahead_points(link, track_num)
         if not plan:
             return ''
+        if max_cues is None:
+            start_cue, max_cues = _sync_window(link, plan, near_playback=near_playback)
         text, stats = mkv_live.extract_ahead(link, track_num, plan=plan,
                                              workers=_sync_vfs_workers(),
-                                             max_cues=SYNC_MAX_CUES)
+                                             max_cues=max_cues, start_cue=start_cue)
         _log(log_fn, 'VFS track %s read: chars=%s, stats=%s' % (track_num, len(text or ''), stats))
         if text and '-->' in text:
-            _write_text(cache, text)
+            try:
+                _write_text(cache, text)
+            except Exception:
+                pass
             return text
     except Exception as exc:
         _log(log_fn, 'VFS extraction failed: %s' % exc)
@@ -809,37 +849,68 @@ def _embedded_sync(path, raw_link, log_fn):
         if not told_reading:
             told_reading = True
             _notify('Auto Sync: reading subtitle from video...', 2500)
+        # VFS: first the window near playback (byte-capped); the middle window
+        # only if the article size makes it cheap; otherwise let the live
+        # follower collect cues from the articles the player fetches anyway.
         if track_source == 'http':
-            reference_text = _extract_http(link_http, track_num, log_fn)
+            passes = [('http', None)]
         else:
-            reference_text = _extract_vfs(vfs_link, track_num, log_fn)
-        if not reference_text or '-->' not in reference_text:
-            continue
-        try:
-            result = subtitle_sync.sync_srt(
-                target_text, reference_text, tolerance_ms=_tolerance_ms())
-        except Exception as exc:
-            _log(log_fn, 'align failed on track %s: %s' % (track_num, exc))
-            continue
-        _log(log_fn, 'track=%s status=%s scale=%.6f shift=%.0fms score=%.3f cues=%s' % (
-            track_num, result.get('status'), float(result.get('scale', 1.0)),
-            float(result.get('shift_ms', 0.0)), float(result.get('score', 0.0)),
-            result.get('cues', 0)))
-        if result.get('status') == 'synced':
+            plan = None
             try:
-                _write_text(path, result.get('srt') or target_text)
+                plan = mkv_live.ahead_points(vfs_link, track_num)
             except Exception as exc:
-                _log(log_fn, 'could not write synced subtitle: %s' % exc)
-                return 'write_failed'
-            _reload_if_same(raw_link, path)
-            detail = _summary(result)
-            detail_color = _summary(result, color=True)
-            _notify('Auto Sync: synced' + (' (%s)' % detail_color if detail_color else ''), 3500)
-            _log(log_fn, 'applied track=%s detail=%s' % (track_num, detail))
-            return 'synced'
-        if result.get('status') == 'not_needed':
-            _notify('Auto Sync: timing already matches', 2500)
-            return 'not_needed'
+                _log(log_fn, 'VFS plan failed: %s' % exc)
+                plan = None
+            if plan:
+                start_cue, max_cues = _sync_window(vfs_link, plan, near_playback=True)
+                passes = [('near', (plan, start_cue, max_cues))]
+                if max_cues >= 250:
+                    passes.append(('middle', (plan, None, max_cues)))
+                passes.append(('live', None))
+            else:
+                passes = [('live', None)]
+        for label, info in passes:
+            if label == 'live':
+                _log(log_fn, 'sync window not confident; following the playback live')
+                return 'live_vfs:%d' % track_num
+            if label == 'http':
+                reference_text = _extract_http(link_http, track_num, log_fn)
+            else:
+                plan_i, start_i, cues_i = info
+                reference_text = _extract_vfs(vfs_link, track_num, log_fn, plan=plan_i,
+                                              start_cue=start_i, max_cues=cues_i,
+                                              use_cache=(label == 'near'))
+            if not reference_text or '-->' not in reference_text:
+                continue
+            try:
+                result = subtitle_sync.sync_srt(
+                    target_text, reference_text, tolerance_ms=_tolerance_ms())
+            except Exception as exc:
+                _log(log_fn, 'align failed on track %s: %s' % (track_num, exc))
+                continue
+            _log(log_fn, 'track=%s status=%s scale=%.6f shift=%.0fms score=%.3f cues=%s' % (
+                track_num, result.get('status'), float(result.get('scale', 1.0)),
+                float(result.get('shift_ms', 0.0)), float(result.get('score', 0.0)),
+                result.get('cues', 0)))
+            if result.get('status') == 'synced':
+                try:
+                    _write_text(path, result.get('srt') or target_text)
+                except Exception as exc:
+                    _log(log_fn, 'could not write synced subtitle: %s' % exc)
+                    return 'write_failed'
+                _reload_if_same(raw_link, path)
+                detail = _summary(result)
+                detail_color = _summary(result, color=True)
+                _notify('Auto Sync: synced' + (' (%s)' % detail_color if detail_color else ''), 3500)
+                _log(log_fn, 'applied track=%s detail=%s' % (track_num, detail))
+                return 'synced'
+            if result.get('status') == 'not_needed':
+                _notify('Auto Sync: timing already matches', 2500)
+                return 'not_needed'
+            if track_source == 'vfs' and label == 'near' and len(passes) > 1:
+                _log(log_fn, 'no confident match near playback; next step: %s' % passes[1][0])
+        if track_source == 'vfs':
+            break
     _notify('Auto Sync: no confident match. Original timing kept.', 3500)
     return 'no_fit'
 

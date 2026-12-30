@@ -1,3 +1,6 @@
+2.5.35
+- Auto Sync on Usenet VFS is now capped by bytes (250 MB), not by cue count: the window starts near the playback position (articles already warm) and its cue count adapts to the article size (about 360 cues on 700 KB articles, 60 on 4 MB articles). The middle window is tried only when it stays within the budget; otherwise live sync collects cues from the articles the player fetches anyway. Fixes releases with 4 MB articles (The Gentlemen) where sync pulled 2.3 GB and stalled playback.
+
 2.5.34
 - Auto Sync on Usenet VFS reads a sample of up to 600 evenly spread cues with at most 6 side readers instead of the whole subtitle track: much less extra traffic and no stalls while the film plays.
 

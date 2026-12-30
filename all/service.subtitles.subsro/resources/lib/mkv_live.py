@@ -515,6 +515,44 @@ def _decode_payload(track, payload):
     return _mr._clean_subtitle_text(text)
 
 
+def article_size(token):
+    """Article size (bytes) learned by the VFS for this plan, or 0 if unknown."""
+    if not token:
+        return 0
+    try:
+        path = os.path.join(_vfs_folder(), token + '.hints')
+        size = 0
+        with open(path, 'r', encoding='utf-8', errors='replace') as handle:
+            for line in handle:
+                if line.startswith('part '):
+                    bits = line.split()
+                    if len(bits) >= 3:
+                        try:
+                            size = max(size, int(bits[2]))
+                        except Exception:
+                            pass
+                elif line.startswith('cues '):
+                    break
+        return size
+    except Exception:
+        return 0
+
+
+def cue_index_at(points, tick_to_ms, seconds):
+    """Index of the first cue at or after 'seconds' (points sorted by time)."""
+    if not points:
+        return 0
+    target = float(seconds) * 1000.0 / max(1e-6, float(tick_to_ms or 1.0))
+    lo, hi = 0, len(points)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if points[mid]['t'] < target:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
 def _cleanup_old_pos():
     """Drop .pos markers left by old viewings (the VFS cleanup does not know them)."""
     try:
@@ -622,16 +660,20 @@ def _block_in_window(track, window, anchor_pos):
     return None
 
 
-def cue_window(points, max_cues=0):
-    """A contiguous slice of cues from the middle of the track (for a sampled read)."""
+def cue_window(points, max_cues=0, start_cue=None):
+    """A contiguous slice of cues (start_cue=None -> from the middle of the track)."""
     total = len(points)
     if not max_cues or total <= max_cues:
         return list(points)
-    start = max(0, (total - max_cues) // 2)
+    if start_cue is None:
+        start = max(0, (total - max_cues) // 2)
+    else:
+        start = max(0, min(int(start_cue), total - max_cues))
     return list(points[start:start + max_cues])
 
 
-def extract_ahead(link, track_num, progress=None, workers=0, plan=None, max_cues=0):
+def extract_ahead(link, track_num, progress=None, workers=0, plan=None, max_cues=0,
+                  start_cue=None):
     """Read indexed subtitle blocks of a tmdbm:// stream, like the HTTP reader does.
 
     Each cue is a ~4 KB window around the subtitle block. The VFS side handles fetch
@@ -649,7 +691,13 @@ def extract_ahead(link, track_num, progress=None, workers=0, plan=None, max_cues
     head = plan['head']
     track = plan['track']
     all_points = plan['points']
-    points = cue_window(all_points, max_cues)
+    start_index = 0
+    if max_cues and len(all_points) > max_cues:
+        if start_cue is None:
+            start_index = max(0, (len(all_points) - max_cues) // 2)
+        else:
+            start_index = max(0, min(int(start_cue), len(all_points) - max_cues))
+    points = all_points[start_index:start_index + max_cues] if max_cues and len(all_points) > max_cues else list(all_points)
     tick_to_ms = head.tick_to_ms
     total = len(points)
     got = [None] * total
@@ -720,6 +768,7 @@ def extract_ahead(link, track_num, progress=None, workers=0, plan=None, max_cues
     stats = {
         'cues': len(all_points),
         'sampled': total,
+        'from': start_index,
         'read': sum(1 for block in got if block is not None),
         'failed': counter['failed'],
         'requests': counter['requests'],
