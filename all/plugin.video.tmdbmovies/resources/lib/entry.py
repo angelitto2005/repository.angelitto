@@ -763,7 +763,19 @@ def _vfs_platform(is_windows, is_android, is_linux, pointer_bits, machine):
             return 'Android armv7', True
         return 'Android (%s)' % (machine or '%d-bit' % pointer_bits), False
     if is_linux:
-        return 'Linux', False
+        # A 32-bit Kodi can run on a 64-bit ARM kernel (CoreELEC/LibreELEC 32-bit
+        # arm, OSMC on Vero 4K) and uname then reports aarch64/armv8: the pointer
+        # size tells which binary Kodi can load.
+        arm = machine.startswith('arm') or machine in ('aarch64', 'arm64')
+        if arm:
+            if pointer_bits == 32:
+                if machine.startswith(('armv7', 'armv8')) or machine in ('arm', 'aarch64', 'arm64'):
+                    return 'Linux armv7', True
+                return 'Linux (%s)' % machine, False
+            if machine in ('aarch64', 'arm64', 'armv8', 'armv8l', 'armv7l', 'armv7'):
+                return 'Linux arm64', True
+            return 'Linux (%s)' % machine, False
+        return 'Linux (%s)' % (machine or '%d-bit' % pointer_bits), False
     return 'this platform', False
 
 
