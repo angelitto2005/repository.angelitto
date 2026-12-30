@@ -45,6 +45,35 @@ def _log_error(msg):
 ADDON_NAME = '[B][COLOR FFB048B5]Sub[/COLOR][COLOR FF00BFFF]Studio[/COLOR][/B]'
 ADDON_ICON = os.path.join(__addon__.getAddonInfo('path'), 'icon.png')
 
+# Live embedded subtitle: the active SRT is rewritten and setSubtitles() is
+# called at most this often (first time immediately, then every few seconds or
+# when enough new cues arrived; the final file is always published when the
+# worker ends). Kodi recreates the subtitle renderer on every reload, and
+# reloading every second for a whole film grew the Kodi process by GBs.
+LIVE_SUBTITLE_RELOAD_SECONDS = 8.0
+LIVE_SUBTITLE_RELOAD_MIN_SECONDS = 2.0
+LIVE_SUBTITLE_RELOAD_BLOCKS = 60
+# A cue that is about to be shown is published right away (when it is within
+# this many ms of the playback position and at least DUE_MIN_SECONDS passed
+# since the last reload), so the batching never delays lines on screen.
+LIVE_SUBTITLE_DUE_MIN_SECONDS = 1.5
+LIVE_SUBTITLE_DUE_AHEAD_MS = 1500.0
+
+
+def _live_next_unpublished_start(follower, published_keys):
+    """Earliest start (ms) of a read cue that is not in the active SRT yet."""
+    table = (getattr(follower, 'blocks', None) or {}).get(getattr(follower, 'track_num', None)) or {}
+    next_start = None
+    for key, item in table.items():
+        if key in published_keys:
+            continue
+        start = item.get('start') if isinstance(item, dict) else None
+        if start is None:
+            continue
+        if next_start is None or start < next_start:
+            next_start = start
+    return next_start
+
 lib_path = xbmcvfs.translatePath(
     os.path.join(__addon__.getAddonInfo('path'), 'resources', 'lib'))
 if lib_path not in sys.path:
@@ -1187,6 +1216,7 @@ def _embedded_vfs_live_worker(track_num, playing_link, dest_path, temp_path, saf
     last_publish = 0.0
     last_save = time.time()
     published_sig = None
+    published_keys = set()
     completed = False
     try:
         follower.open(start_sec)
@@ -1222,7 +1252,21 @@ def _embedded_vfs_live_worker(track_num, playing_link, dest_path, temp_path, saf
                 time.sleep(0.3)
                 continue
             now = time.time()
-            if follower.changed and (now - last_publish >= 1.0 or published_sig is None):
+            reload_due = False
+            if follower.changed:
+                table = (follower.blocks or {}).get(follower.track_num) or {}
+                new_blocks = len(table) - len(published_keys)
+                elapsed = now - last_publish
+                reload_due = (published_sig is None or
+                              elapsed >= LIVE_SUBTITLE_RELOAD_SECONDS or
+                              (elapsed >= LIVE_SUBTITLE_RELOAD_MIN_SECONDS and
+                               new_blocks >= LIVE_SUBTITLE_RELOAD_BLOCKS))
+                if not reload_due and elapsed >= LIVE_SUBTITLE_DUE_MIN_SECONDS:
+                    next_start = _live_next_unpublished_start(follower, published_keys)
+                    if (next_start is not None and
+                            next_start <= play_t * 1000.0 + LIVE_SUBTITLE_DUE_AHEAD_MS):
+                        reload_due = True
+            if follower.changed and reload_due:
                 srt = follower.srt()
                 if srt:
                     srt = _strip_sdh_text(srt, 'live embedded subtitle', quiet=True)
@@ -1240,6 +1284,7 @@ def _embedded_vfs_live_worker(track_num, playing_link, dest_path, temp_path, saf
                     follower.changed = False
                     last_publish = now
                     published_sig = follower.block_count()
+                    published_keys = set(((follower.blocks or {}).get(follower.track_num) or {}).keys())
             if follower.done:
                 completed = True
                 break
@@ -1338,6 +1383,7 @@ def _embedded_http_live_worker(track_num, playing_link, dest_path, temp_path, sa
     last_publish = 0.0
     last_save = time.time()
     published_sig = None
+    published_keys = set()
     completed = False
     step_error_logged = False
     try:
@@ -1366,7 +1412,21 @@ def _embedded_http_live_worker(track_num, playing_link, dest_path, temp_path, sa
                 time.sleep(0.3)
                 continue
             now = time.time()
-            if follower.changed and (now - last_publish >= 1.0 or published_sig is None):
+            reload_due = False
+            if follower.changed:
+                table = (follower.blocks or {}).get(follower.track_num) or {}
+                new_blocks = len(table) - len(published_keys)
+                elapsed = now - last_publish
+                reload_due = (published_sig is None or
+                              elapsed >= LIVE_SUBTITLE_RELOAD_SECONDS or
+                              (elapsed >= LIVE_SUBTITLE_RELOAD_MIN_SECONDS and
+                               new_blocks >= LIVE_SUBTITLE_RELOAD_BLOCKS))
+                if not reload_due and elapsed >= LIVE_SUBTITLE_DUE_MIN_SECONDS:
+                    next_start = _live_next_unpublished_start(follower, published_keys)
+                    if (next_start is not None and
+                            next_start <= play_t * 1000.0 + LIVE_SUBTITLE_DUE_AHEAD_MS):
+                        reload_due = True
+            if follower.changed and reload_due:
                 srt = follower.srt()
                 if srt:
                     srt = _strip_sdh_text(srt, 'live embedded subtitle', quiet=True)
@@ -1384,6 +1444,7 @@ def _embedded_http_live_worker(track_num, playing_link, dest_path, temp_path, sa
                     follower.changed = False
                     last_publish = now
                     published_sig = follower.block_count()
+                    published_keys = set(((follower.blocks or {}).get(follower.track_num) or {}).keys())
             if follower.done:
                 completed = True
                 break
@@ -1581,12 +1642,17 @@ def _auto_sync_read_text(path):
             return ''
     if isinstance(raw, bytes):
         text = None
-        for encoding in ('utf-8-sig', 'cp1250', 'iso-8859-2'):
-            try:
-                text = raw.decode(encoding)
-                break
-            except Exception:
-                text = None
+        try:
+            text = subtitle_sync.decode_subtitle_bytes(raw)
+        except Exception:
+            text = None
+        if text is None:
+            for encoding in ('utf-8-sig', 'cp1250', 'iso-8859-2'):
+                try:
+                    text = raw.decode(encoding)
+                    break
+                except Exception:
+                    text = None
         if text is None:
             text = raw.decode('utf-8', errors='replace')
     else:
@@ -1753,6 +1819,17 @@ def _auto_sync_pick_tracks(tracks, require_index=False, limit=2):
 
 def _auto_sync_summary(result, color=False):
     parts = []
+    if result.get('variable'):
+        segments = result.get('segments') or []
+        try:
+            low = float(result.get('shift_min_ms') or 0.0) / 1000.0
+            high = float(result.get('shift_max_ms') or 0.0) / 1000.0
+        except Exception:
+            low = high = 0.0
+        text = '%d steps, %+.2f..%+.2f s' % (len(segments), low, high)
+        if color:
+            return '[B][COLOR yellow]%s[/COLOR][/B]' % text
+        return text
     try:
         scale = float(result.get('scale') or 1.0)
     except Exception:
@@ -1773,6 +1850,18 @@ def _auto_sync_summary(result, color=False):
         else:
             parts.append('%+.2f s' % seconds)
     return ', '.join(parts)
+
+
+def _auto_sync_variable_log(result):
+    if not result.get('variable'):
+        return ''
+    segments = result.get('segments') or []
+    try:
+        low = float(result.get('shift_min_ms') or 0.0)
+        high = float(result.get('shift_max_ms') or 0.0)
+    except Exception:
+        low = high = 0.0
+    return ' variable=%dsegments shifts=%+.0f..%+.0fms' % (len(segments), low, high)
 
 
 def _auto_sync_embedded_file(path, raw_link):
@@ -1900,6 +1989,7 @@ def _auto_sync_embedded_file(path, raw_link):
                 f"scale={float(result.get('scale', 1.0)):.6f} "
                 f"shift={float(result.get('shift_ms', 0.0)):.0f}ms "
                 f"score={float(result.get('score', 0.0)):.3f} cues={result.get('cues', 0)}"
+                f"{_auto_sync_variable_log(result)}"
             )
             if result.get('status') == 'synced':
                 try:
@@ -2063,12 +2153,17 @@ def _auto_sync_download_ref(url):
         if not content or len(content) > 4 * 1024 * 1024 or b'<html' in content[:2048].lower():
             return ''
         text = None
-        for encoding in ('utf-8-sig', 'cp1250', 'iso-8859-2'):
-            try:
-                text = content.decode(encoding)
-                break
-            except Exception:
-                text = None
+        try:
+            text = subtitle_sync.decode_subtitle_bytes(content)
+        except Exception:
+            text = None
+        if text is None:
+            for encoding in ('utf-8-sig', 'cp1250', 'iso-8859-2'):
+                try:
+                    text = content.decode(encoding)
+                    break
+                except Exception:
+                    text = None
         if text is None:
             text = content.decode('utf-8', errors='replace')
         return repair_mojibake(text).lstrip('\ufeff')
@@ -2125,6 +2220,7 @@ def _auto_sync_cross_srt_file(path, raw_link, exclude_lang='', target_url=''):
             f"[AUTO_SYNC] alt lang={candidate['lang']} cues={len(ref_cues)} "
             f"status={result.get('status')} scale={float(result.get('scale', 1.0)):.6f} "
             f"shift={float(result.get('shift_ms', 0.0)):.0f}ms score={float(result.get('score', 0.0)):.3f}"
+            f"{_auto_sync_variable_log(result)}"
         )
         if result.get('status') == 'synced':
             try:
@@ -2303,6 +2399,8 @@ def _auto_sync_live_vfs_worker(track_num, playing_link, dest_path, temp_path, sa
     def should_update(new_result):
         if applied_result is None:
             return True
+        if new_result.get('variable') or applied_result.get('variable'):
+            return True
         try:
             old_scale = float(applied_result.get('scale') or 1.0)
             old_shift = float(applied_result.get('shift_ms') or 0.0)
@@ -2328,6 +2426,7 @@ def _auto_sync_live_vfs_worker(track_num, playing_link, dest_path, temp_path, sa
             f"score={float(result.get('score', 0.0)):.3f} "
             f"margin={float(result.get('margin', 0.0)):.3f} "
             f"part_ref={result.get('partial_reference')}"
+            f"{_auto_sync_variable_log(result)}"
         )
         if state == 'synced':
             if not should_update(result):
@@ -3284,12 +3383,17 @@ def download(params):
                 xbmcplugin.endOfDirectory(HANDLE, succeeded=False)
                 return
 
-            try: text = r.content.decode('utf-8')
-            except UnicodeDecodeError:
-                try: text = r.content.decode('cp1250')
+            try:
+                text = subtitle_sync.decode_subtitle_bytes(r.content)
+            except Exception:
+                text = None
+            if text is None:
+                try: text = r.content.decode('utf-8')
                 except UnicodeDecodeError:
-                    try: text = r.content.decode('iso-8859-2')
-                    except UnicodeDecodeError: text = r.content.decode('utf-8', errors='replace')
+                    try: text = r.content.decode('cp1250')
+                    except UnicodeDecodeError:
+                        try: text = r.content.decode('iso-8859-2')
+                        except UnicodeDecodeError: text = r.content.decode('utf-8', errors='replace')
 
             text = repair_mojibake(text).lstrip('\ufeff')
             text = _strip_sdh_text(text, 'download')

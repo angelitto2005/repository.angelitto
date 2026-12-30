@@ -22,7 +22,7 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import unquote_plus
 
-import requests
+import simple_http as requests
 
 
 class MkvRemoteError(Exception):

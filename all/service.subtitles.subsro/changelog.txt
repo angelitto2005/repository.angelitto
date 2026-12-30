@@ -1,3 +1,8 @@
+2.5.36
+- Auto Sync: variable delay for subtitles made for another cut of the film (full SRT or embedded reference); lines keep their duration, short lines are extended to reading speed and a 50 ms gap is kept.
+- SRT decoding: UTF-16 (with or without BOM) and ANSI code pages chosen by plausibility, so diacritics survive the sync.
+- Faster startup: thin service.py with cached bytecode, lazy imports and a small urllib HTTP client instead of requests (about 3.8 s saved per action on slow boxes). HTTPS is verified with certifi, including subs.ro search and downloads.
+
 2.5.35
 - Auto Sync on Usenet VFS is now capped by bytes (250 MB), not by cue count: the window starts near the playback position (articles already warm) and its cue count adapts to the article size (about 360 cues on 700 KB articles, 60 on 4 MB articles). The middle window is tried only when it stays within the budget; otherwise live sync collects cues from the articles the player fetches anyway. Fixes releases with 4 MB articles (The Gentlemen) where sync pulled 2.3 GB and stalled playback.
 

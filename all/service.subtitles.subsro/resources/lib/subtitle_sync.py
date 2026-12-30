@@ -9,11 +9,26 @@ confident match, it also tries the common frame-rate ratios (23.976 / 24 / 25).
 A coarse activity correlation finds candidate delays; a cue-level interval and
 start-time check refines and validates the best ones. If the match is not
 confident, the original SRT is returned unchanged.
+
+When the target was made for another cut of the film (scenes added or removed),
+the delay is not constant: the single-shift fit is weak (low score or high
+residual) and the aligner then looks for a piecewise-constant shift over the
+whole film (same engine as Angelo_Subtitle_AutoSync v7.0, SRT reference only).
+Only timestamps change; every cue keeps its own duration and, like the script,
+short lines are extended to reading speed and a 50 ms gap is kept between cues.
 """
 
+import array
 import bisect
 import math
 import re
+
+try:
+    _bit_count = int.bit_count
+except AttributeError:
+    def _bit_count(value):
+        return bin(value).count('1')
+
 
 
 CANDIDATE_SCALES = (
@@ -63,6 +78,82 @@ _TIME_LINE_RE = re.compile(
     r'(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})'
 )
 
+# Legacy (ANSI) SRT bytes: UTF-8 / UTF-16 are tried first, then the code page
+# that gives the most plausible text. Romanian ANSI files are CP1250; CP1252
+# maps the same bytes (0xE3, 0xBA, 0xFE ...) to "ã", "º", "þ", so reading a
+# CP1250 file as CP1252 shows exactly those characters instead of a-breve,
+# s/t with comma. Score good diacritics up and those tell-tale characters down.
+_LEGACY_GOOD_CHARS = (
+    '\u0103\u00e2\u00ee\u0219\u021b\u015f\u0163'
+    '\u0102\u00c2\u00ce\u0218\u021a\u015e\u0162'
+    '\u00e1\u00e9\u00ed\u00f3\u00fa\u00e0\u00e8\u00ec\u00f2\u00f9'
+    '\u00e4\u00eb\u00ef\u00f6\u00fc\u00e7\u00f1\u00f5\u00e5\u00e6\u00f8'
+    '\u00c1\u00c9\u00cd\u00d3\u00da\u00c0\u00c8\u00cc\u00d2\u00d9'
+    '\u00c4\u00cb\u00cf\u00d6\u00dc\u00c7\u00d1\u00d5\u00c5\u00c6\u00d8'
+)
+_LEGACY_BAD_CHARS = '\u00e3\u00c3\u00ba\u00aa\u00fe\u00de\u00f0\u00d0\u00ff'
+_LEGACY_ENCODINGS = ('cp1250', 'cp1252', 'iso-8859-2', 'cp1251', 'latin-1')
+
+
+def _legacy_text_score(text):
+    score = 0
+    for ch in _LEGACY_GOOD_CHARS:
+        score += text.count(ch)
+    for ch in _LEGACY_BAD_CHARS:
+        score -= 2 * text.count(ch)
+    for code in range(32):
+        if code not in (9, 10, 13):
+            score -= 5 * text.count(chr(code))
+    return score
+
+
+def decode_subtitle_bytes(data):
+    """Decode SRT bytes: UTF-8 / UTF-16 first, then legacy ANSI code pages.
+
+    The returned text is always unicode; callers write it back as UTF-8, so
+    the diacritics of an ANSI file survive the sync untouched.
+    """
+    if not data:
+        return ''
+    if isinstance(data, str):
+        return data.lstrip('\ufeff')
+    if data.startswith((b'\xff\xfe', b'\xfe\xff')):
+        try:
+            return data.decode('utf-16')
+        except UnicodeDecodeError:
+            return data.decode('utf-16', errors='replace')
+    if b'\x00' in data and data.count(b'\x00') * 4 >= len(data):
+        # UTF-16 without BOM: one zero byte per character.
+        best = None
+        for encoding in ('utf-16-le', 'utf-16-be'):
+            try:
+                alt = data.decode(encoding)
+            except UnicodeDecodeError:
+                continue
+            score = _legacy_text_score(alt)
+            if best is None or score > best[0]:
+                best = (score, alt)
+        if best is not None:
+            return best[1]
+    try:
+        return data.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        pass
+    best_text = None
+    best_score = None
+    for encoding in _LEGACY_ENCODINGS:
+        try:
+            text = data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+        score = _legacy_text_score(text)
+        if best_score is None or score > best_score:
+            best_text = text
+            best_score = score
+    if best_text is not None:
+        return best_text
+    return data.decode('cp1250', errors='replace')
+
 
 def _to_ms(hours, minutes, seconds, millis):
     return ((int(hours) * 60 + int(minutes)) * 60 + int(seconds)) * 1000 + int(millis)
@@ -81,7 +172,7 @@ def parse_srt(text):
     if not text:
         return []
     if isinstance(text, bytes):
-        text = text.decode('utf-8-sig', errors='replace')
+        text = decode_subtitle_bytes(text)
     text = text.lstrip('\ufeff').replace('\r\n', '\n').replace('\r', '\n')
     cues = []
     for block in re.split(r'\n[ \t]*\n', text.strip()):
@@ -562,6 +653,652 @@ def _sampled_delay_candidates(reference, target, scale=1.0):
     return eligible[:SAMPLED_SEEDS]
 
 
+# ── durations and retiming (same rules as Angelo_Subtitle_AutoSync v7.0) ──
+# Only the start time is moved; every cue keeps its own duration from the
+# target. Then lines too short for reading speed are extended and a minimum
+# gap is kept between consecutive cues (only the end time changes).
+READING_SPEED = 14
+MIN_DURATION_MS = 1000
+MAX_DURATION_MS = 10000
+MIN_GAP_MS = 50
+ADJUST_GAP_OFFSET_MS = 41
+
+
+def adjust_durations(cues):
+    """Extend lines that are too short for reading speed and keep a 50 ms gap.
+
+    Returns (extended, trimmed, skipped_overlaps) compared to the input ends.
+    """
+    before = [cue['end'] for cue in cues]
+    for index, sub in enumerate(cues):
+        original_dur = sub['end'] - sub['start']
+        clean_text = sub['text'].strip().lower()
+        chars = 0 if clean_text == '(nothing)' else len(
+            re.sub(r'<.*?>|\u266a|\n', '', sub['text']))
+        ideal_dur = max(MIN_DURATION_MS, int((chars / float(READING_SPEED)) * 1000))
+        if original_dur < ideal_dur:
+            new_end = sub['start'] + ideal_dur
+            if (index < len(cues) - 1 and cues[index + 1]['start'] > sub['start']
+                    and new_end >= cues[index + 1]['start']):
+                new_end = cues[index + 1]['start'] - ADJUST_GAP_OFFSET_MS
+            sub['end'] = min(new_end, sub['start'] + MAX_DURATION_MS)
+
+    skipped = 0
+    for index in range(len(cues) - 1):
+        current = cues[index]
+        following = cues[index + 1]
+        if following['start'] - current['end'] < MIN_GAP_MS:
+            new_end = following['start'] - MIN_GAP_MS
+            if new_end <= current['start']:
+                skipped += 1
+                continue
+            current['end'] = new_end
+
+    extended = sum(1 for old_end, cue in zip(before, cues) if cue['end'] > old_end)
+    trimmed = sum(1 for old_end, cue in zip(before, cues) if cue['end'] < old_end)
+    return extended, trimmed, skipped
+
+
+def retime_cues(target_cues, scale, shift):
+    """Move only the start (scale + shift); duration comes from the target."""
+    retimed = []
+    max_change = 0
+    for cue in target_cues:
+        original_duration = cue['end'] - cue['start']
+        start = int(round(cue['start'] * scale + shift))
+        if start < 0:
+            start = 0
+        end = start + original_duration
+        if end <= start:
+            end = start + 1
+        max_change = max(max_change, abs(start - cue['start']))
+        retimed.append({'start': start, 'end': end, 'text': cue.get('text', '')})
+    extended, trimmed, skipped = adjust_durations(retimed)
+    return retimed, max_change, extended, trimmed, skipped
+
+
+def retime_cues_variable(target_cues, states, levels):
+    """Like retime_cues, but each cue is shifted by the level of its segment."""
+    retimed = []
+    max_change = 0
+    for index, cue in enumerate(target_cues):
+        original_duration = cue['end'] - cue['start']
+        lag = levels[states[index]]
+        start = int(round(cue['start'] + lag))
+        if start < 0:
+            start = 0
+        end = start + original_duration
+        if end <= start:
+            end = start + 1
+        max_change = max(max_change, abs(start - cue['start']))
+        retimed.append({'start': start, 'end': end, 'text': cue.get('text', '')})
+    extended, trimmed, skipped = adjust_durations(retimed)
+    return retimed, max_change, extended, trimmed, skipped
+
+
+# ── variable shift sync (subtitle made for another cut of the film) ──
+# 20 ms frame signals of the reference: dialogue coverage and line starts.
+AUDIO_FRAME_MS = 20
+AUDIO_START_HALF_MS = 80.0
+
+VAR_FRAME_MS = 20
+VAR_WINDOW_MS = 120000
+VAR_STEP_MS = 30000
+VAR_MAX_SHIFT_MS = 150000
+VAR_MIN_WINDOW_CUES = 15
+VAR_PROM_EXCLUSION_MS = 2500
+VAR_LEVEL_TOL_MS = 500
+VAR_MIN_CUES = 40
+VAR_MIN_SEGMENTS = 2
+VAR_MIN_RANGE_MS = 1500
+VAR_SRT_OBS_JUMP_PEN = 0.03
+VAR_SRT_CUE_JUMP_PEN = 2.0
+VAR_SRT_MIN_SCORE = 0.74
+VAR_SRT_MIN_OVERLAP_TARGET = 0.68
+VAR_SRT_MIN_OVERLAP_REFERENCE = 0.62
+VAR_SRT_MAX_RESIDUAL_MS = 350
+VAR_SRT_MIN_GAIN_PER_CUE = 0.05
+VAR_SRT_MIN_GAIN_ABS = 15.0
+VAR_TRIGGER_SCORE = 0.90  # script v7.0 uses 0.78; a cut where one step holds 70-85% scores 0.85-0.92
+VAR_TRIGGER_RESIDUAL_MS = 350.0
+VAR_IMPROVE_MARGIN = 0.04
+VAR_COARSE_LAG_STEP = 10  # 200 ms scan, then 20 ms refinement around the peak
+
+
+def _audio_add_span(box, a, b, n):
+    if b <= a or a >= n:
+        return
+    if a < 0.0:
+        a = 0.0
+    if b > n:
+        b = float(n)
+        if b <= a:
+            return
+    ia = int(a)
+    ib = int(b)
+    if ia >= n:
+        return
+    if ia == ib:
+        box[ia] += b - a
+        return
+    box[ia] += ia + 1 - a
+    stop = ib if ib < n else n
+    for k in range(ia + 1, stop):
+        box[k] += 1.0
+    if ib < n:
+        box[ib] += b - ib
+
+
+def _audio_render_spans(spans, n):
+    out = [0.0] * n
+    for a, b in spans:
+        _audio_add_span(out, a, b, n)
+    for k in range(n):
+        if out[k] > 1.0:
+            out[k] = 1.0
+    return out
+
+
+def render_audio_coverage(cues_ms, scale):
+    """Fractional subtitle coverage per 20 ms frame on the subtitle timeline."""
+    spans = []
+    last = 0.0
+    for s, e in cues_ms:
+        a = s * scale / AUDIO_FRAME_MS
+        b = e * scale / AUDIO_FRAME_MS
+        if b > a:
+            spans.append((a, b))
+            if b > last:
+                last = b
+    if not spans:
+        return []
+    return _audio_render_spans(spans, int(math.ceil(last)) + 1)
+
+
+def render_audio_starts(cues_ms, scale, half_ms=AUDIO_START_HALF_MS):
+    """Short boxes around every line start (subtitle timeline, scaled)."""
+    half = half_ms / AUDIO_FRAME_MS
+    spans = []
+    last = 0.0
+    for s, e in cues_ms:
+        center = s * scale / AUDIO_FRAME_MS
+        a = center - half
+        b = center + half
+        if b <= 0.0:
+            continue
+        spans.append((a, b))
+        if b > last:
+            last = b
+    if not spans:
+        return []
+    return _audio_render_spans(spans, int(math.ceil(last)) + 1)
+
+
+def _audio_bits(values, threshold=0.5):
+    arr = bytearray((len(values) + 7) // 8)
+    for k, v in enumerate(values):
+        if v >= threshold:
+            arr[k >> 3] |= 1 << (k & 7)
+    return int.from_bytes(bytes(arr), 'little')
+
+
+def _cosine_lags(sub_bits, ref_bits, max_lag, step=1, center=None, radius=0):
+    """Cosine overlap of two frame bit signals for a range of lags."""
+    sub_count = _bit_count(sub_bits)
+    ref_count = _bit_count(ref_bits)
+    if not sub_count or not ref_count:
+        return None
+    norm = math.sqrt(float(sub_count) * float(ref_count))
+    if center is None:
+        lags = range(-max_lag, max_lag + 1, step)
+    else:
+        lags = range(center - radius, center + radius + 1)
+    out = []
+    for lag in lags:
+        if lag >= 0:
+            overlap = _bit_count((ref_bits >> lag) & sub_bits)
+        else:
+            overlap = _bit_count((sub_bits >> (-lag)) & ref_bits)
+        out.append((lag, overlap / norm))
+    return out
+
+
+def _var_best_lag(sub_bits, ref_bits, max_lag, exclusion_frames, coarse_step):
+    """Coarse-to-fine cosine peak: (lag_frames, score, prominence) or None."""
+    coarse = _cosine_lags(sub_bits, ref_bits, max_lag, step=coarse_step)
+    if not coarse:
+        return None
+    best_lag, best_score = coarse[0]
+    for lag, value in coarse:
+        if value > best_score:
+            best_lag, best_score = lag, value
+    fine = _cosine_lags(sub_bits, ref_bits, max_lag, center=best_lag, radius=coarse_step)
+    peak_lag, peak_score = best_lag, best_score
+    if fine:
+        for lag, value in fine:
+            if value > peak_score:
+                peak_lag, peak_score = lag, value
+    runner = 0.0
+    for lag, value in coarse:
+        if abs(lag - peak_lag) > exclusion_frames and value > runner:
+            runner = value
+    return peak_lag, peak_score, peak_score - runner
+
+
+def _var_prefix_bits(values, threshold):
+    """Cumulative count of frames with value >= threshold (array of len+1)."""
+    pref = array.array('I', [0]) * (len(values) + 1)
+    count = 0
+    for index, value in enumerate(values):
+        if value >= threshold:
+            count += 1
+        pref[index + 1] = count
+    return pref
+
+
+def _var_prefix_floats(values):
+    pref = array.array('d', [0.0]) * (len(values) + 1)
+    running = 0.0
+    for index, value in enumerate(values):
+        running += value
+        pref[index + 1] = running
+    return pref
+
+
+def _var_range_sum(pref, a, b, n):
+    if a < 0:
+        a = 0
+    if a >= n:
+        return 0
+    if b > n:
+        b = n
+    if b <= a:
+        return 0
+    return pref[b] - pref[a]
+
+
+def _var_collect_observations(cues_ms, ref_a_bits, ref_b_bits,
+                              window_ms=VAR_WINDOW_MS, step_ms=VAR_STEP_MS,
+                              max_shift_ms=VAR_MAX_SHIFT_MS,
+                              min_cues=VAR_MIN_WINDOW_CUES):
+    """Best local shift for every sliding 2-minute window of the subtitle."""
+    max_lag = int(max_shift_ms // VAR_FRAME_MS)
+    excl = int(VAR_PROM_EXCLUSION_MS // VAR_FRAME_MS)
+    coarse_step = max(1, int(VAR_COARSE_LAG_STEP))
+    if not cues_ms:
+        return []
+    tmax = max(e for _s, e in cues_ms)
+    observations = []
+    w0 = 0
+    while w0 < tmax:
+        sub = [(s - w0, e - w0) for s, e in cues_ms if s >= w0 and s < w0 + window_ms]
+        if len(sub) >= min_cues:
+            cov_f = render_audio_coverage(sub, 1.0)
+            starts_f = render_audio_starts(sub, 1.0)
+            cov_bits = _audio_bits(cov_f, 0.5)
+            start_bits = _audio_bits(starts_f, 0.5)
+            p0 = w0 // VAR_FRAME_MS
+            width = max(len(cov_f), len(starts_f), 1) + 2 * max_lag + 32
+            mask = (1 << width) - 1
+            a_bits = (ref_a_bits >> p0) & mask
+            b_bits = (ref_b_bits >> p0) & mask
+            if a_bits and b_bits and cov_bits and start_bits:
+                peak_a = _var_best_lag(cov_bits, a_bits, max_lag, excl, coarse_step)
+                peak_b = _var_best_lag(start_bits, b_bits, max_lag, excl, coarse_step)
+                if peak_a is not None and peak_b is not None:
+                    observations.append({
+                        't': w0 + window_ms // 2,
+                        'a_lag': peak_a[0] * VAR_FRAME_MS,
+                        'a_score': peak_a[1], 'a_prom': peak_a[2],
+                        'b_lag': peak_b[0] * VAR_FRAME_MS,
+                        'b_score': peak_b[1], 'b_prom': peak_b[2],
+                    })
+        w0 += step_ms
+    return observations
+
+
+def _var_cluster_levels(observations, keys, tol=VAR_LEVEL_TOL_MS):
+    """Group observed lags within +-tol into candidate shift levels."""
+    points = []
+    for obs in observations:
+        for key in keys:
+            weight = obs[key + '_prom']
+            if weight > 0.0:
+                points.append((obs[key + '_lag'], weight))
+    points.sort()
+    clusters = []
+    current = []
+    for lag, weight in points:
+        if current and lag - current[-1][0] > tol:
+            clusters.append(current)
+            current = []
+        current.append((lag, weight))
+    if current:
+        clusters.append(current)
+    levels = []
+    for cluster in clusters:
+        total = sum(w for _lag, w in cluster) or 1e-9
+        center = sum(lag * w for lag, w in cluster) / total
+        item = {'center': center, 'weight': total}
+        if levels and item['center'] - levels[-1]['center'] <= tol:
+            prev = levels[-1]
+            weight = prev['weight'] + item['weight']
+            prev['center'] = (prev['center'] * prev['weight'] + item['center'] * item['weight']) / weight
+            prev['weight'] = weight
+        else:
+            levels.append(item)
+    return levels
+
+
+def _var_obs_chain(observations, keys, jump_pen, direction, tol=VAR_LEVEL_TOL_MS):
+    """DP over window observations: monotone piecewise constant shift chain.
+
+    direction=+1 allows the shift to grow over the film (scenes added in the
+    reference), direction=-1 allows it to shrink (scenes removed).
+    """
+    levels = _var_cluster_levels(observations, keys, tol)
+    if direction < 0:
+        levels = levels[::-1]
+    count = len(levels)
+    if count == 0 or not observations:
+        return levels, [], 0.0
+
+    def reward(obs, k):
+        value = 0.0
+        center = levels[k]['center']
+        for key in keys:
+            if abs(obs[key + '_lag'] - center) <= tol:
+                value += obs[key + '_prom']
+        return value
+
+    n = len(observations)
+    neg = -1e18
+    dp = [[neg] * count for _ in range(n)]
+    back = [[-1] * count for _ in range(n)]
+    for k in range(count):
+        dp[0][k] = reward(observations[0], k)
+    for i in range(1, n):
+        pref = [neg] * count
+        pref_k = [0] * count
+        best = neg
+        best_k = 0
+        for k in range(count):
+            if dp[i - 1][k] > best:
+                best = dp[i - 1][k]
+                best_k = k
+            pref[k] = best
+            pref_k[k] = best_k
+        for k in range(count):
+            stay = dp[i - 1][k]
+            jump = (pref[k - 1] - jump_pen) if k > 0 else neg
+            if stay >= jump:
+                dp[i][k] = stay + reward(observations[i], k)
+                back[i][k] = k
+            else:
+                dp[i][k] = jump + reward(observations[i], k)
+                back[i][k] = pref_k[k - 1]
+    last = max(range(count), key=lambda k: dp[n - 1][k])
+    score = dp[n - 1][last]
+    states = [0] * n
+    k = last
+    for i in range(n - 1, -1, -1):
+        states[i] = k
+        k = back[i][k]
+    chain = []
+    prev = None
+    for obs, k in zip(observations, states):
+        if k != prev:
+            chain.append(levels[k]['center'])
+            prev = k
+    return levels, chain, score
+
+
+def _var_cue_dp(cues_ms, levels, reward_fn, jump_pen):
+    """Assign a shift level to every cue (monotone over cue index)."""
+    count = len(levels)
+    n = len(cues_ms)
+    neg = -1e18
+    rewards = [[reward_fn(cues_ms[i], level) for level in levels] for i in range(n)]
+    dp = [[neg] * count for _ in range(n)]
+    back = [[-1] * count for _ in range(n)]
+    for k in range(count):
+        dp[0][k] = rewards[0][k]
+    for i in range(1, n):
+        pref = [neg] * count
+        pref_k = [0] * count
+        best = neg
+        best_k = 0
+        for k in range(count):
+            if dp[i - 1][k] > best:
+                best = dp[i - 1][k]
+                best_k = k
+            pref[k] = best
+            pref_k[k] = best_k
+        for k in range(count):
+            stay = dp[i - 1][k]
+            jump = (pref[k - 1] - jump_pen) if k > 0 else neg
+            if stay >= jump:
+                dp[i][k] = stay + rewards[i][k]
+                back[i][k] = k
+            else:
+                dp[i][k] = jump + rewards[i][k]
+                back[i][k] = pref_k[k - 1]
+    last = max(range(count), key=lambda k: dp[n - 1][k])
+    states = [0] * n
+    k = last
+    for i in range(n - 1, -1, -1):
+        states[i] = k
+        k = back[i][k]
+    return states, dp[n - 1][last]
+
+
+def _var_segments(states, levels, cues_ms):
+    segments = []
+    prev = None
+    for index, k in enumerate(states):
+        if k != prev:
+            segments.append({'index': index, 'time_ms': cues_ms[index][0], 'lag_ms': levels[k]})
+            prev = k
+    return segments
+
+
+def _var_quality(mapped, ref_cues):
+    """Same kind of cue-level quality numbers as the classic sync."""
+    ref_starts = [s for s, _e in ref_cues]
+    ref_merged = _merge_intervals(ref_cues)
+    ref_merged_starts = [interval[0] for interval in ref_merged]
+    ref_duration = _total_duration(ref_merged)
+    target_merged = _merge_intervals(mapped)
+    target_merged_starts = [interval[0] for interval in target_merged]
+    target_duration = _total_duration(target_merged)
+    if ref_duration <= 0 or target_duration <= 0:
+        return None
+    overlap = _overlap_ms(target_merged, ref_merged)
+    overlap_target = overlap / float(target_duration)
+    overlap_reference = overlap / float(ref_duration)
+    mapped_starts = [s for s, _e in mapped]
+    residuals = []
+    for start in mapped_starts:
+        residual = _nearest_residual(start, ref_starts)
+        if residual is not None and residual <= START_TOLERANCE_MS:
+            residuals.append(residual)
+    start_agree_target = len(residuals) / float(len(mapped))
+    residuals.sort()
+    if residuals:
+        median_residual = residuals[len(residuals) // 2]
+    else:
+        median_residual = 9999.0
+    matched_target = sum(
+        1 for s, e in mapped
+        if _overlaps_any(s - MATCH_EXPAND_MS, e + MATCH_EXPAND_MS, ref_merged, ref_merged_starts)
+    ) / float(len(mapped))
+    matched_reference = sum(
+        1 for s, e in ref_cues
+        if _overlaps_any(s - MATCH_EXPAND_MS, e + MATCH_EXPAND_MS, target_merged, target_merged_starts)
+    ) / float(len(ref_cues))
+    score = (0.40 * overlap_target + 0.25 * overlap_reference +
+             0.25 * start_agree_target + 0.10 * matched_reference)
+    return {
+        'score': score, 'overlap_target': overlap_target, 'overlap_reference': overlap_reference,
+        'start_agree_target': start_agree_target, 'matched_target': matched_target,
+        'matched_reference': matched_reference, 'median_residual_ms': median_residual,
+    }
+
+
+def find_variable_sync_srt(target_cues, ref_cues):
+    """Piecewise-constant shift mapping target cues onto a full SRT reference.
+
+    Returns a dict with status 'ok' only when the variable mapping is clearly
+    good and clearly better than any single constant shift.
+    """
+    result = {
+        'status': 'invalid', 'scale': 1.0, 'levels': [], 'states': [], 'segments': [],
+        'cues': len(target_cues), 'reference_cues': len(ref_cues), 'reason': '',
+        'score': 0.0, 'overlap_target': 0.0, 'overlap_reference': 0.0,
+        'median_residual_ms': 9999.0, 'direction': 1, 'shift_min_ms': 0.0,
+        'shift_max_ms': 0.0, 'gain': 0.0, 'observations': 0,
+    }
+    if len(target_cues) < VAR_MIN_CUES or len(ref_cues) < VAR_MIN_CUES:
+        result['reason'] = 'too few cues for variable sync'
+        return result
+    ref_cov = render_audio_coverage(ref_cues, 1.0)
+    ref_starts = render_audio_starts(ref_cues, 1.0)
+    if not ref_cov or not ref_starts:
+        result['reason'] = 'reference too short for variable sync'
+        return result
+    n_cov = len(ref_cov)
+    n_starts = len(ref_starts)
+    pref_cov = _var_prefix_bits(ref_cov, 0.5)
+    pref_starts = _var_prefix_bits(ref_starts, 0.5)
+
+    def reward(cue, lag):
+        s, e = cue
+        a = int(math.floor((s + lag) / float(VAR_FRAME_MS)))
+        b = int(math.ceil((e + lag) / float(VAR_FRAME_MS)))
+        if a < 0:
+            a = 0
+        if b > n_cov:
+            b = n_cov
+        if b <= a:
+            return -1.0
+        coverage = (pref_cov[b] - pref_cov[a]) / float(b - a)
+        half = int(AUDIO_START_HALF_MS) // VAR_FRAME_MS
+        hit = 1.0 if _var_range_sum(pref_starts, a - half - 1, a + half + 2, n_starts) > 0 else 0.0
+        return coverage + 0.35 * hit
+
+    observations = _var_collect_observations(
+        target_cues, _audio_bits(ref_cov, 0.5), _audio_bits(ref_starts, 0.5))
+    result['observations'] = len(observations)
+    if len(observations) < 6:
+        result['reason'] = 'too few windows for variable sync'
+        return result
+
+    best = None
+    for direction in (1, -1):
+        levels_all, chain, _obs_score = _var_obs_chain(
+            observations, ('a', 'b'), VAR_SRT_OBS_JUMP_PEN, direction)
+        levels = []
+        for center in chain:
+            if not levels or abs(center - levels[-1]) > VAR_LEVEL_TOL_MS:
+                levels.append(center)
+        if not levels:
+            continue
+        states, total = _var_cue_dp(target_cues, levels, reward, VAR_SRT_CUE_JUMP_PEN)
+        if best is None or total > best['total']:
+            best = {'direction': direction, 'levels': levels, 'states': states,
+                    'total': total, 'levels_all': levels_all}
+    if best is None:
+        result['reason'] = 'could not compute variable shift'
+        return result
+
+    levels = best['levels']
+    states = best['states']
+    used = sorted(set(levels[k] for k in states))
+    if len(used) < VAR_MIN_SEGMENTS or used[-1] - used[0] < VAR_MIN_RANGE_MS:
+        result['reason'] = 'shift looks constant'
+        return result
+
+    all_levels = sorted(set(
+        [int(round(item['center'])) for item in best['levels_all']] + [int(round(l)) for l in levels]))
+    best_constant = max(sum(reward(cue, lag) for cue in target_cues) for lag in all_levels)
+    gain = best['total'] - best_constant
+    mapped = [(max(0, s + levels[k]), e + levels[k])
+              for (s, e), k in zip(target_cues, states)]
+    quality = _var_quality(mapped, ref_cues)
+    result.update({
+        'direction': best['direction'], 'levels': levels, 'states': states,
+        'segments': _var_segments(states, levels, target_cues),
+        'shift_min_ms': int(round(used[0])), 'shift_max_ms': int(round(used[-1])),
+        'gain': gain,
+    })
+    if quality is not None:
+        result.update(quality)
+    if gain < max(VAR_SRT_MIN_GAIN_ABS, VAR_SRT_MIN_GAIN_PER_CUE * len(target_cues)):
+        result['reason'] = 'variable shift does not improve clearly'
+        return result
+    if (quality is None or quality['score'] < VAR_SRT_MIN_SCORE or
+            quality['overlap_target'] < VAR_SRT_MIN_OVERLAP_TARGET or
+            quality['overlap_reference'] < VAR_SRT_MIN_OVERLAP_REFERENCE or
+            quality['median_residual_ms'] > VAR_SRT_MAX_RESIDUAL_MS):
+        result['reason'] = 'weak match with variable shift'
+        return result
+    result['status'] = 'ok'
+    return result
+
+
+def _variable_details(target_srt, target, reference, tolerance_ms, min_score=None):
+    """Build a sync result dict from find_variable_sync_srt, or None if not clearly better."""
+    if len(target) < VAR_MIN_CUES or len(reference) < VAR_MIN_CUES:
+        return None
+    try:
+        var = find_variable_sync_srt(
+            [(cue['start'], cue['end']) for cue in target],
+            [(cue['start'], cue['end']) for cue in reference])
+    except Exception:
+        return None
+    if not var or var.get('status') != 'ok':
+        return None
+    if min_score is not None and float(var.get('score', 0.0)) < min_score:
+        return None
+    retimed, max_change, extended, trimmed, skipped = retime_cues_variable(
+        target, var['states'], var['levels'])
+    details = {
+        'status': 'synced',
+        'srt': format_srt(retimed),
+        'scale': 1.0,
+        'shift_ms': 0.0,
+        'offset_ms': 0,
+        'max_change_ms': max_change,
+        'score': var.get('score', 0.0),
+        'margin': 0.0,
+        'variable': True,
+        'segments': var.get('segments') or [],
+        'shift_min_ms': var.get('shift_min_ms', 0.0),
+        'shift_max_ms': var.get('shift_max_ms', 0.0),
+        'direction': var.get('direction', 1),
+        'partial_reference': False,
+        'reference_cues': len(reference),
+        'scored_target_count': len(target),
+        'overlap_target': var.get('overlap_target', 0.0),
+        'overlap_reference': var.get('overlap_reference', 0.0),
+        'start_agree_target': var.get('start_agree_target', 0.0),
+        'start_agree_reference': 0.0,
+        'matched_target': var.get('matched_target', 0.0),
+        'matched_reference': var.get('matched_reference', 0.0),
+        'median_residual_ms': var.get('median_residual_ms', 9999.0),
+        'cues': len(target),
+        'duration_extended': extended,
+        'duration_trimmed': trimmed,
+        'duration_skipped': skipped,
+        'reason': '',
+    }
+    if max_change == 0 or (tolerance_ms > 0 and max_change <= tolerance_ms):
+        details['status'] = 'not_needed'
+        details['srt'] = target_srt
+        details['reason'] = 'correction within tolerance'
+    return details
+
+
 def sync_srt(target_srt, reference_srt, tolerance_ms=300, strict=False):
     """Align target_srt to reference_srt.
 
@@ -704,6 +1441,12 @@ def sync_srt(target_srt, reference_srt, tolerance_ms=300, strict=False):
             break
 
     if not candidates:
+        # A full reference that no single shift can match may still match with a
+        # piecewise-constant shift (subtitle made for another cut of the film).
+        if not partial_ref:
+            variable = _variable_details(target_srt, target, reference, tolerance_ms)
+            if variable is not None:
+                return variable
         return fallback
     candidates.sort(key=lambda item: item[0], reverse=True)
     best = candidates[0][1]
@@ -721,17 +1464,10 @@ def sync_srt(target_srt, reference_srt, tolerance_ms=300, strict=False):
     scale = best['scale']
     shift = best['shift']
 
-    retimed = []
-    max_change = 0
-    for cue in target:
-        start = int(round(cue['start'] * scale + shift))
-        end = int(round(cue['end'] * scale + shift))
-        if start < 0:
-            start = 0
-        if end <= start:
-            end = start + 1
-        max_change = max(max_change, abs(start - cue['start']), abs(end - cue['end']))
-        retimed.append({'start': start, 'end': end, 'text': cue.get('text', '')})
+    # Move only the start time; every cue keeps its own duration from the
+    # target. Short lines are then extended to reading speed and a 50 ms gap
+    # is kept between cues (only the end time changes).
+    retimed, max_change, extended, trimmed, skipped = retime_cues(target, scale, shift)
 
     # Keep the source order and text exactly as parsed.
     details = {
@@ -754,8 +1490,23 @@ def sync_srt(target_srt, reference_srt, tolerance_ms=300, strict=False):
         'matched_reference': best['matched_reference'],
         'median_residual_ms': best['median_residual_ms'],
         'cues': len(target),
+        'duration_extended': extended,
+        'duration_trimmed': trimmed,
+        'duration_skipped': skipped,
         'reason': '',
     }
+    # A single shift that barely passes the thresholds can be a compromise
+    # between several steps (another cut of the film). For a full reference
+    # with scale 1.0, try the variable mapping and keep it only if it is
+    # clearly better than the constant fit.
+    if (not partial_ref and abs(scale - 1.0) < 1e-6 and
+            (best['score'] < VAR_TRIGGER_SCORE or
+             best['median_residual_ms'] > VAR_TRIGGER_RESIDUAL_MS)):
+        variable = _variable_details(
+            target_srt, target, reference, tolerance_ms,
+            min_score=float(best['score']) + VAR_IMPROVE_MARGIN)
+        if variable is not None:
+            return variable
     if max_change == 0 or (tolerance_ms > 0 and max_change <= tolerance_ms):
         details['status'] = 'not_needed'
         details['srt'] = target_srt
@@ -763,4 +1514,5 @@ def sync_srt(target_srt, reference_srt, tolerance_ms=300, strict=False):
     return details
 
 
-__all__ = ['parse_srt', 'format_srt', 'sync_srt', 'CANDIDATE_SCALES']
+__all__ = ['parse_srt', 'format_srt', 'sync_srt', 'decode_subtitle_bytes',
+           'find_variable_sync_srt', 'CANDIDATE_SCALES']

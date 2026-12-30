@@ -18,7 +18,7 @@ import threading
 import time
 from urllib.parse import unquote
 
-import requests
+import simple_http as requests
 import xbmc
 import xbmcaddon
 import xbmcgui
@@ -201,12 +201,18 @@ def _read_text(path):
             return ''
     if isinstance(raw, bytes):
         text = None
-        for encoding in ('utf-8-sig', 'cp1250', 'iso-8859-2'):
+        if subtitle_sync is not None:
             try:
-                text = raw.decode(encoding)
-                break
+                text = subtitle_sync.decode_subtitle_bytes(raw)
             except Exception:
                 text = None
+        if text is None:
+            for encoding in ('utf-8-sig', 'cp1250', 'iso-8859-2'):
+                try:
+                    text = raw.decode(encoding)
+                    break
+                except Exception:
+                    text = None
         if text is None:
             text = raw.decode('utf-8', errors='replace')
     else:
@@ -503,12 +509,18 @@ def _download_ref(url):
         if not content or len(content) > 4 * 1024 * 1024 or b'<html' in content[:2048].lower():
             return ''
         text = None
-        for encoding in ('utf-8-sig', 'cp1250', 'iso-8859-2'):
+        if subtitle_sync is not None:
             try:
-                text = content.decode(encoding)
-                break
+                text = subtitle_sync.decode_subtitle_bytes(content)
             except Exception:
                 text = None
+        if text is None:
+            for encoding in ('utf-8-sig', 'cp1250', 'iso-8859-2'):
+                try:
+                    text = content.decode(encoding)
+                    break
+                except Exception:
+                    text = None
         if text is None:
             text = content.decode('utf-8', errors='replace')
         return _repair_mojibake(text).lstrip('\ufeff')
@@ -518,6 +530,17 @@ def _download_ref(url):
 
 def _summary(result, color=False):
     parts = []
+    if result.get('variable'):
+        segments = result.get('segments') or []
+        try:
+            low = float(result.get('shift_min_ms') or 0.0) / 1000.0
+            high = float(result.get('shift_max_ms') or 0.0) / 1000.0
+        except Exception:
+            low = high = 0.0
+        text = '%d steps, %+.2f..%+.2f s' % (len(segments), low, high)
+        if color:
+            return '[B][COLOR yellow]%s[/COLOR][/B]' % text
+        return text
     try:
         scale = float(result.get('scale') or 1.0)
     except Exception:
@@ -538,6 +561,18 @@ def _summary(result, color=False):
         else:
             parts.append('%+.2f s' % seconds)
     return ', '.join(parts)
+
+
+def _variable_log(result):
+    if not result.get('variable'):
+        return ''
+    segments = result.get('segments') or []
+    try:
+        low = float(result.get('shift_min_ms') or 0.0)
+        high = float(result.get('shift_max_ms') or 0.0)
+    except Exception:
+        low = high = 0.0
+    return ' variable=%dsegments shifts=%+.0f..%+.0fms' % (len(segments), low, high)
 
 
 def _cross_srt(path, raw_link, exclude_lang, log_fn):
@@ -579,10 +614,10 @@ def _cross_srt(path, raw_link, exclude_lang, log_fn):
         except Exception as exc:
             _log(log_fn, 'alternative SRT align error: %s' % exc)
             continue
-        _log(log_fn, 'alt lang=%s cues=%d status=%s scale=%.6f shift=%.0fms score=%.3f' % (
+        _log(log_fn, 'alt lang=%s cues=%d status=%s scale=%.6f shift=%.0fms score=%.3f%s' % (
             candidate['lang'], len(ref_cues), result.get('status'),
             float(result.get('scale', 1.0)), float(result.get('shift_ms', 0.0)),
-            float(result.get('score', 0.0))))
+            float(result.get('score', 0.0)), _variable_log(result)))
         if result.get('status') == 'synced':
             try:
                 _write_text(path, result.get('srt') or target_text)
@@ -888,10 +923,10 @@ def _embedded_sync(path, raw_link, log_fn):
             except Exception as exc:
                 _log(log_fn, 'align failed on track %s: %s' % (track_num, exc))
                 continue
-            _log(log_fn, 'track=%s status=%s scale=%.6f shift=%.0fms score=%.3f cues=%s' % (
+            _log(log_fn, 'track=%s status=%s scale=%.6f shift=%.0fms score=%.3f cues=%s%s' % (
                 track_num, result.get('status'), float(result.get('scale', 1.0)),
                 float(result.get('shift_ms', 0.0)), float(result.get('score', 0.0)),
-                result.get('cues', 0)))
+                result.get('cues', 0), _variable_log(result)))
             if result.get('status') == 'synced':
                 try:
                     _write_text(path, result.get('srt') or target_text)
@@ -1031,6 +1066,8 @@ def _live_vfs_worker(track_num, playing_link, path, log_fn):
     def should_update(new_result):
         if applied_result is None:
             return True
+        if new_result.get('variable') or applied_result.get('variable'):
+            return True
         try:
             old_scale = float(applied_result.get('scale') or 1.0)
             old_shift = float(applied_result.get('shift_ms') or 0.0)
@@ -1047,11 +1084,11 @@ def _live_vfs_worker(track_num, playing_link, path, log_fn):
         nonlocal applied_result, status, first_fit_toast
         state = result.get('status')
         _log(log_fn, 'live track=%s ref_cues=%s ref_span=%ds status=%s scale=%.6f '
-                     'shift=%.0fms score=%.3f margin=%.3f part_ref=%s' % (
+                     'shift=%.0fms score=%.3f margin=%.3f part_ref=%s%s' % (
                          track_num, ref_cues, int(ref_span / 1000), state,
                          float(result.get('scale', 1.0)), float(result.get('shift_ms', 0.0)),
                          float(result.get('score', 0.0)), float(result.get('margin', 0.0)),
-                         result.get('partial_reference')))
+                         result.get('partial_reference'), _variable_log(result)))
         if state == 'synced':
             if not should_update(result):
                 return
