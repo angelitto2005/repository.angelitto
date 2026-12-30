@@ -1,4 +1,4 @@
-TMDb Movies VFS (vfs.tmdbm) 0.1.16 - source package
+TMDb Movies VFS (vfs.tmdbm) 0.1.17 - source package
 
 This archive contains the complete source used to build all five release
 binaries: vfs.tmdbm.dll for Windows x86_64, libvfs.tmdbm.so for Android
@@ -8,7 +8,7 @@ identical for all builds; only the toolchain, ABI and output file differ. The
 repository publishes them as separate per-platform zips (see Packaging below).
 
 Contents
-- src/                     add-on entry point and Usenet engine (C++17)
+- src/                     add-on entry point and Usenet engine (C++17; AES-CBC for encrypted 7z/RAR plans)
 - vendor/mbedtls/          mbedTLS 3.6.2, used under GPL-2.0-or-later
 - vendor/xbmc/             Kodi 21.3-Omega source snapshot (GPL-2.0-or-later)
 - tools/                   test harnesses and diagnostics

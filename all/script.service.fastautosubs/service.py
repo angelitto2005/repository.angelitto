@@ -551,9 +551,17 @@ class AutoSubsPlayer(xbmc.Player):
                     current_subs_count = 0
 
                 if current_subs_count > initial_subs_count:
-                    log("Subtitrare noua detectata! Reluam filmul.")
-                    self.setSubtitleStream(current_subs_count - 1)
-                    xbmc.executebuiltin('ShowSubtitles')
+                    new_index = current_subs_count - 1
+                    # The subtitle add-on usually selects its own subtitle right
+                    # after adding it. Switching again would reload the subtitle
+                    # stream a second time (visible hiccup, extra seeks).
+                    cur_idx, sub_enabled = self._current_subtitle_state()
+                    if cur_idx == new_index and sub_enabled:
+                        log("Subtitrare noua detectata si deja activa (index %d). Continui redarea." % new_index)
+                    else:
+                        log("Subtitrare noua detectata! O activez (index %d) si continui redarea." % new_index)
+                        self.setSubtitleStream(new_index)
+                        xbmc.executebuiltin('ShowSubtitles')
                     break
             
             # 5. Reluam redarea (scoatem pauza daca inca e activa)

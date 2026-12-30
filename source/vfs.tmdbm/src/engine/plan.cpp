@@ -150,6 +150,24 @@ Plan Plan::Parse(const std::string& text)
       plan.hole_consecutive = static_cast<int>(Number(fields[1], line_number, "holeconsecutive"));
     else if (kind == "cacert")
       plan.cacert = Rest(line, 6);
+    else if (kind == "crypto")
+    {
+      if (fields.size() < 4)
+        throw PlanError("line " + std::to_string(line_number) + ": crypto needs 3 values");
+      plan.crypto_shift = Number(fields[1], line_number, "crypto shift");
+      if (plan.crypto_shift < 0)
+        throw PlanError("line " + std::to_string(line_number) + ": negative crypto shift");
+      const std::string key = Decoded(fields[2], line_number, "crypto key");
+      const std::string iv = Decoded(fields[3], line_number, "crypto iv");
+      plan.crypto_key.assign(key.begin(), key.end());
+      plan.crypto_iv.assign(iv.begin(), iv.end());
+      if (plan.crypto_key.size() != 16 && plan.crypto_key.size() != 24 &&
+          plan.crypto_key.size() != 32)
+        throw PlanError("line " + std::to_string(line_number) + ": crypto key must be 16, 24 or 32 bytes");
+      if (plan.crypto_iv.size() != 16)
+        throw PlanError("line " + std::to_string(line_number) + ": crypto iv must be 16 bytes");
+      plan.crypto = true;
+    }
     else if (kind == "server")
     {
       if (fields.size() < 8)
@@ -220,13 +238,25 @@ Plan Plan::Parse(const std::string& text)
     part.media_start = total;
     total += part.length;
   }
-  if (plan.length <= 0)
-    plan.length = total;
-  else if (plan.length != total)
+  plan.extent = total;
+  if (plan.crypto)
   {
-    Log(LogLevel::Warning, "plan length %lld does not match the parts (%lld), using the parts",
-        static_cast<long long>(plan.length), static_cast<long long>(total));
-    plan.length = total;
+    // length is the plaintext size, the parts are the ciphertext folder.
+    if (plan.length <= 0)
+      throw PlanError("this encrypted plan has no length");
+    if (plan.crypto_shift + plan.length > plan.extent)
+      throw PlanError("this encrypted plan is shorter than its shift and length");
+  }
+  else
+  {
+    if (plan.length <= 0)
+      plan.length = total;
+    else if (plan.length != total)
+    {
+      Log(LogLevel::Warning, "plan length %lld does not match the parts (%lld), using the parts",
+          static_cast<long long>(plan.length), static_cast<long long>(total));
+      plan.length = total;
+    }
   }
   if (plan.length <= 0)
     throw PlanError("this plan has no length");

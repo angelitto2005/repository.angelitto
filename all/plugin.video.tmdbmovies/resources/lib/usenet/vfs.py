@@ -25,7 +25,8 @@ ADDON_ID = 'vfs.tmdbm'
 SCHEME = 'tmdbm'
 FOLDER = 'usenet-vfs/'
 KEEP_SECONDS = 12 * 3600
-PLAN_VERSION = 16
+PLAN_VERSION = 17
+MIN_CRYPTO_VERSION = (0, 1, 17)
 
 
 def enabled():
@@ -38,6 +39,29 @@ def available():
         return bool(xbmc.getCondVisibility('System.AddonIsEnabled(%s)' % ADDON_ID))
     except Exception:
         return False
+
+
+def supports_crypto():
+    """True when the installed vfs.tmdbm can decrypt AES archives itself."""
+    try:
+        import xbmcaddon
+        version = xbmcaddon.Addon(ADDON_ID).getAddonInfo('version') or ''
+    except Exception:
+        return False
+    parts = []
+    for piece in str(version).replace('-', '.').replace('+', '.').split('.'):
+        digits = ''
+        for ch in piece:
+            if ch.isdigit():
+                digits += ch
+            else:
+                break
+        if not digits:
+            break
+        parts.append(int(digits))
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts[:3]) >= MIN_CRYPTO_VERSION
 
 
 def _folder():
@@ -95,6 +119,12 @@ def _plan_text(session, info, providers, digest=''):
              'holefilling ' + ('1' if session.hole_filling else '0'),
              'holepercent ' + ('%g' % session.hole_percent),
              'holeconsecutive ' + str(int(session.hole_consecutive))])
+    crypto = getattr(session, 'crypto', None)
+    if crypto and crypto.get('key') and crypto.get('iv'):
+        lines.append('crypto %d %s %s' % (
+            int(crypto.get('shift') or 0),
+            base64.b64encode(bytes(crypto['key'])).decode('ascii'),
+            base64.b64encode(bytes(crypto['iv'])).decode('ascii')))
     for provider in providers:
         lines.append('server %s %d %d %d %d %s %s %s' % (
             provider.get('host') or '',
@@ -341,8 +371,9 @@ def prepare_stream(nzb_url, season=None, episode=None, alt_season=None, alt_epis
             known = config.seven_layout(config.nzb_data_key(data))
         except Exception:
             known = {}
-        if known.get('crypto'):
-            # Native add-on cannot peel AES: skip the plan prepare.
+        crypto_vfs = supports_crypto()
+        if known.get('crypto') and not crypto_vfs:
+            # Older native add-on cannot peel AES: skip the plan prepare.
             engine._log('encrypted 7z %s known from an earlier open - the local server opens it'
                         % (known.get('name') or token))
             return '', 'this 7z release is encrypted - playing it through the local server', True
@@ -376,7 +407,7 @@ def prepare_stream(nzb_url, season=None, episode=None, alt_season=None, alt_epis
             config.remember_release(key, session.pack, played=activate)
         except Exception:
             pass
-        if session.crypto:
+        if session.crypto and not crypto_vfs:
             # The native add-on cannot peel AES: the local server can.
             return '', 'this 7z release is encrypted - playing it through the local server', True
         if getattr(session, 'subtitles', None):

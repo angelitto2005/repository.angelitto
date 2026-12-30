@@ -43,6 +43,14 @@ struct Plan
   std::string name;
   std::string container = "mkv";
   int64_t length = 0;
+  // Encrypted archive (7z AES or RAR AES): the parts hold the ciphertext folder,
+  // length is the plaintext video size. Plaintext byte p sits at storage offset
+  // crypto_shift + p and is AES-CBC encrypted with crypto_key / crypto_iv.
+  bool crypto = false;
+  int64_t crypto_shift = 0;
+  std::vector<uint8_t> crypto_key;
+  std::vector<uint8_t> crypto_iv;
+  int64_t extent = 0;  // storage bytes covered by the parts (ciphertext when crypto)
   int timeout = 20;
   int64_t prefetch = 12 * 1024 * 1024;
   int64_t cache = 36 * 1024 * 1024;

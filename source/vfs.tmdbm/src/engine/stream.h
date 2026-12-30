@@ -37,6 +37,8 @@ struct StreamStats
   int64_t bytes = 0;
   int64_t side_bytes = 0;
   int64_t side_reads = 0;
+  int64_t side_articles = 0;
+  int64_t side_decoded_bytes = 0;
   double article_seconds = 0;
   std::map<std::string, ProviderStat> providers;
   int64_t cancellations = 0;

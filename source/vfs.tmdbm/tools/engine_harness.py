@@ -853,6 +853,104 @@ def test_mkv_cues_warm():
         server.server_close()
 
 
+def aes_cbc_encrypt(data, key, iv):
+    result = subprocess.run(
+        ['openssl', 'enc', '-aes-%d-cbc' % (len(key) * 8), '-K', key.hex(),
+         '-iv', iv.hex(), '-nopad'],
+        input=data, capture_output=True)
+    if result.returncode != 0:
+        raise RuntimeError('openssl failed: %s' % result.stderr.decode('utf-8', 'replace'))
+    return result.stdout
+
+
+def crypto_plan(server_port, ids, total, length, shift, key, iv, part_size=SEG):
+    lines = ['tmdbm-plan 1', 'token test', 'name fake.mkv', 'container mkv',
+             'length %d' % length, 'timeout 5', 'prefetch %d' % (256 * 1024),
+             'cache %d' % (8 * 1024 * 1024), 'pipeline 2', 'workers 4', 'holefilling 1',
+             'holepercent 2', 'holeconsecutive 4',
+             'crypto %d %s %s' % (shift, base64.b64encode(key).decode('ascii'),
+                                  base64.b64encode(iv).decode('ascii')),
+             'server 127.0.0.1 %d 0 4 0 %s %s %s'
+             % (server_port, b64('u'), b64('p'), b64('fake')),
+             'part 0 0 %d %d' % (total, part_size)]
+    lines.extend('a 0 %s' % mid for mid in ids)
+    return '\n'.join(lines) + '\n'
+
+
+def crypto_articles(prefix, data, count):
+    articles = {}
+    ids = []
+    for index in range(count):
+        mid = '%s%04d@fake' % (prefix, index)
+        ids.append(mid)
+        chunk = data[index * SEG:(index + 1) * SEG]
+        articles[mid] = yenc_article(chunk, index * SEG, len(data))
+    return articles, ids
+
+
+def test_crypto():
+    print('native, encrypted archive (AES-CBC, 7z and RAR layout)')
+    count = 8
+    shift = 37
+    plain_len = count * SEG - shift - 5
+    key = bytes((index * 7 + 3) & 0xFF for index in range(32))
+    iv = bytes((index * 11 + 5) & 0xFF for index in range(16))
+    plain = bytes((index * 13 + 7) & 0xFF for index in range(plain_len))
+    folder = bytes((index * 5 + 1) & 0xFF for index in range(shift)) + plain
+    folder += b'\x00' * ((-len(folder)) % 16)
+    cipher = aes_cbc_encrypt(folder, key, iv)
+    assert len(cipher) == count * SEG, len(cipher)
+    articles, ids = crypto_articles('c', cipher, count)
+    server = FakeNntp(articles)
+    serve(server)
+    try:
+        plan = crypto_plan(server.server_address[1], ids, len(cipher), plain_len, shift, key, iv)
+        result, found = run_plan(plan, offset=0, length=plain_len)
+        check('crypto exit', result.returncode == 0, result.stderr[-400:])
+        check('crypto full bytes', found == plain, 'len %d vs %d' % (len(found), len(plain)))
+        offset = 2 * SEG + 12345
+        wanted = plain[offset:offset + 100000]
+        result, found = run_plan(plan, offset=offset, length=len(wanted), chunk=7777)
+        check('crypto unaligned seek exit', result.returncode == 0, result.stderr[-400:])
+        check('crypto unaligned seek bytes', found == wanted,
+              'len %d vs %d' % (len(found), len(wanted)))
+        side_offset = 6 * SEG + 5
+        side_len = 40000
+        wanted_side = plain[side_offset:side_offset + side_len]
+        result, found, side = run_plan(plan, offset=0, length=2 * SEG,
+                                       side_offset=side_offset, side_length=side_len,
+                                       want_side=True)
+        check('crypto side exit', result.returncode == 0, result.stderr[-400:])
+        check('crypto side bytes', side == wanted_side,
+              'len %d vs %d' % (len(side), len(wanted_side)))
+        check('crypto main bytes', found == plain[:2 * SEG])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    # RAR4 style: AES-128 key, no shift, whole blocks.
+    key16 = key[:16]
+    body = plain[:count * SEG]
+    body += b'\x00' * ((-len(body)) % 16)
+    cipher2 = aes_cbc_encrypt(body, key16, iv)
+    articles2, ids2 = crypto_articles('d', cipher2, count)
+    server2 = FakeNntp(articles2)
+    serve(server2)
+    try:
+        plan2 = crypto_plan(server2.server_address[1], ids2, len(cipher2), len(body), 0, key16, iv)
+        result, found = run_plan(plan2, offset=0, length=len(body))
+        check('rar aes128 exit', result.returncode == 0, result.stderr[-400:])
+        check('rar aes128 bytes', found == body, 'len %d vs %d' % (len(found), len(body)))
+        offset = 5 * SEG + 3
+        wanted = body[offset:offset + 200000]
+        result, found = run_plan(plan2, offset=offset, length=len(wanted), chunk=65536)
+        check('rar aes128 seek bytes', found == wanted,
+              'len %d vs %d' % (len(found), len(wanted)))
+    finally:
+        server2.shutdown()
+        server2.server_close()
+
+
 def main():
     if not os.path.exists(EXE):
         raise SystemExit('build the project first: %s is missing' % EXE)
@@ -871,6 +969,7 @@ def main():
     test_progressive()
     test_multipart_unknown_size()
     test_mkv_cues_warm()
+    test_crypto()
     test_silent_provider()
     test_pipeline_one()
     test_tls()

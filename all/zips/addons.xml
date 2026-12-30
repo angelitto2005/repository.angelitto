@@ -107,7 +107,7 @@
 		<fanart>fanart.jpg</fanart>
     </assets>
   </extension>
-</addon><addon id="plugin.video.tmdbmovies" version="1.1.406" name="[B][COLOR FF00CED1]TMDb [/COLOR][COLOR FFCCCCFF]Movies[/COLOR][/B]" provider-name="[B][COLOR FF6AFB92]Angelitto[/COLOR][/B]">
+</addon><addon id="plugin.video.tmdbmovies" version="1.1.407" name="[B][COLOR FF00CED1]TMDb [/COLOR][COLOR FFCCCCFF]Movies[/COLOR][/B]" provider-name="[B][COLOR FF6AFB92]Angelitto[/COLOR][/B]">
     <requires>
         <import addon="xbmc.python" version="3.0.0" />
         <import addon="script.module.requests" version="2.22.0" />
@@ -779,7 +779,7 @@
         <description lang="en">[B][COLOR FF009900]Provides sequential torrent downloading for online streaming video and other media over HTTP.[/COLOR][/B]</description>
         <email>anteo@academ.org</email>
     </extension>
-</addon><addon id="script.service.fastautosubs" version="1.0.24" name="[B][COLOR FF00BFFF]Fast AutoSubs[/COLOR][/B]" provider-name="[B][COLOR FF6AFB92]Angelitto[/COLOR][/B]">
+</addon><addon id="script.service.fastautosubs" version="1.0.25" name="[B][COLOR FF00BFFF]Fast AutoSubs[/COLOR][/B]" provider-name="[B][COLOR FF6AFB92]Angelitto[/COLOR][/B]">
     <requires>
         <import addon="xbmc.python" version="3.0.0" />
         <import addon="script.module.requests" version="2.22.0" />
@@ -1085,7 +1085,7 @@ Cod refactorizat pentru a se alinia cu actualizarile sitului
             <icon>icon.png</icon>
         </assets>
     </extension>
-</addon><addon id="vfs.tmdbm" version="0.1.16" name="[B][COLOR FF00CED1]TMDb [/COLOR][COLOR FFCCCCFF]Movies[/COLOR][/B] [B][COLOR FFF70D1A]VFS[/COLOR][/B]" provider-name="[B][COLOR FF6AFB92]Angelitto[/COLOR][/B]">
+</addon><addon id="vfs.tmdbm" version="0.1.17" name="[B][COLOR FF00CED1]TMDb [/COLOR][COLOR FFCCCCFF]Movies[/COLOR][/B] [B][COLOR FFF70D1A]VFS[/COLOR][/B]" provider-name="[B][COLOR FF6AFB92]Angelitto[/COLOR][/B]">
   <requires>
     <import addon="kodi.binary.global.main" minversion="2.0.0" version="2.0.2" />
     <import addon="kodi.binary.global.general" minversion="1.0.4" version="1.0.5" />
@@ -1103,8 +1103,8 @@ Cod refactorizat pentru a se alinia cu actualizarile sitului
     <assets>
       <icon>icon.png</icon>
     </assets>
-  <path>vfs.tmdbm+android-aarch64/vfs.tmdbm-0.1.16.zip</path></extension>
-</addon><addon id="vfs.tmdbm" version="0.1.16" name="[B][COLOR FF00CED1]TMDb [/COLOR][COLOR FFCCCCFF]Movies[/COLOR][/B] [B][COLOR FFF70D1A]VFS[/COLOR][/B]" provider-name="[B][COLOR FF6AFB92]Angelitto[/COLOR][/B]">
+  <path>vfs.tmdbm+android-aarch64/vfs.tmdbm-0.1.17.zip</path></extension>
+</addon><addon id="vfs.tmdbm" version="0.1.17" name="[B][COLOR FF00CED1]TMDb [/COLOR][COLOR FFCCCCFF]Movies[/COLOR][/B] [B][COLOR FFF70D1A]VFS[/COLOR][/B]" provider-name="[B][COLOR FF6AFB92]Angelitto[/COLOR][/B]">
   <requires>
     <import addon="kodi.binary.global.main" minversion="2.0.0" version="2.0.2" />
     <import addon="kodi.binary.global.general" minversion="1.0.4" version="1.0.5" />
@@ -1122,8 +1122,8 @@ Cod refactorizat pentru a se alinia cu actualizarile sitului
     <assets>
       <icon>icon.png</icon>
     </assets>
-  <path>vfs.tmdbm+android-armv7/vfs.tmdbm-0.1.16.zip</path></extension>
-</addon><addon id="vfs.tmdbm" version="0.1.16" name="[B][COLOR FF00CED1]TMDb [/COLOR][COLOR FFCCCCFF]Movies[/COLOR][/B] [B][COLOR FFF70D1A]VFS[/COLOR][/B]" provider-name="[B][COLOR FF6AFB92]Angelitto[/COLOR][/B]">
+  <path>vfs.tmdbm+android-armv7/vfs.tmdbm-0.1.17.zip</path></extension>
+</addon><addon id="vfs.tmdbm" version="0.1.17" name="[B][COLOR FF00CED1]TMDb [/COLOR][COLOR FFCCCCFF]Movies[/COLOR][/B] [B][COLOR FFF70D1A]VFS[/COLOR][/B]" provider-name="[B][COLOR FF6AFB92]Angelitto[/COLOR][/B]">
   <requires>
     <import addon="kodi.binary.global.main" minversion="2.0.0" version="2.0.2" />
     <import addon="kodi.binary.global.general" minversion="1.0.4" version="1.0.5" />
@@ -1141,8 +1141,8 @@ Cod refactorizat pentru a se alinia cu actualizarile sitului
     <assets>
       <icon>icon.png</icon>
     </assets>
-  <path>vfs.tmdbm+windows-x86_64/vfs.tmdbm-0.1.16.zip</path></extension>
-</addon><addon id="vfs.tmdbm" version="0.1.16" name="[B][COLOR FF00CED1]TMDb [/COLOR][COLOR FFCCCCFF]Movies[/COLOR][/B] [B][COLOR FFF70D1A]VFS[/COLOR][/B]" provider-name="[B][COLOR FF6AFB92]Angelitto[/COLOR][/B]">
+  <path>vfs.tmdbm+windows-x86_64/vfs.tmdbm-0.1.17.zip</path></extension>
+</addon><addon id="vfs.tmdbm" version="0.1.17" name="[B][COLOR FF00CED1]TMDb [/COLOR][COLOR FFCCCCFF]Movies[/COLOR][/B] [B][COLOR FFF70D1A]VFS[/COLOR][/B]" provider-name="[B][COLOR FF6AFB92]Angelitto[/COLOR][/B]">
   <requires>
     <import addon="kodi.binary.global.main" minversion="2.0.0" version="2.0.2" />
     <import addon="kodi.binary.global.general" minversion="1.0.4" version="1.0.5" />
@@ -1160,8 +1160,8 @@ Cod refactorizat pentru a se alinia cu actualizarile sitului
     <assets>
       <icon>icon.png</icon>
     </assets>
-  <path>vfs.tmdbm+linux-aarch64/vfs.tmdbm-0.1.16.zip</path></extension>
-</addon><addon id="vfs.tmdbm" version="0.1.16" name="[B][COLOR FF00CED1]TMDb [/COLOR][COLOR FFCCCCFF]Movies[/COLOR][/B] [B][COLOR FFF70D1A]VFS[/COLOR][/B]" provider-name="[B][COLOR FF6AFB92]Angelitto[/COLOR][/B]">
+  <path>vfs.tmdbm+linux-aarch64/vfs.tmdbm-0.1.17.zip</path></extension>
+</addon><addon id="vfs.tmdbm" version="0.1.17" name="[B][COLOR FF00CED1]TMDb [/COLOR][COLOR FFCCCCFF]Movies[/COLOR][/B] [B][COLOR FFF70D1A]VFS[/COLOR][/B]" provider-name="[B][COLOR FF6AFB92]Angelitto[/COLOR][/B]">
   <requires>
     <import addon="kodi.binary.global.main" minversion="2.0.0" version="2.0.2" />
     <import addon="kodi.binary.global.general" minversion="1.0.4" version="1.0.5" />
@@ -1179,5 +1179,5 @@ Cod refactorizat pentru a se alinia cu actualizarile sitului
     <assets>
       <icon>icon.png</icon>
     </assets>
-  <path>vfs.tmdbm+linux/vfs.tmdbm-0.1.16.zip</path></extension>
+  <path>vfs.tmdbm+linux/vfs.tmdbm-0.1.17.zip</path></extension>
 </addon></addons>

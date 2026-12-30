@@ -5,6 +5,8 @@
 #include "transport.h"
 #include "yenc.h"
 
+#include <mbedtls/aes.h>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -802,7 +804,7 @@ public:
       Log(LogLevel::Info, "cache keeps %d head and %d tail article(s)", head_keep_,
           tail_keep_);
     }
-    ScheduleAhead(0, 0, Lookahead(0, plan_->length));
+    ScheduleAhead(0, 0, Lookahead(0, plan_->extent));
     return true;
   }
 
@@ -867,6 +869,8 @@ public:
       return 0;
     if (!lead)
       return SideRead(offset, dest, size);
+    if (plan_->crypto)
+      return CryptoRead(offset, dest, size);
 
     const bool tail_read =
         plan_->length > 2 * kIndexTailBytes && offset >= plan_->length - kIndexTailBytes;
@@ -904,13 +908,131 @@ public:
 
   int64_t SideRead(int64_t offset, uint8_t* dest, size_t size)
   {
-    const int64_t got = ReadRange(offset, dest, size, true);
+    const int64_t got = plan_->crypto ? CryptoReadRange(offset, dest, size, true)
+                                      : ReadRange(offset, dest, size, true);
     if (got > 0)
     {
       side_bytes_.fetch_add(got);
       side_reads_.fetch_add(1);
     }
     return got;
+  }
+
+  // AES-CBC decrypt whole 16-byte blocks; the caller keeps the alignment.
+  void DecryptCbc(const uint8_t* in, size_t length, uint8_t* out) const
+  {
+    mbedtls_aes_context aes;
+    mbedtls_aes_init(&aes);
+    unsigned char iv[16];
+    std::memcpy(iv, plan_->crypto_iv.data(), 16);
+    const int bits = static_cast<int>(plan_->crypto_key.size() * 8);
+    if (mbedtls_aes_setkey_dec(&aes, plan_->crypto_key.data(), bits) == 0)
+      mbedtls_aes_crypt_cbc(&aes, MBEDTLS_AES_DECRYPT, length, iv, in, out);
+    else
+      std::memset(out, 0, length);
+    mbedtls_aes_free(&aes);
+  }
+
+  int64_t PlainOf(int64_t storage) const
+  {
+    return plan_->crypto ? storage - plan_->crypto_shift : storage;
+  }
+
+  // Plaintext read of an encrypted archive: plaintext byte p is stored at
+  // crypto_shift + p, AES-CBC with the previous cipher block as IV (iv0 for
+  // the first block). Reads one block before the wanted range so unaligned
+  // Kodi reads decrypt correctly.
+  int64_t CryptoRead(int64_t offset, uint8_t* dest, size_t size)
+  {
+    const int64_t limit = plan_->length;
+    const size_t want = static_cast<size_t>(
+        std::min<int64_t>(static_cast<int64_t>(size), limit - offset));
+    if (want == 0)
+      return 0;
+    const bool tail_read =
+        limit > 2 * kIndexTailBytes && offset >= limit - kIndexTailBytes;
+    const int64_t previous = last_read_.load();
+    const bool tail_probe = tail_read && previous >= 0 && previous < kIndexTailBytes &&
+                            !tail_probe_done_.load();
+    bool seek = false;
+    if (!tail_probe && previous >= 0 && std::llabs(offset - previous) > kSeekLogBytes)
+      seek = true;
+    if (!tail_probe)
+    {
+      if (tail_read)
+        tail_probe_done_.store(true);
+      last_read_.store(offset);
+    }
+    const int64_t storage = plan_->crypto_shift + offset;
+    if (seek)
+    {
+      Log(LogLevel::Info, "read jump to %.2f GB (%.0f MB from the previous read)",
+          offset / 1073741824.0, (offset - previous) / 1048576.0);
+      OnSeek(storage);
+      seek_started_ = Now();
+      seek_pending_.store(true);
+    }
+    read_offset_.store(storage);
+    if (!tail_probe)
+      NotifyPosition(offset, seek);
+    const int64_t got = CryptoReadRange(offset, dest, want, false, tail_read);
+    if (got > 0)
+      read_bytes_.fetch_add(got);
+    return got;
+  }
+
+  int64_t CryptoReadRange(int64_t offset, uint8_t* dest, size_t size, bool side,
+                          bool index_tail = false)
+  {
+    if (size == 0)
+      return 0;
+    const int64_t limit = plan_->length;
+    if (offset < 0 || offset >= limit)
+      return 0;
+    const size_t take = static_cast<size_t>(
+        std::min<int64_t>(static_cast<int64_t>(size), limit - offset));
+    if (take == 0)
+      return 0;
+    const int64_t position = plan_->crypto_shift + offset;
+    const int64_t block = position / 16;
+    const int64_t lead = position % 16;
+    const size_t need = static_cast<size_t>(lead) + take;
+    const size_t padded = (need + 15) / 16 * 16;
+    const int64_t storage_start = block > 0 ? 16 * (block - 1) : 0;
+    size_t storage_size = padded + (block > 0 ? 16 : 0);
+    if (storage_start < 0 || storage_start >= plan_->extent)
+      return 0;
+    if (storage_start + static_cast<int64_t>(storage_size) > plan_->extent)
+    {
+      const int64_t room = plan_->extent - storage_start;
+      storage_size = static_cast<size_t>(room - room % 16);
+    }
+    if (storage_size < 16)
+      return 0;
+    std::vector<uint8_t> cipher(storage_size);
+    size_t filled = 0;
+    while (filled < storage_size)
+    {
+      // ReadRange can return a partial article while it is still streaming:
+      // keep reading so the CBC window is always complete.
+      const int64_t got = ReadRange(storage_start + static_cast<int64_t>(filled),
+                                    cipher.data() + filled, storage_size - filled, side,
+                                    index_tail);
+      if (got <= 0)
+        break;
+      filled += static_cast<size_t>(got);
+    }
+    if (filled < 16)
+      return 0;
+    const size_t usable = filled - filled % 16;
+    std::vector<uint8_t> plain(usable);
+    DecryptCbc(cipher.data(), usable, plain.data());
+    const size_t skip = static_cast<size_t>(block > 0 ? 16 + lead : lead);
+    if (skip >= plain.size())
+      return 0;
+    const size_t avail = std::min(take, plain.size() - skip);
+    std::memcpy(dest, plain.data() + skip, avail);
+    return static_cast<int64_t>(avail);
   }
 
   StreamStats Stats() const
@@ -922,6 +1044,8 @@ public:
     stats.bytes = bytes_decoded_;
     stats.side_bytes = side_bytes_.load();
     stats.side_reads = side_reads_.load();
+    stats.side_articles = side_articles_;
+    stats.side_decoded_bytes = side_decoded_bytes_;
     stats.article_seconds = article_seconds_;
     stats.providers = provider_stats_;
     stats.cancellations = cancellations_;
@@ -959,7 +1083,8 @@ public:
     if (cues_offset_ > 0 && !plan_->parts.empty())
     {
       int64_t local = 0;
-      const int part_index = Locate(cues_offset_, local);
+      const int64_t storage = plan_->crypto ? plan_->crypto_shift + cues_offset_ : cues_offset_;
+      const int part_index = Locate(storage, local);
       if (part_index >= 0)
       {
         const PlanPart& part = plan_->parts[part_index];
@@ -2251,6 +2376,11 @@ private:
     slot.warm = false;
     missing_run_ = 0;
     bytes_decoded_ += slot.bytes;
+    if (job.side)
+    {
+      ++side_articles_;
+      side_decoded_bytes_ += slot.bytes;
+    }
     if (!stored_keys_.insert(job.key).second)
       ++refetches_;
     lru_.push_front(job.key);
@@ -2569,8 +2699,13 @@ private:
     ++evictions_;
   }
 
+  // Side reads (subtitle extraction, autosync, chapter pictures) must never
+  // push the player's own articles out of the cache: their articles are always
+  // evicted first, even when they sit inside the read-ahead window. The player
+  // fetches them again by itself if it needs them.
   bool EvictSideLocked(int64_t read)
   {
+    (void)read;
     for (auto entry = lru_.end(); entry != lru_.begin();)
     {
       --entry;
@@ -2580,9 +2715,6 @@ private:
       const auto found = slots_.find(key);
       if (found == slots_.end() || found->second.state != Slot::State::Ready ||
           !found->second.side_only)
-        continue;
-      const int64_t start = SlotStart(key);
-      if (start < read + kHardPrefetchBytes && start + found->second.bytes > read)
         continue;
       EvictSlotLocked(found);
       return true;
@@ -2867,14 +2999,37 @@ private:
     for (int index = begin; index < end; ++index)
     {
       const uint64_t key = MakeKey(part_index, index);
-      if (slots_.find(key) != slots_.end())
-        continue;
       int64_t offset =
           part_size > 0 ? part.media_start + static_cast<int64_t>(index) * part_size - part.skip
                         : part.media_start;
       if (offset < 0)
         offset = 0;
-      EnqueueLocked(key, offset > read ? offset - read : 0);
+      const int64_t distance = offset > read ? offset - read : 0;
+      auto existing = slots_.find(key);
+      if (existing != slots_.end())
+      {
+        // A side read (autosync) may have queued or fetched an article the
+        // player's read-ahead window needs: the player takes it over, so it is
+        // fetched now (not at the side queue) and no longer evicted first.
+        Slot& slot = existing->second;
+        if (slot.side_only)
+        {
+          if (slot.state == Slot::State::Queued && !slot.urgent && !slot.warm)
+          {
+            queue_.erase({slot.queue_distance, key});
+            slot.side_only = false;
+            slot.queue_distance = distance;
+            queue_.insert({distance, key});
+            queued = true;
+          }
+          else if (slot.state == Slot::State::Ready || slot.state == Slot::State::Fetching)
+          {
+            slot.side_only = false;
+          }
+        }
+        continue;
+      }
+      EnqueueLocked(key, distance);
       queued = true;
     }
     if (queued)
@@ -2987,8 +3142,9 @@ private:
   void ScheduleCuesLocked(int64_t cues)
   {
     cues_pending_ = false;
+    const int64_t storage = plan_->crypto ? plan_->crypto_shift + cues : cues;
     int64_t local = 0;
-    const int part_index = Locate(cues, local);
+    const int part_index = Locate(storage, local);
     if (part_index < 0)
       return;
     const PlanPart& part = plan_->parts[part_index];
@@ -3001,7 +3157,7 @@ private:
         EnqueueWarmLocked(MakeKey(part_index, 0));
       return;
     }
-    const int64_t volume_position = part.skip + (cues - part.media_start);
+    const int64_t volume_position = part.skip + (storage - part.media_start);
     const int64_t index = volume_position / part_size;
     if (index < 0 || index >= static_cast<int64_t>(part.articles.size()))
       return;
@@ -3029,6 +3185,8 @@ private:
 
   void MaybeDiscoverCuesLocked()
   {
+    if (plan_->crypto)
+      return;  // the head article is ciphertext, there is no MKV index to read there
     if (cues_offset_ >= 0 || cues_parse_done_ || !IsMkvPlan() || head_key_ == UINT64_MAX)
       return;
     const auto found = slots_.find(head_key_);
@@ -3220,7 +3378,7 @@ private:
   {
     size_t done = 0;
     int64_t position = offset;
-    while (done < size && position < plan_->length)
+    while (done < size && position < plan_->extent)
     {
       int64_t local = 0;
       const int part_index = Locate(position, local);
@@ -3228,7 +3386,7 @@ private:
         break;
       const PlanPart& part = plan_->parts[part_index];
       const int64_t end_of_part = part.media_start + part.length;
-      const int64_t remaining = std::min(plan_->length - position, end_of_part - position);
+      const int64_t remaining = std::min(plan_->extent - position, end_of_part - position);
       const int64_t room = std::min<int64_t>(static_cast<int64_t>(size - done), remaining);
       if (room <= 0)
       {
@@ -3294,8 +3452,8 @@ private:
         Log(LogLevel::Info, "first byte after %.1f s", centiseconds / 100.0);
       }
       if (!side && seek_pending_.exchange(false))
-        Log(LogLevel::Info, "seek to %.2f GB: first byte in %.1f s", offset / 1073741824.0,
-            Now() - seek_started_);
+        Log(LogLevel::Info, "seek to %.2f GB: first byte in %.1f s",
+            PlainOf(offset) / 1073741824.0, Now() - seek_started_);
       done += take;
       position += take;
       if (!side)
@@ -3534,12 +3692,14 @@ private:
     Log(LogLevel::Info,
         "stream stats: %.1f MB served in %.1f s (%.1f MB/s), first byte %.1f s, %lld waits "
         "%.1f s (max %.1f s), %lld evictions, %lld refetches, %lld cache hits, decode %.1f "
-        "ms/article, %lld extra reads %.1f MB, cache %.0f MB, %lld seek cancels, %lld hedges",
+        "ms/article, %lld extra reads %.1f MB, side-fetched %lld articles %.1f MB, "
+        "cache %.0f MB, %lld seek cancels, %lld hedges",
         read_bytes / 1048576.0, wall, served, first_read_cs_.load() / 100.0,
         static_cast<long long>(waits), wait_seconds, wait_max,
         static_cast<long long>(evictions), static_cast<long long>(refetches),
         static_cast<long long>(hits), decode_average,
         static_cast<long long>(side_reads), side_bytes / 1048576.0,
+        static_cast<long long>(stats.side_articles), stats.side_decoded_bytes / 1048576.0,
         CacheLimit() / 1048576.0, static_cast<long long>(cancellations),
         static_cast<long long>(hedges_started_));
     if (stats_sink_)
@@ -3652,6 +3812,8 @@ private:
   int64_t missing_run_ = 0;
   int64_t longest_run_ = 0;
   int64_t bytes_decoded_ = 0;
+  int64_t side_articles_ = 0;
+  int64_t side_decoded_bytes_ = 0;
   double article_seconds_ = 0;
   std::map<std::string, ProviderStat> provider_stats_;
   StatsSink stats_sink_;

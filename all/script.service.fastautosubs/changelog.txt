@@ -1,3 +1,6 @@
+1.0.25
+- When the subtitle add-on already selected the new subtitle, Fast AutoSubs no longer switches the subtitle stream again (no second subtitle reload / hiccup) and the log no longer says the film is restarted.
+
 1.0.24
 - Secure logs: a user:password inside a playback URL and token/key/signature query values are masked with *** before they reach kodi.log.
 

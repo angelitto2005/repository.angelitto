@@ -1,3 +1,6 @@
+1.1.407
+- Encrypted 7z and RAR releases (AES) now play through the native VFS engine when vfs.tmdbm 0.1.17 or newer is installed; the local server stays as fallback for older VFS versions.
+
 1.1.406
 - Settings > Usenet > Playback: 'Install the VFS engine' now also works on Linux ARM: 32-bit armv7 (CoreELEC/LibreELEC 32-bit, OSMC) and 64-bit aarch64 (CoreELEC/LibreELEC arm64). A 32-bit Kodi on a 64-bit ARM kernel is detected by pointer size, so it gets the armv7 binary.
 
