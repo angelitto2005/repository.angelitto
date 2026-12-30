@@ -958,7 +958,7 @@ msgid "Use Trakt information in Trakt lists"
 msgstr ""
 
 msgctxt "#30358"
-msgid "Trakt update started"
+msgid "Synchronization with tracking service started"
 msgstr ""
 
 msgctxt "#30359"
@@ -990,11 +990,11 @@ msgid "Sync items from user lists into Kodi library"
 msgstr ""
 
 msgctxt "#30366"
-msgid "Sync watched states from Trakt into Kodi library"
+msgid "Sync watched states from tracking service into Kodi library"
 msgstr ""
 
 msgctxt "#30367"
-msgid "Sync back Kodi watched states into Trakt"
+msgid "Sync back Kodi watched states into tracking service"
 msgstr ""
 
 msgctxt "#30369"
@@ -1274,19 +1274,19 @@ msgid "Selected userlist for shows"
 msgstr ""
 
 msgctxt "#30447"
-msgid "Add to Trakt, when movie is added to Kodi library"
+msgid "Add to tracking service, when movie is added to Kodi library"
 msgstr ""
 
 msgctxt "#30448"
-msgid "Add to Trakt, when show is added to Kodi library"
+msgid "Add to tracking service, when show is added to Kodi library"
 msgstr ""
 
 msgctxt "#30449"
-msgid "Remove from Trakt, when movie is deleted from Kodi library"
+msgid "Remove from tracking service, when movie is deleted from Kodi library"
 msgstr ""
 
 msgctxt "#30450"
-msgid "Remove from Trakt, when show is deleted from Kodi library"
+msgid "Remove from tracking service, when show is deleted from Kodi library"
 msgstr ""
 
 msgctxt "#30451"
@@ -1702,7 +1702,7 @@ msgid "Open directory with Kodi file browser"
 msgstr ""
 
 msgctxt "#30563"
-msgid "Synchronize frequency of Trakt, minutes"
+msgid "Synchronization frequency, minutes"
 msgstr ""
 
 msgctxt "#30564"
@@ -1842,7 +1842,7 @@ msgid "Enable Kodi library synchronization"
 msgstr ""
 
 msgctxt "#30600"
-msgid "Enable Trakt synchronization"
+msgid "Enable synchronization"
 msgstr ""
 
 msgctxt "#30601"
@@ -2110,11 +2110,11 @@ msgid "Every time"
 msgstr ""
 
 msgctxt "#30667"
-msgid "Mark as watched in Trakt"
+msgid "Mark as watched"
 msgstr ""
 
 msgctxt "#30668"
-msgid "Mark as unwatched in Trakt"
+msgid "Mark as unwatched"
 msgstr ""
 
 msgctxt "#30669"
@@ -2154,11 +2154,11 @@ msgid "Force start as a library"
 msgstr ""
 
 msgctxt "#30678"
-msgid "Remove from Kodi library, when movie is deleted from Trakt"
+msgid "Remove from Kodi library, when movie is deleted from tracking service"
 msgstr ""
 
 msgctxt "#30679"
-msgid "Remove from Kodi library, when show is deleted from Trakt"
+msgid "Remove from Kodi library, when show is deleted from tracking service"
 msgstr ""
 
 msgctxt "#30680"
@@ -2311,4 +2311,827 @@ msgstr ""
 
 msgctxt "#30718"
 msgid "Use OpenNIC DNS Servers"
+msgstr ""
+
+# Web UI
+
+msgctxt "#30719"
+msgid "Play"
+msgstr ""
+
+msgctxt "#30720"
+msgid "Cancel"
+msgstr ""
+
+msgctxt "#30721"
+msgid "Name"
+msgstr ""
+
+msgctxt "#30722"
+msgid "Size"
+msgstr ""
+
+msgctxt "#30723"
+msgid "Files"
+msgstr ""
+
+msgctxt "#30724"
+msgid "Pieces"
+msgstr ""
+
+msgctxt "#30725"
+msgid "Size / Status"
+msgstr ""
+
+msgctxt "#30726"
+msgid "Ratios"
+msgstr ""
+
+msgctxt "#30727"
+msgid "Rates"
+msgstr ""
+
+msgctxt "#30728"
+msgid "Seeds / Peers"
+msgstr ""
+
+msgctxt "#30729"
+msgid "Active"
+msgstr ""
+
+msgctxt "#30730"
+msgid "Total"
+msgstr ""
+
+msgctxt "#30731"
+msgid "Active / Total"
+msgstr ""
+
+msgctxt "#30732"
+msgid "Seed ratio"
+msgstr ""
+
+msgctxt "#30733"
+msgid "Time ratio"
+msgstr ""
+
+msgctxt "#30734"
+msgid "Start all"
+msgstr ""
+
+msgctxt "#30735"
+msgid "Pause all"
+msgstr ""
+
+msgctxt "#30736"
+msgid "Play in Kodi"
+msgstr ""
+
+msgctxt "#30737"
+msgid "Completed"
+msgstr ""
+
+msgctxt "#30738"
+msgid "Seed time"
+msgstr ""
+
+msgctxt "#30739"
+msgid "Seed time limit"
+msgstr ""
+
+msgctxt "#30740"
+msgid "Total download"
+msgstr ""
+
+msgctxt "#30741"
+msgid "Total upload"
+msgstr ""
+
+msgctxt "#30742"
+msgid "Refresh rate"
+msgstr ""
+
+msgctxt "#30743"
+msgid "Seconds"
+msgstr ""
+
+msgctxt "#30744"
+msgid "Language"
+msgstr ""
+
+msgctxt "#30745"
+msgid "Save"
+msgstr ""
+
+msgctxt "#30746"
+msgid "Add"
+msgstr ""
+
+msgctxt "#30747"
+msgid "Add (all files)"
+msgstr ""
+
+msgctxt "#30748"
+msgid "Magnet or Torrent file URL"
+msgstr ""
+
+msgctxt "#30749"
+msgid "Also delete files"
+msgstr ""
+
+msgctxt "#30750"
+msgid "Select a torrent first"
+msgstr ""
+
+msgctxt "#30751"
+msgid "Delete %s?"
+msgstr ""
+
+msgctxt "#30752"
+msgid "Delete selected torrents?"
+msgstr ""
+
+msgctxt "#30753"
+msgid "Are you sure you want to delete these torrents?"
+msgstr ""
+
+msgctxt "#30754"
+msgid "No results found"
+msgstr ""
+
+msgctxt "#30755"
+msgid "Local"
+msgstr ""
+
+msgctxt "#30756"
+msgid "Done"
+msgstr ""
+
+msgctxt "#30757"
+msgid "Queued"
+msgstr ""
+
+msgctxt "#30758"
+msgid "Not selected"
+msgstr ""
+
+msgctxt "#30759"
+msgid "Automatic"
+msgstr ""
+
+msgctxt "#30760"
+msgid "Searching…"
+msgstr ""
+
+msgctxt "#30761"
+msgid "Clean up leftover files"
+msgstr ""
+
+msgctxt "#30762"
+msgid "Use the same view for all lists"
+msgstr ""
+
+msgctxt "#30763"
+msgid "Default view for all lists"
+msgstr ""
+
+msgctxt "#30764"
+msgid "Local host (empty - automatic)"
+msgstr ""
+
+msgctxt "#30765"
+msgid "Advanced search"
+msgstr ""
+
+msgctxt "#30766"
+msgid "Any"
+msgstr ""
+
+msgctxt "#30767"
+msgid "Year"
+msgstr ""
+
+msgctxt "#30768"
+msgid "Actors"
+msgstr ""
+
+msgctxt "#30769"
+msgid "Add actor"
+msgstr ""
+
+msgctxt "#30770"
+msgid "Reset filters"
+msgstr ""
+
+msgctxt "#30771"
+msgid "Invalid year, use 2010, 2000-2010, 2010- or -2010"
+msgstr ""
+
+msgctxt "#30772"
+msgid "Title"
+msgstr ""
+
+msgctxt "#30774"
+msgid "Sort by"
+msgstr ""
+
+msgctxt "#30775"
+msgid "Oldest first"
+msgstr ""
+
+msgctxt "#30776"
+msgid "Use built-in proxy for Elementum requests"
+msgstr ""
+
+msgctxt "#30777"
+msgid "Use OpenNIC DNS Servers for regular domains"
+msgstr ""
+
+msgctxt "#30778"
+msgid "Storage statistics"
+msgstr ""
+
+msgctxt "#30779"
+msgid "Total size"
+msgstr ""
+
+msgctxt "#30780"
+msgid "Used"
+msgstr ""
+
+msgctxt "#30781"
+msgid "Free"
+msgstr ""
+
+msgctxt "#30782"
+msgid "Used by Elementum"
+msgstr ""
+
+msgctxt "#30783"
+msgid "Leftover files"
+msgstr ""
+
+msgctxt "#30784"
+msgid "Tracking service"
+msgstr ""
+
+msgctxt "#30785"
+msgid "None"
+msgstr ""
+
+msgctxt "#30786"
+msgid "Authorize Elementum on the tracking service"
+msgstr ""
+
+
+msgctxt "#30788"
+msgid "To authorize Elementum on %s you need to:[CR]1. Open [B]%s[/B][CR]2. Enter code: [B]%s[/B][CR]3. Wait for notification from Elementum."
+msgstr ""
+
+msgctxt "#30789"
+msgid "Successfully authorized on %s"
+msgstr ""
+
+msgctxt "#30790"
+msgid "Could not authorize on %s"
+msgstr ""
+
+msgctxt "#30791"
+msgid "Successfully deauthorized on %s"
+msgstr ""
+
+msgctxt "#30792"
+msgid "MDBList API key (optional, used instead of authorization)"
+msgstr ""
+
+msgctxt "#30793"
+msgid "Update from tracking service"
+msgstr ""
+
+msgctxt "#30794"
+msgid "%s authorization needs to be renewed, please authorize again"
+msgstr ""
+
+msgctxt "#30795"
+msgid "Select and authorize a tracking service in settings first"
+msgstr ""
+
+msgctxt "#30796"
+msgid "Tracking"
+msgstr ""
+
+msgctxt "#30797"
+msgid "Simkl"
+msgstr ""
+
+msgctxt "#30798"
+msgid "MDBList"
+msgstr ""
+
+msgctxt "#30799"
+msgid "Authorize Elementum on Simkl"
+msgstr ""
+
+msgctxt "#30800"
+msgid "Cancel authorization for Elementum on Simkl"
+msgstr ""
+
+msgctxt "#30801"
+msgid "Authorize Elementum on MDBList"
+msgstr ""
+
+msgctxt "#30802"
+msgid "Cancel authorization for Elementum on MDBList"
+msgstr ""
+
+msgctxt "#30803"
+msgid "Simkl collection is your whole library in every status. Library additions go to Plan to Watch. Custom lists need Simkl PRO or VIP."
+msgstr ""
+
+msgctxt "#30804"
+msgid "An API key from mdblist.com preferences can be used instead of authorization. Free accounts allow 1000 requests a day."
+msgstr ""
+
+msgctxt "#30805"
+msgid "Simkl and MDBList are synchronized at most every 15 minutes."
+msgstr ""
+
+msgctxt "#30806"
+msgid "This feature needs a paid %s account"
+msgstr ""
+
+msgctxt "#30807"
+msgid "Remove from Elementum library, when item is deleted from Kodi library"
+msgstr ""
+
+msgctxt "#30808"
+msgid "Select userlists to sync"
+msgstr ""
+
+msgctxt "#30809"
+msgid "Selected userlists (all, if empty)"
+msgstr ""
+
+msgctxt "#30810"
+msgid "Rename moved files to Kodi naming (Title (Year), Show S01E01)"
+msgstr ""
+
+msgctxt "#30811"
+msgid "Random"
+msgstr ""
+
+msgctxt "#30812"
+msgid "Popular people"
+msgstr ""
+
+msgctxt "#30813"
+msgid "Scrob"
+msgstr ""
+
+msgctxt "#30814"
+msgid "Authorize Elementum on Scrob"
+msgstr ""
+
+msgctxt "#30815"
+msgid "Cancel authorization for Elementum on Scrob"
+msgstr ""
+
+msgctxt "#30816"
+msgid "Scrob server address, as opened in a browser"
+msgstr ""
+
+msgctxt "#30817"
+msgid "Scrob API key (optional, used instead of authorization)"
+msgstr ""
+
+msgctxt "#30818"
+msgid "Scrob has no watchlist: a list named Watchlist is used. Its collection is read-only, library additions go to that list or a chosen one."
+msgstr ""
+
+msgctxt "#30819"
+msgid "Watching"
+msgstr ""
+
+msgctxt "#30820"
+msgid "Plan to Watch"
+msgstr ""
+
+msgctxt "#30821"
+msgid "On Hold"
+msgstr ""
+
+msgctxt "#30822"
+msgid "Completed"
+msgstr ""
+
+msgctxt "#30823"
+msgid "Dropped"
+msgstr ""
+
+msgctxt "#30824"
+msgid "Test search providers"
+msgstr ""
+
+msgctxt "#30825"
+msgid "Movie"
+msgstr ""
+
+msgctxt "#30826"
+msgid "TV show episode"
+msgstr ""
+
+msgctxt "#30827"
+msgid "TV show season"
+msgstr ""
+
+msgctxt "#30828"
+msgid "Anime episode"
+msgstr ""
+
+msgctxt "#30829"
+msgid "Text query"
+msgstr ""
+
+msgctxt "#30830"
+msgid "Season and episode (S01E01)"
+msgstr ""
+
+msgctxt "#30831"
+msgid "Nothing found on TMDB"
+msgstr ""
+
+msgctxt "#30832"
+msgid "Search torrents with"
+msgstr ""
+
+msgctxt "#30833"
+msgid "Automatic"
+msgstr ""
+
+msgctxt "#30834"
+msgid "Built-in search"
+msgstr ""
+
+msgctxt "#30835"
+msgid "Provider add-ons"
+msgstr ""
+
+msgctxt "#30836"
+msgid "Both"
+msgstr ""
+
+msgctxt "#30837"
+msgid "General"
+msgstr ""
+
+msgctxt "#30838"
+msgid "Filtering"
+msgstr ""
+
+msgctxt "#30839"
+msgid "Resolution"
+msgstr ""
+
+msgctxt "#30840"
+msgid "Release type"
+msgstr ""
+
+msgctxt "#30841"
+msgid "Languages"
+msgstr ""
+
+msgctxt "#30842"
+msgid "Keywords"
+msgstr ""
+
+msgctxt "#30843"
+msgid "Cookie sync"
+msgstr ""
+
+msgctxt "#30844"
+msgid "Movies"
+msgstr ""
+
+msgctxt "#30845"
+msgid "Seasons"
+msgstr ""
+
+msgctxt "#30846"
+msgid "Episodes"
+msgstr ""
+
+msgctxt "#30847"
+msgid "Shows"
+msgstr ""
+
+msgctxt "#30848"
+msgid "All"
+msgstr ""
+
+msgctxt "#30849"
+msgid "Maximum results per provider"
+msgstr ""
+
+msgctxt "#30850"
+msgid "Sort returned results by"
+msgstr ""
+
+msgctxt "#30851"
+msgid "Minimum size (GB)"
+msgstr ""
+
+msgctxt "#30852"
+msgid "Maximum size (GB)"
+msgstr ""
+
+msgctxt "#30853"
+msgid "Use separate size range for movies, seasons and episodes"
+msgstr ""
+
+msgctxt "#30854"
+msgid "Size"
+msgstr ""
+
+msgctxt "#30855"
+msgid "Required keywords"
+msgstr ""
+
+msgctxt "#30856"
+msgid "Season and episode"
+msgstr ""
+
+msgctxt "#30857"
+msgid "Allow results without seeds"
+msgstr ""
+
+msgctxt "#30858"
+msgid "Remove quotes from search query"
+msgstr ""
+
+msgctxt "#30859"
+msgid "Language priority"
+msgstr ""
+
+msgctxt "#30860"
+msgid "Use language preference from Kodi when a translation is available"
+msgstr ""
+
+msgctxt "#30861"
+msgid "Exceptions"
+msgstr ""
+
+msgctxt "#30862"
+msgid "Set 'original' title of Anime to:"
+msgstr ""
+
+msgctxt "#30863"
+msgid "Additional keyword filters (comma-separated)"
+msgstr ""
+
+msgctxt "#30864"
+msgid "Accept"
+msgstr ""
+
+msgctxt "#30865"
+msgid "Block"
+msgstr ""
+
+msgctxt "#30866"
+msgid "Require"
+msgstr ""
+
+msgctxt "#30867"
+msgid "Enable Cookie sync"
+msgstr ""
+
+msgctxt "#30868"
+msgid "GitHub token"
+msgstr ""
+
+msgctxt "#30869"
+msgid "GitHub user"
+msgstr ""
+
+msgctxt "#30870"
+msgid "Encryption password (optional)"
+msgstr ""
+
+msgctxt "#30871"
+msgid "Active Gist"
+msgstr ""
+
+msgctxt "#30872"
+msgid "File name (optional)"
+msgstr ""
+
+msgctxt "#30873"
+msgid "Seeds"
+msgstr ""
+
+msgctxt "#30874"
+msgid "Balanced"
+msgstr ""
+
+msgctxt "#30875"
+msgid "Original"
+msgstr ""
+
+msgctxt "#30876"
+msgid "Romanization of Japanese"
+msgstr ""
+
+msgctxt "#30877"
+msgid "English"
+msgstr ""
+
+msgctxt "#30878"
+msgid "Built-in search"
+msgstr ""
+
+msgctxt "#30879"
+msgid "Built-in search settings"
+msgstr ""
+
+msgctxt "#30880"
+msgid "Public providers"
+msgstr ""
+
+msgctxt "#30881"
+msgid "Private providers (need an account)"
+msgstr ""
+
+msgctxt "#30882"
+msgid "Logins, mirrors and cookies"
+msgstr ""
+
+msgctxt "#30883"
+msgid "no login yet"
+msgstr ""
+
+msgctxt "#30884"
+msgid "Username"
+msgstr ""
+
+msgctxt "#30885"
+msgid "Password"
+msgstr ""
+
+msgctxt "#30886"
+msgid "Passkey"
+msgstr ""
+
+msgctxt "#30887"
+msgid "Domain Alias [Optional]"
+msgstr ""
+
+msgctxt "#30888"
+msgid "Contains only"
+msgstr ""
+
+msgctxt "#30889"
+msgid "Browser cookies"
+msgstr ""
+
+msgctxt "#30890"
+msgid "User Agent"
+msgstr ""
+
+msgctxt "#30891"
+msgid "(set)"
+msgstr ""
+
+msgctxt "#30892"
+msgid "Connect GitHub and select Gist"
+msgstr ""
+
+msgctxt "#30893"
+msgid "Open [B]%s[/B] on any device and enter the code:[CR][B]%s[/B]"
+msgstr ""
+
+msgctxt "#30894"
+msgid "[B]Sync error:[/B] %s"
+msgstr ""
+
+msgctxt "#30895"
+msgid "Import settings of the Burst add-on into the built-in search?"
+msgstr ""
+
+msgctxt "#30896"
+msgid "Burst settings imported, %d providers enabled"
+msgstr ""
+
+msgctxt "#30897"
+msgid "Searching: %s"
+msgstr ""
+
+msgctxt "#30898"
+msgid "%d providers left"
+msgstr ""
+
+msgctxt "#30899"
+msgid "GitHub is connected"
+msgstr ""
+
+msgctxt "#30900"
+msgid "Import settings from the Burst add-on"
+msgstr ""
+
+msgctxt "#30901"
+msgid "Select Gist with cookies"
+msgstr ""
+
+msgctxt "#30902"
+msgid "Select another Gist"
+msgstr ""
+
+msgctxt "#30903"
+msgid "No Gists with %s file found"
+msgstr ""
+
+msgctxt "#30904"
+msgid "%d cookies for %d sites"
+msgstr ""
+
+msgctxt "#30905"
+msgid "Gist ID"
+msgstr ""
+
+msgctxt "#30906"
+msgid "For Developers"
+msgstr ""
+
+msgctxt "#30907"
+msgid "Log debug messages for parsing"
+msgstr ""
+
+msgctxt "#30908"
+msgid "Keep an extra buffer for already played video, % of memory size"
+msgstr ""
+
+msgctxt "#30909"
+msgid "Jellyfin"
+msgstr ""
+
+msgctxt "#30910"
+msgid "Jellyfin library folder (mirror of the library with HTTP links, empty: off)"
+msgstr ""
+
+msgctxt "#30911"
+msgid "Elementum address for Jellyfin (empty: LAN address)"
+msgstr ""
+
+msgctxt "#30912"
+msgid "Jellyfin server address (to refresh its library)"
+msgstr ""
+
+msgctxt "#30913"
+msgid "Jellyfin API key"
+msgstr ""
+
+msgctxt "#30914"
+msgid "Jellyfin user to sync watched state with (empty: first administrator)"
+msgstr ""
+
+msgctxt "#30915"
+msgid "Make Elementum available at elementum.local in the local network"
+msgstr ""
+
+msgctxt "#30916"
+msgid "No providers enabled"
+msgstr ""
+
+msgctxt "#30917"
+msgid "Login failed: %s"
+msgstr ""
+
+msgctxt "#30918"
+msgid "Request failed: %s"
+msgstr ""
+
+msgctxt "#30919"
+msgid "No answer in time: %s"
+msgstr ""
+
+msgctxt "#30920"
+msgid "Elementum settings"
+msgstr ""
+
+msgctxt "#30921"
+msgid "Close"
+msgstr ""
+
+msgctxt "#30922"
+msgid "Filter"
+msgstr ""
+
+msgctxt "#30923"
+msgid "Settings saved"
+msgstr ""
+
+msgctxt "#30924"
+msgid "Close without saving the changes?"
+msgstr ""
+
+msgctxt "#30925"
+msgid "Validate certificates of HTTPS trackers"
 msgstr ""
