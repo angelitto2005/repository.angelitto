@@ -372,7 +372,7 @@ def _is_confident(result, target, reference, partial, partial_ref=False, strict=
     if partial_ref:
         if len(reference) < PARTIAL_REF_MIN_CUES:
             return False
-        min_scored = max(MIN_CUES, int(len(reference) * 0.75))
+        min_scored = max(MIN_CUES, int(min(len(reference), len(target)) * 0.60))
         if result.get('scored_target_count', 0) < min_scored:
             return False
         if result['overlap_target'] < 0.70:

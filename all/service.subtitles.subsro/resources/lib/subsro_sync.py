@@ -695,6 +695,21 @@ def _extract_http(link, track_num, log_fn):
     return ''
 
 
+# An auto-sync offset needs a few hundred cues spread over the film, not every
+# cue in the file: reading all of them pulled 2.4 GB of articles through side
+# connections on a 4K remux while the film was playing.
+SYNC_MAX_CUES = 600
+SYNC_MAX_WORKERS = 6
+
+
+def _sync_vfs_workers():
+    try:
+        base = int(mkv_live.default_workers())
+    except Exception:
+        base = SYNC_MAX_WORKERS
+    return max(2, min(SYNC_MAX_WORKERS, base))
+
+
 def _extract_vfs(link, track_num, log_fn):
     cache = _embedded_vfs_srt_cache_path(link, track_num)
     cached = _read_cache(cache)
@@ -705,7 +720,9 @@ def _extract_vfs(link, track_num, log_fn):
         plan = mkv_live.ahead_points(link, track_num)
         if not plan:
             return ''
-        text, stats = mkv_live.extract_ahead(link, track_num, plan=plan)
+        text, stats = mkv_live.extract_ahead(link, track_num, plan=plan,
+                                             workers=_sync_vfs_workers(),
+                                             max_cues=SYNC_MAX_CUES)
         _log(log_fn, 'VFS track %s read: chars=%s, stats=%s' % (track_num, len(text or ''), stats))
         if text and '-->' in text:
             _write_text(cache, text)

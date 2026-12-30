@@ -1138,7 +1138,7 @@ class Session(object):
         stored file alone would hide all the other inner volumes.
         """
         sizes = {}
-        unknown = [index for index, volume in enumerate(volumes[:400])
+        unknown = [index for index, volume in enumerate(volumes[:2000])
                    if not nzb.declared_size(volume)]
         if unknown:
             workers = self._workers_for_reads()
@@ -1152,7 +1152,7 @@ class Session(object):
                     sizes[index] = 0
         parts = []
         total = 0
-        for index, volume in enumerate(volumes[:400]):
+        for index, volume in enumerate(volumes[:2000]):
             size = sizes.get(index) or nzb.file_size(volume)
             if size <= 0:
                 raise SessionError('an outer archive volume could not be sized')
@@ -1308,7 +1308,7 @@ class Session(object):
 
         extents = []
         remaining = total
-        for index, volume in enumerate(volumes[:400]):
+        for index, volume in enumerate(volumes[:2000]):
             start = starts[index]
             if not index:
                 offset = int(layout['offset'])
@@ -2284,7 +2284,7 @@ class Session(object):
         exact_sizes = tail <= 1048576
         total_payload = ((self.length + 15) // 16 * 16) if crypt else self.length
         remaining = total_payload
-        for index, volume in enumerate(volumes[:400]):
+        for index, volume in enumerate(volumes[:2000]):
             last = index >= len(volumes) - 1
             # Volume 0 carries the movie offset; later volumes start at headers.
             skip = layout['offset'] if not index else (layout.get('next_offset') or layout['offset'])

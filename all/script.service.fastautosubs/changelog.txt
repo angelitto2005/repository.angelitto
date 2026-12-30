@@ -1,3 +1,6 @@
+1.0.26
+- When a new subtitle is added, wait up to 1.2 s for Kodi to report it as the active stream before switching; only enable subtitles (ShowSubtitles) if they are off. Stops the second subtitle-stream reload on every search.
+
 1.0.25
 - When the subtitle add-on already selected the new subtitle, Fast AutoSubs no longer switches the subtitle stream again (no second subtitle reload / hiccup) and the log no longer says the film is restarted.
 

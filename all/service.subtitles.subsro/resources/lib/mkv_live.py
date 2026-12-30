@@ -622,12 +622,23 @@ def _block_in_window(track, window, anchor_pos):
     return None
 
 
-def extract_ahead(link, track_num, progress=None, workers=0, plan=None):
-    """Read all indexed subtitle blocks of a tmdbm:// stream, like the HTTP reader does.
+def cue_window(points, max_cues=0):
+    """A contiguous slice of cues from the middle of the track (for a sampled read)."""
+    total = len(points)
+    if not max_cues or total <= max_cues:
+        return list(points)
+    start = max(0, (total - max_cues) // 2)
+    return list(points[start:start + max_cues])
+
+
+def extract_ahead(link, track_num, progress=None, workers=0, plan=None, max_cues=0):
+    """Read indexed subtitle blocks of a tmdbm:// stream, like the HTTP reader does.
 
     Each cue is a ~4 KB window around the subtitle block. The VFS side handles fetch
     only the articles that hold those windows (no video data); several threads read
-    in parallel. Returns (srt_text, stats).
+    in parallel. max_cues > 0 reads only a contiguous slice of that many cues from
+    the middle (an auto-sync offset needs a sample, not the whole subtitle).
+    Returns (srt_text, stats).
     """
     if not workers:
         workers = default_workers()
@@ -637,7 +648,8 @@ def extract_ahead(link, track_num, progress=None, workers=0, plan=None):
         raise MkvLiveError('the subtitle track has no Cues index')
     head = plan['head']
     track = plan['track']
-    points = plan['points']
+    all_points = plan['points']
+    points = cue_window(all_points, max_cues)
     tick_to_ms = head.tick_to_ms
     total = len(points)
     got = [None] * total
@@ -706,7 +718,8 @@ def extract_ahead(link, track_num, progress=None, workers=0, plan=None):
 
     srt = _mr._build_srt(points, got, tick_to_ms)
     stats = {
-        'cues': total,
+        'cues': len(all_points),
+        'sampled': total,
         'read': sum(1 for block in got if block is not None),
         'failed': counter['failed'],
         'requests': counter['requests'],

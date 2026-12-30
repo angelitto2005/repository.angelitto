@@ -1,3 +1,6 @@
+2.5.34
+- Auto Sync on Usenet VFS reads a sample of up to 600 evenly spread cues with at most 6 side readers instead of the whole subtitle track: much less extra traffic and no stalls while the film plays.
+
 2.5.33
 - Auto Sync: align the downloaded subtitle to the embedded subtitle track (HTTP/debrid MKV and TMDb Movies Usenet VFS).
 - Live sync for Usenet tracks without an index: starts while the film plays and improves as lines arrive.

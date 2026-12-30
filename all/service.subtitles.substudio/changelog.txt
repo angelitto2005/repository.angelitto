@@ -1,3 +1,6 @@
+[B][COLOR FF00BFFF]v1.0.51[/COLOR][/B]
+- Auto Sync on Usenet VFS reads a sample of 600 consecutive cues from the middle of the track with at most 6 side readers instead of the whole subtitle: much less extra traffic while the film plays.
+
 [B][COLOR FF00BFFF]v1.0.50[/COLOR][/B]
 - Auto Sync: downloaded SRTs are translated fully first, then live-synced; progressive translation only for subtitles read live from the video.
 - Incomplete translations are no longer saved; saving requires a complete source track and all lines translated.

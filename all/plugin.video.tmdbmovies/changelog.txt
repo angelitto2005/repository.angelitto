@@ -1,3 +1,6 @@
+1.1.408
+- Usenet RAR sets with more than 400 volumes are now planned completely (the 400-volume cap cut large remuxes short: Old Henry 65.46 GB plan vs 42.09 GB of parts). Old plans are rebuilt (plan version 18).
+
 1.1.407
 - Encrypted 7z and RAR releases (AES) now play through the native VFS engine when vfs.tmdbm 0.1.17 or newer is installed; the local server stays as fallback for older VFS versions.
 

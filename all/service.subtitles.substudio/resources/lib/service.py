@@ -1632,6 +1632,21 @@ def _auto_sync_vfs_cache_path(link, track_num):
     return os.path.join(folder, f"sync_vfs_{token}_t{track_num}.srt")
 
 
+# An auto-sync offset needs a few hundred cues from the film, not every cue in
+# the file: reading all of them pulled gigabytes of articles through side
+# connections on a 4K remux while the film was playing.
+_AUTO_SYNC_MAX_CUES = 600
+_AUTO_SYNC_MAX_WORKERS = 6
+
+
+def _auto_sync_vfs_workers():
+    try:
+        base = int(mkv_live.default_workers())
+    except Exception:
+        base = _AUTO_SYNC_MAX_WORKERS
+    return max(2, min(_AUTO_SYNC_MAX_WORKERS, base))
+
+
 def _auto_sync_extract_vfs(link, track_num):
     cache_path = _auto_sync_vfs_cache_path(link, track_num)
     cached = _auto_sync_read_cache(cache_path)
@@ -1644,7 +1659,9 @@ def _auto_sync_extract_vfs(link, track_num):
         plan = mkv_live.ahead_points(link, track_num)
         if not plan:
             return ''
-        text, stats = mkv_live.extract_ahead(link, track_num, plan=plan)
+        text, stats = mkv_live.extract_ahead(link, track_num, plan=plan,
+                                             workers=_auto_sync_vfs_workers(),
+                                             max_cues=_AUTO_SYNC_MAX_CUES)
         _embedded_log(f"[AUTO_SYNC] VFS track {track_num} read: chars={len(text or '')}, stats={stats}")
         if text and '-->' in text:
             _auto_sync_write_cache(cache_path, text)

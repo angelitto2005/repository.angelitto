@@ -25,7 +25,7 @@ ADDON_ID = 'vfs.tmdbm'
 SCHEME = 'tmdbm'
 FOLDER = 'usenet-vfs/'
 KEEP_SECONDS = 12 * 3600
-PLAN_VERSION = 17
+PLAN_VERSION = 18
 MIN_CRYPTO_VERSION = (0, 1, 17)
 
 

@@ -552,11 +552,20 @@ class AutoSubsPlayer(xbmc.Player):
 
                 if current_subs_count > initial_subs_count:
                     new_index = current_subs_count - 1
-                    # The subtitle add-on usually selects its own subtitle right
-                    # after adding it. Switching again would reload the subtitle
-                    # stream a second time (visible hiccup, extra seeks).
+                    # The subtitle add-on (subs.ro) adds and selects its own
+                    # subtitle right after the search. Kodi may need a moment to
+                    # report the new active stream, so wait a little before
+                    # switching: a second setSubtitleStream reloads the subtitle
+                    # stream and shows as a hiccup.
                     cur_idx, sub_enabled = self._current_subtitle_state()
-                    if cur_idx == new_index and sub_enabled:
+                    waited_state = 0
+                    while cur_idx != new_index and waited_state < 8:
+                        xbmc.sleep(150)
+                        waited_state += 1
+                        cur_idx, sub_enabled = self._current_subtitle_state()
+                    if cur_idx == new_index:
+                        if not sub_enabled:
+                            xbmc.executebuiltin('ShowSubtitles')
                         log("Subtitrare noua detectata si deja activa (index %d). Continui redarea." % new_index)
                     else:
                         log("Subtitrare noua detectata! O activez (index %d) si continui redarea." % new_index)
