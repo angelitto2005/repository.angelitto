@@ -37,6 +37,7 @@ CACHE_KEEP = 60
 CACHE_VERSION = 8
 TITLELESS_LIMIT = 12  # only a tiny mixed source loses its episode-title-less rows
 AIR_GRACE = 7 * 86400  # a release cannot exist this long before the episode aired
+IMDB_CAPPED_ID = '16777215'  # 24-bit max: some indexers report it for any larger IMDb id
 DAY_SHARE = 0.9
 DEFAULT_API_MAX = 200
 RETRY_AFTER = 3600
@@ -1037,7 +1038,12 @@ def _identity_filter(rows, imdb, original_language, episode_title, why, season=N
         title = str(row.get('title') or '')
         row_imdb = re.sub(r'\D', '', str(row.get('imdb') or ''))
         if wanted_imdb and row_imdb and row_imdb != wanted_imdb:
-            return 'wrong IMDb'
+            # A capped indexer id (16777215) stands for any real id from that
+            # value up, so it is not a conflict for a title whose id is larger.
+            capped = (row_imdb == IMDB_CAPPED_ID and
+                      int(wanted_imdb) >= int(IMDB_CAPPED_ID))
+            if not capped:
+                return 'wrong IMDb'
         if wanted_tvdb:
             row_tvdb = re.sub(r'\D', '', str(row.get('tvdb') or ''))
             if row_tvdb and row_tvdb != wanted_tvdb:

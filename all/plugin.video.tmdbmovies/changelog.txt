@@ -1,3 +1,6 @@
+1.1.409
+- Usenet: indexers that cap the IMDb id at 16777215 no longer hide recent titles (real IMDb id from 16777215 up). The capped id is not a conflict; a different IMDb id, TVDB id, language or air date still is.
+
 1.1.408
 - Usenet RAR sets with more than 400 volumes are now planned completely (the 400-volume cap cut large remuxes short: Old Henry 65.46 GB plan vs 42.09 GB of parts). Old plans are rebuilt (plan version 18).
 
