@@ -1,6 +1,157 @@
 script.elementum.burst changelog
 ===============
 
+[B]v0.0.104[/B] - 2026-12-13
+ - BitSearch: fixed torrent links, the site redesign moved the magnet
+   link, so results opened the comments page and failed to play (#507).
+   Thanks to @MichaelAndoid.
+ - Zamunda and Zelka are disabled: their domains were seized (#508).
+   Thanks to @Neo2SHYAlien.
+
+[B]v0.0.103[/B] - 2026-12-04
+ - Fix MyXZ seeds, peers and size, and TorrentDay seeds, peers and size:
+   their parser expressions had a syntax error.
+ - Every provider in providers.json also has a "builtin" part, which
+   Elementum's own built-in search reads. Burst ignores it.
+ - Cookie sync keeps working after 8 hours: GitHub now expires sign-in
+   tokens, and Burst renews them by itself (#506). Thanks to @Merzavetss.
+   Sign in with GitHub once more to get a token that can be renewed.
+ - When the GitHub sign-in cannot be renewed, cookie sync asks you to
+   sign in again, instead of "Could not fetch gist for cookie-sync".
+
+[B]v0.0.102[/B] - 2026-11-06
+ - New "Season and episode" filtering setting, off by default: episode
+   and season searches skip results for other seasons or episodes, ie.
+   S02E05 or S04 when searching for S02E09. Season packs and ranges
+   that include the episode are kept (#503). Thanks to @sjq42.
+ - Add Seedpool private provider, searched with the account passkey
+   (#502). Thanks to @mozibwxhkabgpb.
+ - API providers can read torrent, info hash, size, seeds and peers
+   from nested fields, and a result without such a field no longer
+   drops all results of the search (#502). Thanks to @mozibwxhkabgpb.
+ - RuTracker: fixed peers count.
+ - Cookie sync: log in to GitHub with a code entered on any device,
+   instead of creating a token by hand. Only access to Gists is asked.
+ - Cookie sync: select the Gist to use, with its ID, number of cookies
+   and update time. The most recently updated Gist is preselected.
+ - Cookie sync: Settings show the GitHub user and the active Gist, and
+   another Gist can be selected at any time.
+ - Cookie sync: cookies changed by trackers during search are saved
+   back to the Gist, so other devices always get the latest cookies.
+ - Cookies set by trackers during search are kept for next searches.
+ - Subpage requests use the same proxy as the search.
+ - With Elementum internal proxy enabled, all requests go through it,
+   also when Burst proxy settings are enabled, so Cloudflare cookies
+   from cookie sync keep working.
+ - Cookie sync: the browser User-Agent is kept between runs, so synced
+   cookies work even when the Gist could not be fetched.
+ - Requests send the same headers as a browser opening a page.
+ - Rate limited (429) and Cloudflare challenged (503) requests are not
+   retried right away, and at most 4 pages of one tracker are opened at
+   once, so Cloudflare does not block searches for too many requests.
+ - Log says when a tracker answers with a Cloudflare challenge, so
+   cookies can be refreshed in the browser.
+ - New Language priority setting, Kodi language by default, to get
+   results in preferred languages first.
+ - New {languages:short} and {languages:long} keywords for provider
+   queries and URLs, ie. "en,ru" or "english,russian".
+ - Torrentio: results come by language priority, and results without
+   any of the preferred languages are skipped.
+ - Torrentio: provider name shows where the torrent comes from, ie.
+   "Torrentio (RARBG)", and magnet links include its trackers.
+ - Torrentio: torrent names no longer include seeds, size and
+   languages, and movie search is fixed.
+
+[B]v0.0.101[/B] - 2026-11-01
+ - Version 0.0.101
+ - Expired cookies are no longer used for searches and torrent
+   downloads, a warning asks to re-sync cookies in the browser.
+ - Subpage requests stop shortly before the search timeout, so
+   providers still report their results in time.
+ - Fixed parsing of numbers like "5.0" or "1.2K", that were glued into
+   one number.
+ - Fixed peers count for RuTracker.
+ - Translations moved to standard Kodi language folders.
+
+[B]v0.0.100[/B] - 2026-10-28
+ - Version 0.0.100
+ - Show provider login and cookie sync errors during search and in the
+   final notification.
+ - Cookie sync: ignore expired cookies and fall back to login instead
+   of using them.
+ - Cookie sync: find the gist file when the account has many gists, and
+   no longer fail when the file cannot be downloaded.
+ - Cookie sync: match cookies to the correct tracker domains and use the
+   synced user-agent for torrent downloads.
+ - Fixed missing results: torrents without an info hash were merged
+   into a single result.
+ - Fixed searches hanging when a tracker is slow or a provider crashes.
+ - Fixed failed logins being treated as successful.
+ - Fixed login on trackers using Windows-1251 or other non-UTF-8
+   charsets, and with special characters in credentials.
+ - Fixed parsing of seeds and peers with thousand separators.
+ - Fixed proxy handling with Antizapret and Elementum's hosts resolve
+   mode.
+ - Fixed lowercase custom headers not overriding default headers.
+ - Fixed duplicate custom providers and API providers returning no
+   results when a single row is broken.
+ - Improved search speed and reduced rate limiting by making fewer
+   duplicate requests and limiting parallel subpage requests.
+ - OpenNIC DNS servers are now used only when custom DNS is enabled.
+ - Updated French trackers (Cpasbien, Torrent9) as of 18.07.2026
+   (#500). Thanks to @antonsoroko.
+ - Dropped support for Kodi 18, Kodi 19 or newer is required.
+
+[B]v0.0.99[/B] - 2026-07-14
+ - Version 0.0.99
+ - Fixed LostFilm search URL when the tracker returns a relative link
+   (#495). Thanks to @GorianskyE.
+ - Updated French trackers (Cpasbien, Torrent9) as of 24.05.2026
+   (#497). Thanks to @antonsoroko.
+ - ZTracker now uses HTTPS (#499). Thanks to @antonsoroko.
+ - OpenNIC DNS servers are now loaded automatically, with a new
+   "Use OpenNIC DNS servers" setting (#493). Thanks to @antonsoroko.
+
+[B]v0.0.98[/B] - 2026-03-07
+ - Version 0.0.98
+ - Updated YTS API address (#490). Thanks to @antonsoroko.
+
+[B]v0.0.97[/B] - 2025-11-16
+ - Version 0.0.97
+ - Updated YggTorrent URL (#487). Thanks to @antonsoroko.
+ - Fixed torrent names containing line breaks and added the media type
+   to YTS result names (#489). Thanks to @antonsoroko.
+
+[B]v0.0.96[/B] - 2025-10-05
+ - Version 0.0.96
+ - Add Knaben provider (#485). Thanks to @alexwhish23.
+ - Torrentio is now enabled by default and has a proper icon (#486).
+   Thanks to @antonsoroko.
+ - Remember the user-agent received from cookie sync and reuse it.
+
+[B]v0.0.95[/B] - 2025-09-14
+ - Version 0.0.95
+ - Add Torrentio provider (#481). Thanks to @Rodrigo-Barros and
+   @antonsoroko.
+ - Fixed BitSearch parsing and disabled Torrentz, which is a clone of
+   BitSearch (#483). Thanks to @antonsoroko.
+
+[B]v0.0.94[/B] - 2025-07-20
+ - Version 0.0.94
+ - Add Animelayer tracker (#464). Thanks to @antonsoroko.
+ - Add cookie sync support for 0day (#466). Thanks to @antonsoroko.
+ - Disable Torrentz2K and KickAss, fix BlueBird login, and update
+   AniMaunt and LostFilm URLs (#462). Thanks to @antonsoroko.
+ - Fixed nnmclub parsing (#475). Thanks to @antonsoroko.
+ - Fixed Tor and public DNS aliases, including Rutracker and Rustorka
+   (#469). Thanks to @antonsoroko.
+ - Added Antizapret proxy support (#472). Thanks to @antonsoroko.
+ - Fixed crash on Xbox when the custom DNS resolver is unavailable
+   (#473). Thanks to @antonsoroko.
+ - Custom tracker aliases now take precedence over built-in ones (#470).
+   Thanks to @antonsoroko.
+ - Updated Swedish translation (#474). Thanks to @nonew-star.
+
 [B]v0.0.93[/B] - 2025-04-02
  - Version 0.0.93
  - Fixed json

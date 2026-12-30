@@ -4,41 +4,35 @@
 Burst filtering class and methods
 """
 
-from __future__ import unicode_literals
-from future.utils import PY3
-
 import re
 import hashlib
+import traceback
+import xbmc
 from elementum.provider import log, get_setting
 from .normalize import normalize_string, remove_accents
+from .episodes import name_matches
 from .providers.definitions import definitions
-from .utils import Magnet, get_int, get_float, clean_number, size_int, get_alias
-if PY3:
-    import html
-    unicode = str
-else:
-    from .parser.HTMLParser import HTMLParser
-
-from kodi_six.utils import py2_encode
-
-try:
-    from collections import OrderedDict
-except ImportError:
-    from ordereddict import OrderedDict
+from .utils import LANGUAGES, Magnet, get_int, get_float, clean_number, size_int, get_alias, use_opennic_dns
+from collections import OrderedDict
 
 use_require_resolution = get_setting('require_resolution', bool)
 use_additional_filters = get_setting('additional_filters', bool)
 use_require_keywords = get_setting('require_keywords', bool)
 use_require_release_type = get_setting('require_release_type', bool)
 use_require_size = get_setting('require_size', bool)
-use_accept = get_setting('accept', unicode).strip().lower()
-use_block = get_setting('block', unicode).strip().lower()
-use_require = get_setting('require', unicode).strip().lower()
+use_require_episode = get_setting('require_episode', bool)
+use_accept = get_setting('accept', str).strip().lower()
+use_block = get_setting('block', str).strip().lower()
+use_require = get_setting('require', str).strip().lower()
+# 'kodi' stands for the current Kodi language
+language_priority = [xbmc.getLanguage(xbmc.ISO_639_1) if lang == 'kodi' else lang for lang in get_setting('language_priority', str).split(',') if lang and lang != 'all']
 use_min_size = get_setting('min_size')
 use_max_size = get_setting('max_size')
 use_filter_quotes = get_setting("filter_quotes", bool)
 use_allow_noseeds = get_setting('allow_noseeds', bool)
 overwrite_anime_original_title = get_setting('overwrite_anime_original_title', choices=('original', 'jp', 'en'))
+keys_rx = {}
+COLOR_TAGS_RE = re.compile(r'\[/?COLOR[^\]]*\]')
 
 class Filtering:
     """
@@ -60,6 +54,7 @@ class Filtering:
         extras (list): List of extras to be filtered
         queries_priorities (list): Priorities of the queries
         info (dict): Payload from Elementum
+        search_type (str): ``episode`` or ``season`` when results are checked for the searched season and episode
         kodi_language (str): Language code from Kodi if kodi_language setting is enabled
         language_exceptions (list): List of providers for which not to apply ``kodi_language`` setting
         url (str): URL of this filtering request
@@ -155,6 +150,7 @@ class Filtering:
         self.queries_priorities = []
 
         self.info = dict(title="", proxy_url="", internal_proxy_url="", elementum_url="", titles=[])
+        self.search_type = ''
         self.kodi_language = ''
         self.language_exceptions = []
         self.provider_languages = []
@@ -165,133 +161,59 @@ class Filtering:
         self.reason = ''
         self.results = []
 
-    def use_general(self, provider, payload):
-        """ Setup method to define general search parameters
+    def _setup(self, provider, payload, query_key, sizes=None):
+        """ Common setup for search methods: resolves domain aliases, size limits and search URL
 
         Args:
-            provider (str): Provider ID
-            payload (dict): Elementum search payload
+            provider  (str): Provider ID
+            payload  (dict): Elementum search payload
+            query_key (str): Definition key with the URL query suffix, ie. ``movie_query``
+            sizes     (str): Suffix of ``min_size_*``/``max_size_*`` settings to use with ``separate_sizes``
+
+        Returns:
+            dict: Provider definition with aliases applied
         """
         # Domain name preferred order:
         # root_url -> base_url (see update_definitions()) -> opennic_dns_alias OR tor_dns_alias -> user defined alias
         definition = definitions[provider]
-        if get_setting("use_opennic_dns", bool) and "opennic_dns_alias" in definition:
+        if use_opennic_dns() and "opennic_dns_alias" in definition:
             definition = get_alias(definition, definition["opennic_dns_alias"])
         if get_setting("use_tor_dns", bool) and "tor_dns_alias" in definition:
             definition = get_alias(definition, definition["tor_dns_alias"])
         definition = get_alias(definition, get_setting("%s_alias" % provider))
 
-        general_query = definition['general_query'] if 'general_query' in definition and definition['general_query'] else ''
-        log.debug("[%s] General URL: %s%s" % (provider, definition['base_url'], general_query))
+        query = definition.get(query_key) or ''
+        log.debug("[%s] %s URL: %s%s" % (provider, query_key, definition['base_url'], query))
+        if sizes and get_setting('separate_sizes', bool):
+            self.min_size = get_float(get_setting('min_size_%s' % sizes))
+            self.max_size = get_float(get_setting('max_size_%s' % sizes))
+            self.check_sizes()
         self.info = payload
-        self.url = u"%s%s" % (definition['base_url'], general_query)
+        self.search_type = ''
+        self.url = u"%s%s" % (definition['base_url'], query)
+        return definition
 
-        self.collect_queries('general', definition)
+    def use_general(self, provider, payload):
+        """ Setup method to define general search parameters """
+        self.collect_queries('general', self._setup(provider, payload, 'general_query'))
 
     def use_movie(self, provider, payload):
-        """ Setup method to define movie search parameters
-
-        Args:
-            provider (str): Provider ID
-            payload (dict): Elementum search payload
-        """
-        # Domain name preferred order:
-        # root_url -> base_url (see update_definitions()) -> opennic_dns_alias OR tor_dns_alias -> user defined alias
-        definition = definitions[provider]
-        if get_setting("use_opennic_dns", bool) and "opennic_dns_alias" in definition:
-            definition = get_alias(definition, definition["opennic_dns_alias"])
-        if get_setting("use_tor_dns", bool) and "tor_dns_alias" in definition:
-            definition = get_alias(definition, definition["tor_dns_alias"])
-        definition = get_alias(definition, get_setting("%s_alias" % provider))
-
-        movie_query = definition['movie_query'] if 'movie_query' in definition and definition['movie_query'] else ''
-        log.debug("[%s] Movies URL: %s%s" % (provider, definition['base_url'], movie_query))
-        if get_setting('separate_sizes', bool):
-            self.min_size = get_float(get_setting('min_size_movies'))
-            self.max_size = get_float(get_setting('max_size_movies'))
-            self.check_sizes()
-        self.info = payload
-        self.url = u"%s%s" % (definition['base_url'], movie_query)
-
-        self.collect_queries('movie', definition)
+        """ Setup method to define movie search parameters """
+        self.collect_queries('movie', self._setup(provider, payload, 'movie_query', 'movies'))
 
     def use_episode(self, provider, payload):
-        """ Setup method to define episode search parameters
-
-        Args:
-            provider (str): Provider ID
-            payload (dict): Elementum search payload
-        """
-        # Domain name preferred order:
-        # root_url -> base_url (see update_definitions()) -> opennic_dns_alias OR tor_dns_alias -> user defined alias
-        definition = definitions[provider]
-        if get_setting("use_opennic_dns", bool) and "opennic_dns_alias" in definition:
-            definition = get_alias(definition, definition["opennic_dns_alias"])
-        if get_setting("use_tor_dns", bool) and "tor_dns_alias" in definition:
-            definition = get_alias(definition, definition["tor_dns_alias"])
-        definition = get_alias(definition, get_setting("%s_alias" % provider))
-
-        show_query = definition['show_query'] if 'show_query' in definition and definition['show_query'] else ''
-        log.debug("[%s] Episode URL: %s%s" % (provider, definition['base_url'], show_query))
-        if get_setting('separate_sizes', bool):
-            self.min_size = get_float(get_setting('min_size_episodes'))
-            self.max_size = get_float(get_setting('max_size_episodes'))
-            self.check_sizes()
-        self.info = payload
-        self.url = u"%s%s" % (definition['base_url'], show_query)
-
-        self.collect_queries('tv', definition)
+        """ Setup method to define episode search parameters """
+        self.collect_queries('tv', self._setup(provider, payload, 'show_query', 'episodes'))
+        self.search_type = 'episode'
 
     def use_season(self, provider, payload):
-        """ Setup method to define season search parameters
-
-        Args:
-            provider (str): Provider ID
-            payload (dict): Elementum search payload
-        """
-        # Domain name preferred order:
-        # root_url -> base_url (see update_definitions()) -> opennic_dns_alias OR tor_dns_alias -> user defined alias
-        definition = definitions[provider]
-        if get_setting("use_opennic_dns", bool) and "opennic_dns_alias" in definition:
-            definition = get_alias(definition, definition["opennic_dns_alias"])
-        if get_setting("use_tor_dns", bool) and "tor_dns_alias" in definition:
-            definition = get_alias(definition, definition["tor_dns_alias"])
-        definition = get_alias(definition, get_setting("%s_alias" % provider))
-
-        season_query = definition['season_query'] if 'season_query' in definition and definition['season_query'] else ''
-        log.debug("[%s] Season URL: %s%s" % (provider, definition['base_url'], season_query))
-        if get_setting('separate_sizes', bool):
-            self.min_size = get_float(get_setting('min_size_seasons'))
-            self.max_size = get_float(get_setting('max_size_seasons'))
-            self.check_sizes()
-        self.info = payload
-        self.url = u"%s%s" % (definition['base_url'], season_query)
-
-        self.collect_queries('season', definition)
+        """ Setup method to define season search parameters """
+        self.collect_queries('season', self._setup(provider, payload, 'season_query', 'seasons'))
+        self.search_type = 'season'
 
     def use_anime(self, provider, payload):
-        """ Setup method to define anime search parameters
-
-        Args:
-            provider (str): Provider ID
-            payload (dict): Elementum search payload
-        """
-        definition = definitions[provider]
-        # Domain name preferred order:
-        # root_url -> base_url (see update_definitions()) -> opennic_dns_alias OR tor_dns_alias -> user defined alias
-        if get_setting("use_opennic_dns", bool) and "opennic_dns_alias" in definition:
-            definition = get_alias(definition, definition["opennic_dns_alias"])
-        if get_setting("use_tor_dns", bool) and "tor_dns_alias" in definition:
-            definition = get_alias(definition, definition["tor_dns_alias"])
-        definition = get_alias(definition, get_setting("%s_alias" % provider))
-
-        anime_query = definition['anime_query'] if 'anime_query' in definition and definition['anime_query'] else ''
-        log.debug("[%s] Anime URL: %s%s" % (provider, definition['base_url'], anime_query))
-        if get_setting('separate_sizes', bool):
-            self.min_size = get_float(get_setting('min_size_episodes'))
-            self.max_size = get_float(get_setting('max_size_episodes'))
-            self.check_sizes()
-        self.info = payload
+        """ Setup method to define anime search parameters """
+        definition = self._setup(provider, payload, 'anime_query', 'episodes')
         # Overwrite anime's original title if needed
         global overwrite_anime_original_title
         if 'titles' in self.info and self.info['titles']:
@@ -303,7 +225,6 @@ class Filtering:
             if overwrite_anime_original_title == 'en' or overwrite_anime_original_title == '2':
                 if 'en' in self.info['titles'] and self.info['titles']['en']:
                     self.info['titles']['original'] = self.info['titles']['en']
-        self.url = u"%s%s" % (definition['base_url'], anime_query)
 
         self.collect_queries('anime', definition)
 
@@ -446,6 +367,12 @@ class Filtering:
 
         for keyword in keywords:
             keyword = keyword.lower()
+            if keyword.startswith('languages'):
+                languages = self.priority_languages()
+                if keyword == 'languages:long':
+                    languages = [LANGUAGES.get(lang, lang) for lang in languages]
+                text = text.replace('{%s}' % keyword, ','.join(languages))
+
             if 'title' in keyword:
                 title = self.info['title']
                 provider_language = definitions[provider]['language']
@@ -485,9 +412,8 @@ class Filtering:
                             # If title for specific language cannot be read - cancel this query
                             return ""
                     except Exception as e:
-                        import traceback
                         log.error("%s failed with: %s" % (provider, repr(e)))
-                        map(log.debug, traceback.format_exc().split("\n"))
+                        log.debug(traceback.format_exc())
                 else:
                     log.debug("[%s] Not using any translation" % provider)
                 text = text.replace('{%s}' % keyword, title)
@@ -581,8 +507,6 @@ class Filtering:
             return False
 
         name = normalize_string(name)
-        if self.filter_title and self.title:
-            self.title = normalize_string(self.title)
 
         self.reason = "[%s] %70s ***" % (provider, name)
 
@@ -615,7 +539,28 @@ class Filtering:
             self.reason += " Size out of range ({0})".format(size)
             return False
 
+        if self.search_type and use_require_episode and not self.season_episode_matches(name):
+            self.reason += " Other season or episode"
+            return False
+
         return True
+
+    def season_episode_matches(self, name):
+        """ Checks that a name is for the searched season, and in an episode search also for the episode (see ``episodes.name_matches``)
+
+        Args:
+            name (str): Torrent name
+
+        Returns:
+            bool: ``False`` if the name is for another season or episode, ``True`` otherwise or without a searched season
+        """
+        season = self.info.get('season')
+        if season is None or season == '':
+            return True
+        episode = self.info.get('episode') if self.search_type == 'episode' else None
+        if episode is None or episode == '':
+            return name_matches(name, get_int(season))
+        return name_matches(name, get_int(season), get_int(episode))
 
     def in_size_range(self, size):
         """ Compares size ranges
@@ -653,37 +598,6 @@ class Filtering:
                 res = resolution
         return res, idx
 
-    def included(self, value, keys, strict=False):
-        """ Check if the keys are present in the string
-
-        Args:
-            value   (str): Name of the torrent to check
-            keys   (list): List of strings that must be included in ``value``
-            strict (bool): Boolean flag to accept or not partial results
-
-        Returns:
-            bool: True if any (or all if ``strict``) keys are included, False otherwise.
-        """
-        value = ' ' + value + ' '
-        if '*' in keys:
-            res = True
-        else:
-            value = value.lower()
-            res1 = []
-            for key in keys:
-                res2 = []
-                for item in re.split(r'\s', key):
-                    item = item.replace('_', ' ')  # for keyword like _HEVC_
-                    if strict:
-                        item = ' ' + item + ' '
-                    if item.lower() in value:
-                        res2.append(True)
-                    else:
-                        res2.append(False)
-                res1.append(all(res2))
-            res = any(res1)
-        return res
-
     def included_rx(self, value, keys):
         """ Check if the keys are matched in the string
 
@@ -694,53 +608,33 @@ class Filtering:
         Returns:
             bool: True if any of keys is included, False otherwise.
         """
-        value = ' ' + value.lower() + ' '
-        for key in keys:
-            rr = r'\W+(' + key + r')\W+'
-            if re.search(rr, value):
-                return True
-        return False
-
-    def unescape(self, name):
-        """ Unescapes all HTML entities from a string using
-            HTMLParser().unescape()
-
-        Args:
-            name (str): String to convert
-
-        Returns:
-            str: Converted string
-        """
-        name = name.replace('<![CDATA[', '').replace(']]', '')
-
-        if PY3:
-            name = html.unescape(name.lower())
-        else:
-            name = HTMLParser().unescape(name.lower())
-
-        return name
-
-    def exception(self, title=None):
-        """ Change the title to the standard name in torrent sites
-
-        Args:
-            title (str): Title to check
-
-        Returns:
-            str: Standard title
-        """
-        if title:
-            title = title.lower()
-            title = title.replace('csi crime scene investigation', 'CSI')
-            title = title.replace('law and order special victims unit', 'law and order svu')
-            title = title.replace('law order special victims unit', 'law and order svu')
-            title = title.replace('S H I E L D', 'SHIELD')
-
-        return title
+        if not keys:
+            return False
+        # One combined regex for all keys, compiled once for each list of keys
+        cache_key = tuple(keys)
+        rx = keys_rx.get(cache_key)
+        if rx is None:
+            rx = keys_rx[cache_key] = re.compile(r'\W+(' + '|'.join('(?:%s)' % key for key in keys) + r')\W+')
+        return bool(rx.search(' ' + value.lower() + ' '))
 
     def add_provider_language(self, language):
         if language not in self.provider_languages:
             self.provider_languages.append(language)
+
+    def priority_languages(self):
+        """ Languages for {languages} keywords: Burst language priority first, then the ones from Elementum
+
+        Returns:
+            list: ISO 639-1 codes, empty for no language priority
+        """
+        incoming = self.info.get('languages') or []
+        if isinstance(incoming, str):
+            incoming = incoming.split(',')
+        languages = []
+        for lang in language_priority + [lang.strip().lower() for lang in incoming if lang]:
+            if lang and lang not in languages:
+                languages.append(lang)
+        return languages
 
     def convert_language(self, language):
         if language == 'ru' or language == 'ua' or language == 'by':
@@ -770,6 +664,11 @@ def apply_filters(results_list):
     return results_list
 
 
+def provider_name(result):
+    """ Provider name of a result, without Kodi color tags """
+    return COLOR_TAGS_RE.sub('', result['provider'])
+
+
 def cleanup_results(results_list):
     """ Remove duplicate results, hash results without an info_hash, and sort by seeders
 
@@ -782,47 +681,31 @@ def cleanup_results(results_list):
     if len(results_list) == 0:
         return []
 
-    hashes = []
+    hashes = set()
     filtered_list = []
     for result in results_list:
         if not result['seeds'] and not use_allow_noseeds:
-            log.debug('[%s] Skipping due to no seeds: %s' % (result['provider'][16:-8], repr(result['name'])))
+            log.debug('[%s] Skipping due to no seeds: %s' % (provider_name(result), repr(result['name'])))
             continue
 
         if not result['uri']:
-            log.debug('[%s] Skipping due to empty uri: %s' % (result['provider'][16:-8], repr(result)))
+            log.debug('[%s] Skipping due to empty uri: %s' % (provider_name(result), repr(result)))
             continue
 
-        hash_ = result['info_hash'].upper()
-
+        hash_ = result['info_hash'] or ''
+        if not hash_ and result['uri'].startswith('magnet'):
+            hash_ = Magnet(result['uri']).info_hash or ''
         if not hash_:
-            try:
-                if result['uri'] and result['uri'].startswith('magnet'):
-                    hash_ = Magnet(result['uri']).info_hash.upper()
-                else:
-                    hash_ = py2_encode(result['uri'].split("|")[0])
-                    try:
-                        hash_ = hash_.encode()
-                    except:
-                        pass
-                    hash_ = hashlib.md5(hash_).hexdigest()
-            except:
-                pass
+            # Results without info hash are unique by their link, without appended headers
+            hash_ = hashlib.md5(result['uri'].split("|")[0].encode('utf-8', 'replace')).hexdigest()
 
         # Make sure all are upper-case and provider-scoped
         hash_ = result['provider'] + hash_.upper()
 
-        # try:
-        #     log.debug("[%s] Hash for %s: %s" % (result['provider'][16:-8], repr(result['name']), hash_))
-        # except Exception as e:
-        #     import traceback
-        #     log.warning("%s logging failed with: %s" % (result['provider'], repr(e)))
-        #     map(log.debug, traceback.format_exc().split("\n"))
-
-        if not any(existing == hash_ for existing in hashes):
+        if hash_ not in hashes:
             filtered_list.append(result)
-            hashes.append(hash_)
+            hashes.add(hash_)
         else:
-            log.debug('[%s] Skipping due to repeating hash: %s' % (result['provider'][16:-8], repr(result)))
+            log.debug('[%s] Skipping due to repeating hash: %s' % (provider_name(result), repr(result)))
 
     return sorted(filtered_list, key=lambda r: (get_int(r['seeds'])), reverse=True)

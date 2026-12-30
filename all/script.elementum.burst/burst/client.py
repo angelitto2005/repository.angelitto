@@ -4,11 +4,11 @@
 Burst web client
 """
 
-from future.utils import PY3, iteritems
-
 import re
 import os
 import urllib3
+import traceback
+import threading
 import requests
 import antizapret
 try:
@@ -20,32 +20,42 @@ except:
 from elementum.provider import log, get_setting
 from time import sleep
 from urllib3.util import connection
-from .utils import encode_dict, translatePath, is_ipv4_address
-if PY3:
-    from http.cookiejar import LWPCookieJar
-    from urllib.parse import urlparse, urlencode
-    unicode = str
-else:
-    from cookielib import LWPCookieJar
-    from urllib import urlencode
-    from urlparse import urlparse
-from kodi_six import xbmcaddon, py2_encode
+from .utils import encode_dict, is_ipv4_address, domain_matches
+from .providers.definitions import translatePath
+from http.cookiejar import LWPCookieJar
+from urllib.parse import urlparse, urlencode
+import xbmcaddon
 
 from requests.packages.urllib3.util.retry import Retry
 from requests.adapters import HTTPAdapter
 from requests.cookies import create_cookie
+from requests.structures import CaseInsensitiveDict
 
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"
 if os.name == 'nt':
-    USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36"
+    USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"
 
 if get_setting("use_custom_user_agent", bool):
-    agent = get_setting("custom_user_agent", unicode)
+    agent = get_setting("custom_user_agent", str)
     if agent:
         USER_AGENT = agent
         log.debug("Using custom User Agent: %s" % (USER_AGENT))
 
+# Synced cookies are bound to the browser User-Agent, so use it even when this run cannot fetch the Gist
+if get_setting("cookie_sync_enabled", bool):
+    agent = get_setting("cookie_sync_useragent", str)
+    if agent:
+        USER_AGENT = agent
+
+# Navigation Accept headers of the browsers
+CHROME_ACCEPT = 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7'
+FIREFOX_ACCEPT = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+
 PATH_TEMP = translatePath("special://temp")
+# (connect, read) seconds, so a stalled tracker can't hold a provider thread forever
+REQUEST_TIMEOUT = (5, 20)
+# Cookie jar file is shared by all provider threads
+cookies_lock = threading.Lock()
 
 # Custom DNS default data
 OPENNIC_API_URL = 'https://api.opennicproject.org/geoip/?bare&res=3&adm=3&rnd=true&ipv=4'
@@ -72,16 +82,19 @@ urllib3.disable_warnings()
 # Kodi settings
 proxy_enabled = get_setting("proxy_enabled", bool)
 proxy_use_type = get_setting("proxy_use_type", int)
-proxy_host = get_setting("proxy_host", unicode)
+proxy_host = get_setting("proxy_host", str)
 proxy_port = get_setting("proxy_port", int)
-proxy_login = get_setting("proxy_login", unicode)
-proxy_password = get_setting("proxy_password", unicode)
+proxy_login = get_setting("proxy_login", str)
+proxy_password = get_setting("proxy_password", str)
 proxy_type = get_setting("proxy_type", int)
 use_custom_dns = get_setting("use_custom_dns", bool)
-public_dns_list = get_setting("public_dns_list", unicode)
-use_opennic_dns = get_setting("use_opennic_dns", bool)
+public_dns_list = get_setting("public_dns_list", str)
+use_opennic_dns = use_custom_dns and get_setting("use_opennic_dns", bool)
 use_tor_dns = get_setting("use_tor_dns", bool)
 use_elementum_proxy = get_setting("use_elementum_proxy", bool)
+# Shared single instance: each xbmcaddon.Addon() makes Kodi load Elementum's settings file again
+elementum_addon = xbmcaddon.Addon(id='plugin.video.elementum')
+use_elementum_internal_proxy = use_elementum_proxy and elementum_addon.getSetting('internal_proxy_enabled') == "true"
 
 def FetchOpenNICDnsServers():
     try:
@@ -190,7 +203,9 @@ class Client:
             connect=2,
             redirect=3,
             backoff_factor=0.2,
-            status_forcelist=[429, 500, 502, 503, 504]
+            # Not 429 and 503: retrying rate limits and Cloudflare challenges right away looks like a bot
+            status_forcelist=[500, 502, 504],
+            respect_retry_after_header=False
         )
 
         self.session.mount('http://', HTTPAdapter(max_retries=retries))
@@ -222,13 +237,14 @@ class Client:
         if use_custom_dns and platform_can_resolve:
             connection.create_connection = patched_create_connection
 
-        if use_elementum_proxy:
-            elementum_addon = xbmcaddon.Addon(id='plugin.video.elementum')
-            if elementum_addon and elementum_addon.getSetting('internal_proxy_enabled') == "true":
-                self.proxy_url = "{0}://{1}:{2}".format("http", "127.0.0.1", "65222")
-                if info and "internal_proxy_url" in info:
-                    self.proxy_url = info["internal_proxy_url"]
-        if proxy['enabled']:
+        if use_elementum_internal_proxy:
+            self.proxy_url = "{0}://{1}:{2}".format("http", "127.0.0.1", "65222")
+            if info and info.get("internal_proxy_url"):
+                self.proxy_url = info["internal_proxy_url"]
+        if proxy['enabled'] and use_elementum_internal_proxy:
+            # Any other proxy would skip browser impersonation, Elementum's internal proxy uses Elementum's proxy settings
+            log.debug("Ignoring Burst proxy settings, requests go through Elementum's internal proxy")
+        elif proxy['enabled']:
             if proxy['use_type'] == 0 and info and "proxy_url" in info:
                 log.debug("Setting proxy from Elementum: %s" % (info["proxy_url"]))
 
@@ -243,6 +259,7 @@ class Client:
             elif proxy['use_type'] == 2 and info and "proxy_url" in info:
                 log.debug("Setting proxy with hosts resolve from Elementum: %s" % (info["proxy_url"]))
 
+                self.proxy_url = info["proxy_url"]
                 proxy_url_scheme_separator = '://'
                 elementum_proxy_url_parts = info["proxy_url"].split(proxy_url_scheme_separator)
                 elementum_proxy_url_prefix = elementum_proxy_url_parts[0].lower()
@@ -260,9 +277,6 @@ class Client:
                 'https': self.proxy_url,
             }
 
-    def _create_cookies(self, payload):
-        return urlencode(payload)
-
     def _locate_cookies(self, url=''):
         cookies_path = os.path.join(PATH_TEMP, 'burst')
         if not os.path.exists(cookies_path):
@@ -275,15 +289,17 @@ class Client:
 
     def _read_cookies(self, url=''):
         self._cookies_filename = self._locate_cookies(url)
-        if os.path.exists(self._cookies_filename):
-            try:
-                self._cookies.load(self._cookies_filename)
-            except Exception as e:
-                log.debug("Reading cookies error: %s" % repr(e))
+        with cookies_lock:
+            if os.path.exists(self._cookies_filename):
+                try:
+                    # Drops expired cookies, cookie_sync() warns about expired ones it skips
+                    self._cookies.load(self._cookies_filename)
+                except Exception as e:
+                    log.debug("Reading cookies error: %s" % repr(e))
 
     def cookie_exists(self, cookie_name, domain):
         for cookie in self._cookies:
-            if cookie.name == cookie_name and cookie.domain in domain:
+            if cookie.name == cookie_name and domain_matches(domain, cookie.domain) and not cookie.is_expired():
                 return True
         return False
 
@@ -291,33 +307,34 @@ class Client:
         cookie_obj = create_cookie(domain=cookie["domain"], name=cookie["name"], value=cookie["value"], path=cookie["path"], secure=cookie["secure"], expires=cookie["expirationDate"], discard=False, rest=cookie["rest"])
         self._cookies.set_cookie(cookie_obj)
 
-    def save_cookies(self):
+    def save_cookies(self, cookies=None):
+        """ Saves the whole jar, or only given cookies merged into the saved jar """
         self._cookies_filename = self._locate_cookies(self.url)
 
-        try:
-            self._cookies.save(self._cookies_filename)
-        except Exception as e:
-            log.debug("Saving cookies error: %s" % repr(e))
+        with cookies_lock:
+            try:
+                jar = self._cookies
+                if cookies is not None:
+                    # Jar loaded before the request would overwrite cookies saved by other threads since
+                    jar = LWPCookieJar()
+                    if os.path.exists(self._cookies_filename):
+                        jar.load(self._cookies_filename)
+                    for cookie in cookies:
+                        jar.set_cookie(cookie)
+                jar.save(self._cookies_filename)
+            except Exception as e:
+                log.debug("Saving cookies error: %s" % repr(e))
 
     def _good_spider(self):
         self._counter += 1
         if self._counter > 1:
             sleep(0.25)
 
-    def cookies(self):
-        """ Saved client cookies
-
-        Returns:
-            list: A list of saved Cookie objects
-        """
-        return self._cookies
-
-    def open(self, url, language='en', post_data=None, get_data=None, headers=None):
+    def open(self, url, post_data=None, get_data=None, headers=None):
         """ Opens a connection to a webpage and saves its HTML content in ``self.content``
 
         Args:
             url        (str): The URL to open
-            language   (str): The language code for the ``Content-Language`` header
             post_data (dict): POST data for the request
             get_data  (dict): GET data for the request
         """
@@ -330,10 +347,8 @@ class Client:
             proxy = self.antizapret_proxy.detect(host=parsed.netloc)
             if proxy:
                 log.debug("Detected Antizapret proxy for %s: %s" % (parsed.netloc, proxy))
-                self.session.proxies = {
-                    'http': proxy,
-                    'https': proxy,
-                }
+            # Reset for hosts without a proxy, session keeps proxies from the previous request otherwise
+            self.session.proxies = {'http': proxy, 'https': proxy} if proxy else {}
 
         log.debug("Opening URL: %s" % repr(url))
         if self.session.proxies:
@@ -345,30 +360,47 @@ class Client:
         # log.debug("Cookies for %s: %s" % (repr(url), repr(self._cookies)))
 
         # Default headers for any request. Pretend like we are the usual browser.
-        req_headers = {
-            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.9',
+        req_headers = CaseInsensitiveDict({
+            'Accept': FIREFOX_ACCEPT if 'Firefox/' in self.user_agent else CHROME_ACCEPT,
             'Accept-Language': 'ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7,uk;q=0.6,pl;q=0.5',
-            'Cache-Control': 'max-age=0',
-            'Content-Language': language,
-            'Origin': url,
+            'Priority': 'u=0, i',
             'Referer': url,
+            'Sec-Fetch-Dest': 'document',
+            'Sec-Fetch-Mode': 'navigate',
+            'Sec-Fetch-Site': 'same-origin',
+            'Sec-Fetch-User': '?1',
+            'Upgrade-Insecure-Requests': '1',
             'User-Agent': self.user_agent
-        }
+        })
 
-        # Remove referer for API providers
+        # Browsers send Origin, without path, only with POST for page navigation
+        if post_data:
+            parsed = urlparse(url)
+            req_headers['Origin'] = "%s://%s" % (parsed.scheme, parsed.netloc)
+
+        # API providers are not browser pages
         if self.is_api:
-            del req_headers['Referer']
+            for key in ('Priority', 'Referer', 'Sec-Fetch-Dest', 'Sec-Fetch-Mode', 'Sec-Fetch-Site', 'Sec-Fetch-User', 'Upgrade-Insecure-Requests'):
+                del req_headers[key]
 
         # If headers passed to open() call - we overwrite headers.
         if headers:
-            for key, value in iteritems(headers):
+            for key, value in headers.items():
                 if key == ':path':
                     u = urlparse(url)
                     value = u.path
                 if value:
                     req_headers[key] = value
-                elif key.capitalize() in req_headers:
-                    del req_headers[key.capitalize()]
+                elif key in req_headers:
+                    del req_headers[key]
+
+        # XHR requests are not navigation, keep fetch metadata consistent with that
+        if 'X-Requested-With' in req_headers and 'Sec-Fetch-Mode' in req_headers:
+            req_headers['Sec-Fetch-Dest'] = 'empty'
+            req_headers['Sec-Fetch-Mode'] = 'cors'
+            req_headers.pop('Sec-Fetch-User', None)
+            req_headers.pop('Upgrade-Insecure-Requests', None)
+            req_headers['Priority'] = 'u=1, i'
 
         if self.token:
             req_headers["Authorization"] = self.token
@@ -382,12 +414,20 @@ class Client:
         prepped = self.session.prepare_request(req)
         self.request_headers = prepped.headers
 
+        # Do not leave previous response around if this request fails
+        self.status = None
+        self.content = ''
+        self.headers = dict()
+
         try:
             self._good_spider()
-            with self.session.send(prepped) as response:
+            with self.session.send(prepped, timeout=REQUEST_TIMEOUT) as response:
                 self.headers = response.headers
                 self.status = response.status_code
                 self.url = response.url
+
+                if response.headers.get('cf-mitigated') == 'challenge':
+                    log.warning("Cloudflare challenge for %s: open the site in the browser with cookie sync, from the same IP, to refresh its cookies" % (urlparse(url).netloc))
 
                 if self.response_charset:
                     self.content = response.content.decode(self.response_charset, 'ignore')
@@ -396,6 +436,11 @@ class Client:
                 self.request_cookies = response.request.headers.get('Cookie')
                 self.response_cookies = response.cookies.get_dict()
 
+                # Keep cookies set by sites, cookie sync pushes changed ones back to the Gist
+                set_cookies = [cookie for r in response.history + [response] for cookie in r.cookies]
+                if set_cookies:
+                    self.save_cookies(set_cookies)
+
         except requests.exceptions.InvalidSchema as e:
             # If link points to a magnet: then it can be used as a content
             matches = re.findall('No connection adapters were found for \'(.*?)\'', str(e))
@@ -403,13 +448,11 @@ class Client:
                 self.content = matches[0]
                 return True
 
-            import traceback
             log.error("%s failed with %s:" % (repr(url), repr(e)))
-            map(log.debug, traceback.format_exc().split("\n"))
+            log.debug(traceback.format_exc())
         except Exception as e:
-            import traceback
             log.error("%s failed with %s:" % (repr(url), repr(e)))
-            map(log.debug, traceback.format_exc().split("\n"))
+            log.debug(traceback.format_exc())
 
         log.debug("Status for %s : %s" % (repr(url), str(self.status)))
         if self.status != 200:
@@ -435,21 +478,16 @@ class Client:
             if not prerequest.startswith('http'):
                 prerequest = root_url + prerequest
             log.debug("Running prerequest to %s" % (prerequest))
-            self.open(py2_encode(prerequest), headers=headers)
+            self.open(prerequest, headers=headers)
 
-        if self.open(py2_encode(url), post_data=encode_dict(data, self.request_charset), headers=headers):
+        if self.open(url, post_data=encode_dict(data, self.request_charset), headers=headers):
             try:
                 if fails_with and re.search(fails_with, self.content):
                     self.status = 'Wrong username or password'
                     return False
             except Exception as e:
                 log.debug("Login failed with: %s" % e)
-                try:
-                    if re.search(fails_with, self.content.decode('utf-8')):
-                        self.status = 'Wrong username or password'
-                        return False
-                except:
-                    return False
+                return False
 
             return True
 
