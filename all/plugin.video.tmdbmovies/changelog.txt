@@ -1,3 +1,8 @@
+1.1.410
+- Kodi shutdown hang fixed: the loading screen, source scan dialog and Skip Recap/Intro/Outro/Credits overlay are shown by the addon service without modal threads, so the play invocation no longer keeps Kodi waiting ("script didn't stop in 5 seconds").
+- Skip overlay: 15-second countdown runs in the service; Skip, No, Back and timeout behave as before.
+- TV interface: fullscreen trailer window no longer uses a modal thread; the post-stop dialog helper no longer spawns a watchdog thread (Kodi closes modal dialogs itself on exit).
+
 1.1.409
 - Usenet: indexers that cap the IMDb id at 16777215 no longer hide recent titles (real IMDb id from 16777215 up). The capped id is not a conflict; a different IMDb id, TVDB id, language or air date still is.
 

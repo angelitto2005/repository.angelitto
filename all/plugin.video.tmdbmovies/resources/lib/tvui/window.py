@@ -1627,12 +1627,24 @@ class TVWindow(xbmcgui.WindowXML):
                          name='tmdbmovies-tv-fullwin', daemon=True).start()
 
     def _run_full(self, window):
+        # Non-modal show() + poll loop instead of doModal() on a helper thread:
+        # Kodi's invoker waits for every Python thread at script end, so a modal
+        # loop stuck here would keep the TV UI invocation alive at shutdown.
+        # xbmc.sleep pumps pending calls, so onAction/onInit still run here.
+        mon = xbmc.Monitor()
         try:
-            window.doModal()
+            window.show()
+            while not getattr(window, '_closed', False) and not mon.abortRequested():
+                xbmc.sleep(100)
         except Exception:
             log('full trailer window error: ' + traceback.format_exc(),
                 xbmc.LOGERROR)
         finally:
+            try:
+                if not getattr(window, '_closed', False):
+                    window.close()
+            except Exception:
+                pass
             self._full_window_closed(window)
 
     def _muted_now(self):

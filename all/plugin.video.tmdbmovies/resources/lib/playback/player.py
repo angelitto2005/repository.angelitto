@@ -3316,7 +3316,7 @@ def _close_error_dialogs_for(seconds=6.0):
                      name='tmdbmovies-close-error').start()
 
 
-_loading_dialog = {'dlg': None, 'done': False, 'monitor': None, 'av_event': None, 'lines': [], 'percent': 0}
+_loading_dialog = {'active': False, 'token': '', 'done': False, 'monitor': None, 'av_event': None, 'lines': [], 'percent': 0}
 
 # Never fires on the setResolvedUrl path; watchdog uses fullscreen+HasVideo.
 _av_started_event = threading.Event()
@@ -3474,36 +3474,47 @@ def _set_loading_lines(info_lines, flag=None):
     if lines == (_loading_dialog.get('lines') or []):
         return
     _loading_dialog['lines'] = lines
-    dlg = _loading_dialog.get('dlg')
-    if dlg is not None:
+    if _loading_dialog.get('active'):
         try:
-            dlg.update(_loading_text(), _loading_dialog.get('percent', 0))
+            xbmcgui.Window(10000).setProperty('tmdbmovies.loading_lines', _loading_text())
         except Exception:
             pass
 
 
 def _close_loading_dialog(reason=''):
-    dlg = _loading_dialog.get('dlg')
-    _loading_dialog['dlg'] = None
-    if dlg is not None:
+    token = _loading_dialog.get('token') or ''
+    was_active = bool(_loading_dialog.get('active') or token)
+    _loading_dialog['active'] = False
+    _loading_dialog['token'] = ''
+    if was_active:
         log('[PLAYER] loading dialog closed (%s)' % (reason or 'close'))
         try:
-            dlg.close()
+            win = xbmcgui.Window(10000)
+            if token and (win.getProperty('tmdbmovies.loading_open') or '') == token:
+                win.clearProperty('tmdbmovies.loading_open')
+            win.clearProperty('tmdbmovies.torrserver_flag')
         except Exception:
             pass
+
+
+def _loading_cancelled():
+    """True when the viewer closed the dialog (the service clears the token)."""
+    token = _loading_dialog.get('token') or ''
+    if not token or not _loading_dialog.get('active'):
+        return False
     try:
-        xbmcgui.Window(10000).clearProperty('tmdbmovies.torrserver_flag')
+        win = xbmcgui.Window(10000)
+        return (win.getProperty('tmdbmovies.loading_open') or '') != token
     except Exception:
-        pass
+        return False
 
 
 def _open_loading_dialog(art, info_lines=None, stream=None):
     """Simple fanart + clearlogo + source info screen while the picked
-    source prepares (TV-launched plays only). Closed by the watchdog
-    at the first frame, or shortly after the whole rollover finishes
-    without playback (the 120s cap is only a backstop). No watcher
-    thread polls the player here: one started before PlayFile blocked
-    Kodi from opening the resolved stream at all (measured on Mi Box)."""
+    source prepares. The dialog is shown by the service (loading_dialog_host);
+    this invocation only publishes its state through Window(10000) properties,
+    so no dialog/modal thread is left in the play invocation for Kodi's
+    invoker to wait on at script end."""
     _close_loading_dialog('superseded')
     try:
         win = xbmcgui.Window(10000)
@@ -3517,34 +3528,26 @@ def _open_loading_dialog(art, info_lines=None, stream=None):
             win.setProperty('tmdbmovies.poster', art['poster'])
         if art.get('clearlogo'):
             win.setProperty('tmdbmovies.clearlogo', art['clearlogo'])
-        dlg = ScanProgressDialog('resolver_window.xml', ADDON.getAddonInfo('path'), 'Default', '1080i')
-        try:
-            dlg.is_loading_dialog = True
-        except Exception:
-            pass
     except Exception:
         return
-    _loading_dialog['dlg'] = dlg
+    token = '%s-%s' % (os.getpid(), int(time.time() * 1000))
+    _loading_dialog['token'] = token
+    _loading_dialog['active'] = True
     _loading_dialog['done'] = False
     _av_started_event.clear()
     _loading_dialog['monitor'] = None
     _loading_dialog['av_event'] = _av_started_event
     _loading_dialog['lines'] = list(info_lines or [])
     _loading_dialog['percent'] = 0
-    log('[PLAYER] loading dialog opened')
-
-    def _run():
-        try:
-            dlg.doModal()
-        except Exception:
-            pass
-
-    threading.Thread(target=_run, daemon=True, name='tmdbmovies-loading').start()
-    time.sleep(0.15)
     try:
-        dlg.update(_loading_text(), 0)
+        win.setProperty('tmdbmovies.loading_lines', _loading_text())
+        win.setProperty('tmdbmovies.loading_percent', '0')
+        win.setProperty('tmdbmovies.loading_open', token)
     except Exception:
-        pass
+        _loading_dialog['active'] = False
+        _loading_dialog['token'] = ''
+        return
+    log('[PLAYER] loading dialog opened')
 
     def _watch():
         # Close at fullscreen+HasVideo (+hold); never while resolving/playing.
@@ -3558,7 +3561,7 @@ def _open_loading_dialog(art, info_lines=None, stream=None):
         saw_gap = False
         close_reason = 'cap120'
         while time.time() < deadline:
-            if _loading_dialog.get('dlg') is not dlg:
+            if _loading_dialog.get('token') != token:
                 return
             try:
                 _fs = xbmc.getCondVisibility('Window.IsActive(fullscreenvideo)')
@@ -3608,7 +3611,7 @@ def _open_loading_dialog(art, info_lines=None, stream=None):
                 pct = min(95, int(_loading_dialog.get('percent', 0)) + 5)
                 _loading_dialog['percent'] = pct
                 try:
-                    dlg.update(_loading_text(), pct)
+                    xbmcgui.Window(10000).setProperty('tmdbmovies.loading_percent', str(pct))
                 except Exception:
                     pass
             time.sleep(0.15)
@@ -3853,6 +3856,16 @@ def start_playback_monitor(player_instance, dialog=None):
             watched_duration = time.time() - player_instance.playback_start_time
         
         log(f"[PLAYER-MONITOR] Player stopped after {int(watched_duration)}s")
+        # Kodi's invoker waits at script end for every Python thread of this
+        # interpreter, daemon or not. One stuck thread here keeps the invoker
+        # alive forever (and Kodi hangs at exit), so log what is still running.
+        try:
+            from resources.lib.core.threads import alive as _alive_threads
+            _still = _alive_threads()
+            if _still:
+                log("[PLAYER-MONITOR] threads alive at stop: %s" % ', '.join(_still))
+        except Exception:
+            pass
         
         # Failed before the first frame: Kodi's "Playback failed" okdialog must
         # not stay on screen (the loading dialog closes ~2s after this).
@@ -4913,8 +4926,7 @@ def _play_with_rollover_inner(streams, start_index, tmdb_id, c_type, season, epi
         if not _play_attempt_is_current(_attempt):
             log("[PLAYER] Stale rollover attempt cancelled")
             return
-        _ldlg = _loading_dialog.get('dlg')
-        if _ldlg is not None and getattr(_ldlg, 'is_canceled', False):
+        if _loading_cancelled():
             log("[PLAYER] Loading dialog cancelled by viewer - aborting rollover")
             try:
                 _cwin = xbmcgui.Window(10000)
@@ -4944,12 +4956,12 @@ def _play_with_rollover_inner(streams, start_index, tmdb_id, c_type, season, epi
                 log(f"[PLAYER] Skip source {i+1}: type {current_type} != {initial_type}")
                 continue
 
-            if not is_p2p and _loading_dialog.get('dlg') is not None:
+            if not is_p2p and _loading_dialog.get('active'):
                 _set_loading_lines(build_source_info_lines(stream, i), _stream_quality_flag(stream))
 
             if is_p2p:
                 try:
-                    if _loading_dialog.get('dlg') is not None:
+                    if _loading_dialog.get('active'):
                         _close_loading_dialog('p2p')
                     from resources.lib.torrserver.torrserver_engine import get_torrserver_url
                     item_info = {
@@ -5308,8 +5320,7 @@ def _play_with_rollover_inner(streams, start_index, tmdb_id, c_type, season, epi
         if not _play_attempt_is_current(_attempt):
             log("[PLAYER] stale source ignored before playback")
             return
-        _ldlg = _loading_dialog.get('dlg')
-        if _ldlg is not None and getattr(_ldlg, 'is_canceled', False):
+        if _loading_cancelled():
             log("[PLAYER] Loading dialog cancelled by viewer - aborting before PlayFile")
             try:
                 _cwin = xbmcgui.Window(10000)
@@ -5972,18 +5983,14 @@ def _resolve_selected_index(selected_index, selected_data, streams):
 
 
 def _show_modal_abortable(dialog):
-    """doModal() care se inchide automat la shutdown Kodi."""
-    mon = xbmc.Monitor()
-    _done = {'flag': False}
-    def _watch():
-        while not mon.abortRequested() and not _done['flag']:
-            time.sleep(0.5)
-        if mon.abortRequested():
-            try: dialog.close()
-            except: pass
-    threading.Thread(target=_watch, daemon=True).start()
+    """doModal() for main-thread dialogs (ResultsWindow, post-stop prompts).
+
+    Kodi 21 closes a modal dialog by itself when the application stops
+    (Window::doModal checks g_application.m_bStop), so no watchdog thread is
+    needed here - a thread closing the dialog from outside was one more way
+    to leave a modal loop running at shutdown.
+    """
     dialog.doModal()
-    _done['flag'] = True
 
 # Heartbeat for the TV trailer guard; lapses when refreshing stops.
 def _mark_searching(seconds=15.0):
@@ -5993,33 +6000,6 @@ def _mark_searching(seconds=15.0):
     except Exception:
         pass
 
-
-class ScanProgressDialog(xbmcgui.WindowXMLDialog):
-    def __init__(self, *args, **kwargs):
-        self.is_canceled = False
-        self.is_loading_dialog = False
-    def onInit(self):
-        pass
-    def onIdle(self):
-        _mark_searching(6.0)
-    def update(self, content, percent):
-        _mark_searching(6.0)
-        try: self.getControl(2000).setText(content)
-        except: pass
-        try: self.getControl(5000).setPercent(percent)
-        except: pass
-    def onAction(self, action):
-        if action in (xbmcgui.ACTION_PARENT_DIR, xbmcgui.ACTION_PREVIOUS_MENU, xbmcgui.ACTION_STOP, xbmcgui.ACTION_NAV_BACK):
-            # Over a presenting film, STOP/BACK stops the player.
-            if getattr(self, 'is_loading_dialog', False):
-                try:
-                    if xbmc.getCondVisibility('Player.HasVideo') and \
-                            xbmc.getCondVisibility('Window.IsActive(fullscreenvideo)'):
-                        xbmc.Player().stop()
-                except Exception:
-                    pass
-            self.is_canceled = True
-            self.close()
 
 def _clear_pack_open(stream):
     """Drop the open_pack guess for a release that did not carry the episode.
@@ -6472,38 +6452,54 @@ def list_sources(params):
 
 
     # Scan dialog also on the cache path (no DialogBusy while preparing).
-    dialog = None
-    _dialog_thread = None
+    # The dialog itself is shown by the service (loading_dialog_host); this
+    # invocation only publishes its state through Window(10000) properties,
+    # so no modal dialog thread is left for Kodi's invoker to wait on.
+    scan_token = ''
 
     def _open_scan_dialog():
-        nonlocal dialog, _dialog_thread
-        if dialog is not None:
-            return dialog
+        nonlocal scan_token
+        if scan_token:
+            return
         try:
             # Same header variant as the scan branch on every path.
             win.setProperty('tmdbmovies.scanning_mode', 'true')
             win.clearProperty('tmdbmovies.torrserver_flag')
+            win.clearProperty('tmdbmovies.scan_cancelled')
+            win.setProperty('tmdbmovies.scan_text', '')
+            win.setProperty('tmdbmovies.scan_percent', '0')
             _set_dialog_header('[UPPERCASE]Press BACK to Exit[/UPPERCASE]')
         except Exception:
             pass
-        dialog = ScanProgressDialog('resolver_window.xml', ADDON.getAddonInfo('path'), 'Default', '1080i')
-        _dialog_thread = threading.Thread(target=dialog.doModal, daemon=True)
-        _dialog_thread.start()
-        time.sleep(0.2)
-        try: dialog.update('', 0)
-        except: pass
-        return dialog
+        scan_token = '%s-%s-scan' % (os.getpid(), int(time.time() * 1000))
+        try:
+            win.setProperty('tmdbmovies.scan_open', scan_token)
+        except Exception:
+            pass
+
+    def _scan_update(text, percent):
+        try:
+            win.setProperty('tmdbmovies.scan_text', text or '')
+            win.setProperty('tmdbmovies.scan_percent', str(int(percent or 0)))
+        except Exception:
+            pass
+
+    def _scan_cancelled():
+        if not scan_token:
+            return False
+        try:
+            return (win.getProperty('tmdbmovies.scan_cancelled') or '') == scan_token
+        except Exception:
+            return False
 
     def _close_scan_dialog():
-        nonlocal dialog, _dialog_thread
-        if dialog is not None:
-            try: dialog.close()
-            except: pass
-        if _dialog_thread is not None:
-            _dialog_thread.join(timeout=2.0)
-        dialog = None
-        _dialog_thread = None
+        nonlocal scan_token
+        token, scan_token = scan_token, ''
         try:
+            if token and (win.getProperty('tmdbmovies.scan_open') or '') == token:
+                win.clearProperty('tmdbmovies.scan_open')
+            if token and (win.getProperty('tmdbmovies.scan_cancelled') or '') == token:
+                win.clearProperty('tmdbmovies.scan_cancelled')
             win.clearProperty('tmdbmovies.scanning_mode')
         except Exception:
             pass
@@ -6648,16 +6644,10 @@ def list_sources(params):
                     else:
                         rows.append("[B][COLOR lime]Finalizing...[/COLOR][/B]")
                     _scan_text = "[CR]".join(rows)
-                    dialog.update(_scan_text, status_data.get('percent', percent))
+                    _scan_update(_scan_text, status_data.get('percent', percent))
                 else:
                     _scan_text = str(status_data.get('estuary', str(status_data)))
-                    dialog.update(_scan_text, percent)
-                try:
-                    # Mirror for the TV instant search overlay.
-                    win.setProperty('tmdbmovies.scan_text', _scan_text)
-                    win.setProperty('tmdbmovies.scan_percent', str(percent))
-                except Exception:
-                    pass
+                    _scan_update(_scan_text, percent)
             except Exception as e:
                 log(f"[SCAN] Progress error: {e}")
             return True
@@ -6691,14 +6681,13 @@ def list_sources(params):
 
         # Asteapta scanare terminata SAU user apasa BACK
         while not scan_done.is_set() and not _mon.abortRequested():
-            if dialog.is_canceled:
+            if _scan_cancelled():
                 scan_canceled.set()
                 break
             xbmc.sleep(100)
 
         if scan_canceled.is_set():
-            try: dialog.close()
-            except: pass
+            _close_scan_dialog()
             for _ in range(50):
                 if scan_done.is_set() or _mon.abortRequested():
                     break
@@ -6801,13 +6790,11 @@ def list_sources(params):
         except: pass
         return
     
-    if dialog is not None:
+    if scan_token:
         try:
             _final_text = _final_scan_lines(filtered_streams)
             if _final_text:
-                dialog.update(_final_text, 100)
-                win.setProperty('tmdbmovies.scan_text', _final_text)
-                win.setProperty('tmdbmovies.scan_percent', '100')
+                _scan_update(_final_text, 100)
         except Exception:
             pass
 
@@ -6997,7 +6984,7 @@ def list_sources(params):
 
     seek_override = None
     if ret < 0:
-        if dialog is not None and getattr(dialog, 'is_canceled', False):
+        if _scan_cancelled():
             _close_scan_dialog()
             try: xbmcplugin.setResolvedUrl(_current_handle(), False, xbmcgui.ListItem())
             except: pass

@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 
 
+import os
 import re
-import threading
+import time
 import xbmc
 import xbmcgui
 import requests
@@ -161,83 +162,8 @@ class SegmentScraper:
         return final
 
 
-# Skip window (top-right, transparent). Acelasi layout pentru toate segmentele.
-class SkipIntroWindow(xbmcgui.WindowXMLDialog):
-    def __init__(self, *args, **kwargs):
-        self.title = kwargs.get('title', '')
-        self.poster = kwargs.get('poster', '')
-        self.action = kwargs.get('action', 'Skip Intro')
-        self.timer = int(kwargs.get('timer', _SKIP_COUNTDOWN_SEC))
-        self.result = False
-        self.is_closed = False
-        self._ready = False
-        self._close_lock = threading.Lock()
-        self._close_sent = False
-
-    def onInit(self):
-        self._ready = True
-        try:
-            self.setProperty('tmdbmovies.si_title', self.title)
-            self.setProperty('tmdbmovies.si_poster', self.poster)
-            self.setProperty('tmdbmovies.si_action', self.action)
-            self.setProperty('tmdbmovies.si_countdown', str(self.timer))
-            self.setFocusId(3011)
-        except: pass
-        threading.Thread(target=self._countdown, daemon=True).start()
-
-    def _countdown(self):
-        while self.timer > 0 and not self.is_closed:
-            try:
-                self.setProperty('tmdbmovies.si_countdown', str(self.timer))
-                self.getControl(5000).setPercent(int((self.timer / float(_SKIP_COUNTDOWN_SEC)) * 100))
-            except: pass
-            xbmc.sleep(1000)
-            self.timer -= 1
-        if not self.is_closed and self.timer <= 0:
-            self.result = False
-            self.close()
-
-    def onClick(self, controlId):
-        if controlId == 3011:
-            self.result = True
-        self.is_closed = True
-        self.close()
-
-    def onAction(self, action):
-        try:
-            if action.getId() in (9, 10, 13, 92, 110):  # Back/Stop/Escape etc.
-                self.is_closed = True
-                self.result = False
-                self.close()
-        except: pass
-
-    def close(self):
-        with self._close_lock:
-            if self._close_sent:
-                return
-            self._close_sent = True
-        self.is_closed = True
-        try:
-            xbmcgui.WindowXMLDialog.close(self)
-        except: pass
-
-
-def _show_modal(dialog):
-    """doModal care se inchide automat la shutdown Kodi."""
-    mon = xbmc.Monitor()
-    _done = {'flag': False}
-
-    def _watch():
-        while not mon.abortRequested() and not _done['flag']:
-            threading.Event().wait(0.5)
-        if mon.abortRequested():
-            try:
-                dialog.close()
-            except: pass
-
-    threading.Thread(target=_watch, daemon=True).start()
-    dialog.doModal()
-    _done['flag'] = True
+# Skip overlay (top-right, transparent): shown by the service dialog host
+# (loading_dialog_host.py), not by a modal thread in this play invocation.
 
 
 def _player_is_movie(player):
@@ -652,15 +578,50 @@ def _prompt_info(player):
 def _prompt_and_maybe_skip(player, target, kind, title, poster):
     try:
         action = _SEGMENT_LABELS.get(kind, 'Skip')
-        win = SkipIntroWindow(
-            'skip_intro.xml', ADDON.getAddonInfo('path'), 'Default', '1080i',
-            title=title, poster=poster, timer=_SKIP_COUNTDOWN_SEC, action=action
-        )
-        _show_modal(win)
-        do_skip = win.result
+        token = '%s-%s' % (os.getpid(), int(time.time() * 1000))
+        win = None
         try:
-            win.close()
-        except: pass
+            win = xbmcgui.Window(10000)
+            win.clearProperty('tmdbmovies.skip_result')
+            win.setProperty('tmdbmovies.skip_title', title or '')
+            win.setProperty('tmdbmovies.skip_poster', poster or '')
+            win.setProperty('tmdbmovies.skip_action', action)
+            win.setProperty('tmdbmovies.skip_open', token)
+        except Exception:
+            win = None
+        do_skip = False
+        # The dialog itself is shown by the service (loading_dialog_host) and
+        # counts down there; this worker only waits for the answer.
+        deadline = time.time() + _SKIP_COUNTDOWN_SEC + 2.0
+        while time.time() < deadline:
+            try:
+                result = (win.getProperty('tmdbmovies.skip_result') or '').strip() if win is not None else ''
+            except Exception:
+                result = ''
+            if result:
+                do_skip = (result == 'skip')
+                break
+            try:
+                if win is not None and (win.getProperty('tmdbmovies.skip_open') or '') != token:
+                    break
+            except Exception:
+                break
+            try:
+                if not player.isPlaying():
+                    break
+            except Exception:
+                break
+            xbmc.sleep(100)
+        try:
+            if win is not None:
+                if (win.getProperty('tmdbmovies.skip_open') or '') == token:
+                    win.clearProperty('tmdbmovies.skip_open')
+                win.clearProperty('tmdbmovies.skip_result')
+                win.clearProperty('tmdbmovies.skip_title')
+                win.clearProperty('tmdbmovies.skip_poster')
+                win.clearProperty('tmdbmovies.skip_action')
+        except Exception:
+            pass
         if not do_skip:
             return
         log(f"[SKIP-INTRO] User chose {action.upper()} -> skipping to {target}s")

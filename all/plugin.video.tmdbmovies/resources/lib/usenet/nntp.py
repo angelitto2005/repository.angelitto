@@ -360,6 +360,11 @@ class Connection(object):
         """Close the socket with no QUIT: shutdown must not wait on a provider."""
         self.closed = True
         try:
+            # Windows keeps a blocked recv() asleep after close(); shutdown wakes it.
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except Exception:
+            pass
+        try:
             self.sock.close()
         except Exception:
             pass

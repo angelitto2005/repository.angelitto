@@ -34,6 +34,17 @@ def _where(thread):
     return ' <- '.join(parts) or 'no frame'
 
 
+def alive():
+    """Every live background thread except the caller, as 'name [where]' strings."""
+    me = threading.current_thread()
+    found = []
+    for thread in threading.enumerate():
+        if thread is me or thread.name == 'MainThread' or not thread.is_alive():
+            continue
+        found.append('%s [%s]' % (thread.name, _where(thread)))
+    return found
+
+
 def settle(seconds=2.0):
     """Join every other thread we started, up to `seconds`. Returns what is left."""
     deadline = time.time() + seconds

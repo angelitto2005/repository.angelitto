@@ -2806,6 +2806,14 @@ def run_service():
         xbmc.log('[TMDb Movies] [POST-STOP] bucla nu a pornit: %s' % _post_stop_error,
                  xbmc.LOGERROR)
 
+    # Loading screen (resolver_window) shown by the service, not the play invocation.
+    try:
+        from resources.lib.playback import loading_dialog_host as _loading_host
+        _loading_host.start()
+    except Exception as _loading_host_error:
+        xbmc.log('[TMDb Movies] [LOADING-HOST] bucla nu a pornit: %s' % _loading_host_error,
+                 xbmc.LOGERROR)
+
     # Usenet memory watchdog (runs in the service, where the server lives).
     try:
         from resources.lib.usenet import memory as _usenet_memory
