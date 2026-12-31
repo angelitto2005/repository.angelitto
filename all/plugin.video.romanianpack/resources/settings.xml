@@ -31,6 +31,10 @@
         <setting id="SPAusername" type="text" label="Username SpeedApp" subsetting="true" visible="eq(-1,true)" default="" option="hidden" />
         <setting id="SPApassword" type="text" label="Parola SpeedApp" default="" subsetting="true" visible="eq(-2,true)" option="hidden" />
 		<setting id="SPAtextfallback" type="bool" label="[B][COLOR gray]Fallback cautare dupa nume film[/COLOR][/B]" default="false" subsetting="true" visible="eq(-3,true)"/>
+        <setting id="seedfile"    type="bool"   label="[B][COLOR cyan]SeedFile[/COLOR][/B]" default="false"/>
+        <setting id="SFusername" type="text" label="Username SeedFile" subsetting="true" visible="eq(-1,true)" default="" option="hidden" />
+        <setting id="SFpassword" type="text" label="Parola SeedFile" default="" subsetting="true" visible="eq(-2,true)" option="hidden" />
+		<setting id="SFtextfallback" type="bool" label="[B][COLOR gray]Fallback cautare dupa nume film[/COLOR][/B]" default="false" subsetting="true" visible="eq(-3,true)"/>
         <setting id="uindex" type="bool" label="[B][COLOR cyan]UIndex[/COLOR][/B]" default="true"/>
         <setting id="dhtindex" type="bool" label="[B][COLOR cyan]DHTindex[/COLOR][/B]" default="true"/>
 		<setting id="meteor" type="bool" label="[B][COLOR cyan]Meteor[/COLOR][/B]" default="true"/>
@@ -42,12 +46,12 @@
         <setting id="yts" type="bool" label="[B][COLOR cyan]YTS[/COLOR][/B]" default="true"/>
     </category>
 	
-<category label="[B][COLOR FF7B68EE]AIO Streams[/COLOR][/B]">
+	<category label="[B][COLOR FF7B68EE]AIO Streams[/COLOR][/B]">
 		<setting label="─── Configurare AIO Streams ───" type="lsep" />
 		<setting id="aiostreams" type="bool" label="[B][COLOR FF7B68EE]AIO Streams[/COLOR][/B]" default="true"/>
 		<setting id="aiostreams_instance" type="enum" label="Instanță" default="0"
 			values="Kuu-lection stable|Kuu-lection nightly|Viren070|Fortheweak stable|Fortheweak nightly|Midnight stable|Midnight nightly|Elfhosted|Custom" />
-<!-- values="Kuu-lection|Custom|Viren070|Fortheweak|Midnightignite" />
+		<!-- values="Kuu-lection|Custom|Viren070|Fortheweak|Midnightignite" -->
 
 		<!-- 0: Kuu-lection Stable -->
 		<setting id="aio_url.0" type="text" label="  URL" default="https://aiostreams.stremio.ru" enable="false" visible="eq(-1,0)" />
@@ -189,8 +193,7 @@
         <setting id="torrserver_custom_url" type="text" label="    Custom URL" default="http://" visible="eq(-3,1)"/>
         <setting id="torrserver_user" type="text" label="  Username" default="" enable="eq(-5,true)"/>
         <setting id="torrserver_pass" type="text" label="  Password" default="" option="hidden" enable="eq(-6,true)"/>
-   		<setting type="lsep3" label="Descarca [B][COLOR FF6AFB92]'TorrServe Client APK'[/COLOR][/B] pentru [B]Android[/B]: [B][COLOR yellow]https://cutt.ly/torran[/COLOR][/B]" />
-   		<setting type="lsep3" label="Gasesti [B][COLOR FF6AFB92]TorrServer[/COLOR][/B] pentru [B]Windows[/B] si [B]Linux[/B] in [B][COLOR FFC45AEC]Angelitto Repository[/COLOR][/B]" />
+   		<setting type="lsep2" label="Install [B][COLOR FF6AFB92]TorrServer[/COLOR][/B] service from [B][COLOR FFC45AEC]Angelitto Repository[/COLOR][/B]" />
         <setting type="lsep" label="Up Next" />
 		<setting id="torrserver_next_episode" type="bool" label="[B][COLOR FF6AFB92]TorrServer[/COLOR][/B] si [B][COLOR FFCCCCFF]Elementum[/COLOR][/B]: [B][COLOR orange]Auto Play Next Episode[/COLOR][/B]" default="true"/>
     </category>

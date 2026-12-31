@@ -1,3 +1,6 @@
+1.1.412
+- Update TorrServer Info
+
 1.1.411
 - Up Next opens instantly: both lists (Up Next and TMDb Up Next) are pre-rendered at 90% of playback, and the last built list is also kept on disk, so the first entry after a Kodi restart renders from cache until a mark or sync invalidates it.
 - Faster Up Next build: local DB reads (details, seasons, watched counts, Trakt watched counts) run once before the TMDb prefetch, row lookups use the bulk data, and warm-up skips seasons already in the DB (cold build on a Mi Box: from ~11-15 s to a few seconds).

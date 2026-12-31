@@ -4484,7 +4484,7 @@ class Core:
             try:
                 params_dict = item[2] if isinstance(item[2], dict) else {}
                 site = params_dict.get('site', '')
-                prio = {'filelist': 1, 'speedapp': 2, 'yts': 3, 'aiostreams': 4, 'uindex': 5, 'torrentio': 6, 'corncastle': 7,'mediafusion': 8, 'meteor': 9, 'comet': 10, 'heartive': 11}
+                prio = {'filelist': 1, 'seedfile': 2, 'speedapp': 2, 'yts': 3, 'aiostreams': 4, 'uindex': 5, 'torrentio': 6, 'corncastle': 7,'mediafusion': 8, 'meteor': 9, 'comet': 10, 'heartive': 11}
                 return prio.get(site, 99)
             except: return 99
 
@@ -4503,7 +4503,7 @@ class Core:
         page = int(params.get('page', 1))
         sort_by = params.get('Sortby', 'seed')
         
-        sites_with_recents = ['filelist', 'speedapp', 'yts', 'uindex']
+        sites_with_recents = ['filelist', 'speedapp', 'seedfile', 'yts', 'uindex']
         active_recents_sites = [s for s in rtype if s in sites_with_recents]
 
         params['page'] = page
@@ -5509,7 +5509,7 @@ class Core:
             # ────────────────────────────────────────────────────────────────
  
             # ── Trackere RO: acceptăm orice calitate ────────────────────────
-            is_ro_tracker = site_id in ['filelist', 'speedapp', 'yts']
+            is_ro_tracker = site_id in ['filelist', 'speedapp', 'seedfile', 'yts']
             if is_ro_tracker:
                 filtered_results.append(item)
                 continue
@@ -5542,7 +5542,7 @@ class Core:
             is_cached = item_info.get('is_cached', False)
             
             # Grupa 0 (Prioritate): Filelist, Speedapp, YTS ȘI AIO Cached
-            if sid in ['filelist', 'speedapp', 'yts'] or (sid == 'aiostreams' and is_cached):
+            if sid in ['filelist', 'speedapp', 'seedfile', 'yts'] or (sid == 'aiostreams' and is_cached):
                 is_prio = 0
             else:
                 is_prio = 1

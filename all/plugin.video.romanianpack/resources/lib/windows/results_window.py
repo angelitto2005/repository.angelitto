@@ -148,7 +148,7 @@ PROVIDER_NAMES = {
     'torrentio': 'Torrentio', 'meteor': 'Meteor', 'comet': 'Comet',
     'mediafusion': 'MediaFusion', 'heartive': 'Heartive',
     'corncastle': 'CornCastle', 'aiostreams': 'AIO Streams',
-    'filelist': 'FileList', 'speedapp': 'SpeedApp',
+    'filelist': 'FileList', 'speedapp': 'SpeedApp', 'seedfile': 'SeedFile',
     'uindex': 'UIndex', 'dhtindex': 'DHTindex', 'yts': 'YTS'
 }
 
@@ -665,7 +665,7 @@ class ResultsWindow(xbmcgui.WindowXMLDialog):
         name = re.sub(r'\bS(?:/L)?:\s*[\d,./]+', '', name)
         name = re.sub(
             r'(?i)(?:www\s?\.\s?UIndex\s?\.\s?org|FileList|'
-            r'filelist\s?\.\s?io|Meteor|SpeedApp|filelist\s?io|'
+            r'filelist\s?\.\s?io|Meteor|SpeedApp|SeedFile|seedfile\s?\.\s?io|filelist\s?io|'
             r'MediaFusion|Comet|Heartive|Torrentio|CornCastle|'
             r'PirateBay\+?|YTS)',
             '', name)

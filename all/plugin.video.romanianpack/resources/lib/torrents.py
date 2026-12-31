@@ -11,6 +11,7 @@ zeroseed = __settings__.getSetting("zeroseed") == 'true'
 
 torrentsites = ['filelist',
              'speedapp',
+             'seedfile',
              'uindex',
              'dhtindex',
              'meteor',
@@ -25,6 +26,7 @@ torrentsites = ['filelist',
 
 torrnames = {'filelist': {'nume': 'FileList', 'thumb': os.path.join(media, 'filelist.png')},
              'speedapp': {'nume': 'SpeedApp', 'thumb': os.path.join(media, 'speedapp.png')},
+             'seedfile': {'nume': 'SeedFile', 'thumb': os.path.join(media, 'seedfilero.jpg')},
              'uindex': {'nume': 'UIndex', 'thumb': os.path.join(media, 'uindex.png')},
              'dhtindex': {'nume': 'DHTindex', 'thumb': os.path.join(media, 'torrents.png')},
              'meteor': {'nume': 'Meteor', 'thumb': os.path.join(media, 'meteor.png')},
@@ -1535,6 +1537,396 @@ class speedapp(Torrent):
                 xbmc.executebuiltin((u'Notification(%s,%s)' % ('SpeedApp', 'Download esuitat')))
                 return lists
             action = torraction if torraction else ''
+            openTorrent(self._get_torrent_params(turl, info, torraction))
+
+        return lists
+
+
+class seedfile(Torrent):
+    # https://seedfile.io - tracker romanesc (login necesar pentru browse/cautare/download)
+
+    # id-uri de categorii de pe site
+    categorii_site = {'24': 'Adult 18', '1': 'Carti/Reviste', '2': 'Desene', '3': 'Diverse',
+                      '37': 'Filme 4K', '38': 'Filme 4K RO', '5': 'Filme Blu-Ray', '40': 'Filme Blu-Ray RO',
+                      '6': 'Filme DVD', '7': 'Filme DVD-RO', '8': 'Filme HD', '9': 'Filme HD-RO',
+                      '10': 'Filme SD', '11': 'Filme SD-RO', '12': 'Imagini', '13': 'Jocuri Console',
+                      '14': 'Jocuri PC', '16': 'Mobile', '15': 'Muzica', '17': 'Programe',
+                      '41': 'Seriale 4K', '18': 'Seriale HD', '19': 'Seriale HD-RO', '20': 'Seriale TV',
+                      '21': 'Seriale TV-RO', '22': 'Sport', '36': 'Video 3D', '23': 'Video Clip'}
+
+    # doar categorii video acceptate in rezultate
+    yescats = set(['37', '38', '5', '40', '6', '7', '8', '9', '10', '11', '41', '18', '19',
+                   '20', '21', '22', '23', '2', '24', '36'])
+
+    UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+
+    def headers(self):
+        # site-ul (Cloudflare) intoarce pagina de login pentru UA-uri vechi
+        return {'Host': self.base_url,
+                'User-Agent': self.UA,
+                'Referer': 'https://%s/' % self.base_url,
+                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+                'Accept-Language': 'ro,en-US;q=0.7,en;q=0.3'}
+
+    def __init__(self):
+        self.base_url = 'seedfile.io'
+        self.thumb = os.path.join(media, 'seedfilero.jpg')
+        self.name = '[B]SeedFile[/B]'
+        self.login_url = 'https://%s/login' % self.base_url
+        self.search_url = 'https://%s/browse?search=%%s' % self.base_url
+        self.search_url_base = 'https://%s/browse' % self.base_url
+
+        self.sortare = [('Cele mai noi', ''),
+                ('Cele mai vechi', 'order=added.asc'),
+                ('Cei mai multi seederi', 'order=seeders.desc'),
+                ('Dupa marime', 'order=size.desc'),
+                ('Cele mai descarcate', 'order=completed.desc'),
+                ('Nume (A-Z)', 'order=name.asc')]
+
+        self.categorii = [('Filme HD-RO', 9), ('Seriale HD-RO', 19), ('Filme HD', 8), ('Seriale HD', 18),
+                ('Filme 4K RO', 38), ('Filme 4K', 37), ('Seriale 4K', 41),
+                ('Filme SD-RO', 11), ('Filme SD', 10), ('Seriale TV-RO', 21), ('Seriale TV', 20),
+                ('Filme Blu-Ray RO', 40), ('Filme Blu-Ray', 5), ('Filme DVD-RO', 7), ('Filme DVD', 6),
+                ('Desene', 2), ('Sport', 22), ('Video Clip', 23), ('Adult 18', 24)]
+
+        self.menu = [('Recente', self.search_url_base, 'get_torrent', self.thumb),
+                     ('Sortare recente', self.search_url_base, 'sortare', self.thumb)]
+        l = []
+        for nume, cid in self.categorii:
+            l.append((nume, '%s?cat=%s' % (self.search_url_base, cid), 'get_torrent', self.thumb))
+        self.menu.extend(l)
+        self.menu.extend([('Căutare', self.base_url, 'cauta', self.searchimage)])
+
+    # ---------- login ----------
+    def _is_login_page(self, content):
+        if not content:
+            return False
+        if isinstance(content, bytes):
+            content = content.decode('utf-8', 'ignore')
+        return bool(re.search(r'<form[^>]+action="/login"|name="_auth"', str(content)))
+
+    def login(self):
+        username = __settings__.getSetting('SFusername')
+        password = __settings__.getSetting('SFpassword')
+        if not (username and password):
+            xbmc.executebuiltin((u'Notification(%s,%s)' % ('SeedFile.io', 'Lipsa username si parola din setari')))
+            return False
+
+        headers = {'Host': self.base_url, 'User-Agent': self.UA,
+                   'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+                   'Accept-Language': 'ro,en-US;q=0.7,en;q=0.3'}
+        res = makeRequest(self.login_url, name=self.__class__.__name__, headers=headers, timeout=30, savecookie=True)
+        if not res:
+            return False
+        page, session = res
+        if session is not None:
+            save_cookie(self.__class__.__name__, session)
+
+        m = re.search(r'name="_auth" value="([^"]+)"', page or '')
+        if not m:
+            # poate suntem deja logati (cookie valid)
+            return '/logout' in str(page or '')
+
+        data = {'_auth': m.group(1), 'returnto': '/', 'username': username, 'password': password}
+        headers = {'Host': self.base_url, 'Origin': 'https://' + self.base_url, 'Referer': self.login_url,
+                   'User-Agent': self.UA,
+                   'Content-Type': 'application/x-www-form-urlencoded',
+                   'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+                   'Accept-Language': 'ro,en-US;q=0.7,en;q=0.3'}
+        res = makeRequest(self.login_url, name=self.__class__.__name__, data=data, headers=headers, timeout=30, savecookie=True)
+        if not res:
+            return False
+        x, session = res
+        if session is not None:
+            save_cookie(self.__class__.__name__, session)
+
+        if x and '/logout' in x:
+            log('LOGGED SeedFile')
+            return True
+        if x is not None:
+            xbmc.executebuiltin((u'Notification(%s,%s)' % ('SeedFile.io', 'Parola/Username incorecte')))
+            clear_cookie(self.__class__.__name__)
+        return False
+
+    def check_login(self, response=None):
+        if response is not None and len(response) > 0:
+            if self._is_login_page(response):
+                log('%s Not logged!' % self.name)
+                clear_cookie(self.__class__.__name__)
+                self.login()
+                return False
+            return True
+        return False
+
+    # ---------- download ----------
+    def getTorrentFile(self, url):
+        content = makeRequest(url, name=self.__class__.__name__, headers=self.headers(), timeout=30, raw='1')
+        if self._is_login_page(content):
+            self.login()
+            content = makeRequest(url, name=self.__class__.__name__, headers=self.headers(), timeout=30, raw='1')
+        if not content:
+            log('[SeedFile] download gol pentru: %s' % url)
+            return None
+        head = content[:100] if isinstance(content, bytes) else content[:100].encode('utf-8', 'ignore')
+        if b'8:announce' not in head:
+            log('[SeedFile] download invalid (nu bencode): %s' % str(content[:120]))
+            return None
+        return saveTorrentFile(url, content)
+
+    # ---------- cautare ----------
+    def cauta(self, keyword, limit=None):
+        import xbmcgui, json
+        clean_keyword = unquote(keyword)
+
+        try:
+            if not isinstance(clean_keyword, str) and hasattr(clean_keyword, 'decode'):
+                clean_keyword = clean_keyword.decode('utf-8')
+        except:
+            pass
+
+        diacritice = {'ă': 'a', 'â': 'a', 'î': 'i', 'ș': 's', 'ț': 't', 'Ă': 'A', 'Â': 'A', 'Î': 'I',
+                      'Ș': 'S', 'Ț': 'T', 'ş': 's', 'ţ': 't', 'Ş': 'S', 'Ţ': 'T'}
+        for d, r in diacritice.items():
+            clean_keyword = clean_keyword.replace(d, r)
+
+        imdb_id, media_type, season, episode = None, 'movie', None, None
+        try:
+            window = xbmcgui.Window(10000)
+            playback_info_str = window.getProperty('mrsp.playback.info')
+            if playback_info_str:
+                playback_data = json.loads(playback_info_str)
+                imdb_id = playback_data.get('imdb_id') or playback_data.get('imdbnumber')
+                media_type = playback_data.get('mediatype', 'movie')
+                season = playback_data.get('season')
+                episode = playback_data.get('episode')
+        except:
+            pass
+
+        sanitize_chars = {':': ' ', '–': ' ', '—': ' ', '"': '', "'": '', '&': 'and', '!': '', '?': '',
+                          '/': ' ', '\\': ' ', '(': '', ')': '', '[': '', ']': '', ',': '', '`': ''}
+        for char, replacement in sanitize_chars.items():
+            clean_keyword = clean_keyword.replace(char, replacement)
+        while '  ' in clean_keyword:
+            clean_keyword = clean_keyword.replace('  ', ' ')
+        clean_keyword = clean_keyword.strip()
+
+        match_s_e = re.search(r'(.*?)\s+S(\d+)(?:E(\d+))?', clean_keyword, re.IGNORECASE)
+        title_for_search, year = clean_keyword, None
+
+        if match_s_e:
+            title_for_search = match_s_e.group(1).strip()
+            if season is None:
+                season = int(match_s_e.group(2))
+            if episode is None and match_s_e.group(3):
+                episode = int(match_s_e.group(3))
+            media_type = 'episode' if episode else 'tv'
+        else:
+            match_year = re.search(r'\b(19|20\d{2})\s*$', clean_keyword)
+            if match_year:
+                title_for_search = clean_keyword[:match_year.start()].strip()
+                year = match_year.group(1)
+
+        filter_data = {'mode': 'normal'}
+        if season is not None:
+            if episode is not None:
+                filter_data = {'mode': 'D1', 'season': int(season), 'target_ep': int(episode)}
+            else:
+                filter_data = {'mode': 'D2', 'season': int(season)}
+
+        urls_to_scan, fallback_urls = [], []
+        if season is not None:
+            urls_to_scan.append('%s?search=%s&order=seeders.desc' % (self.search_url_base, urllib.quote_plus('%s S%02d' % (title_for_search, int(season)))))
+            if episode is not None:
+                urls_to_scan.append('%s?search=%s&order=seeders.desc' % (self.search_url_base, urllib.quote_plus('%s S%02dE%02d' % (title_for_search, int(season), int(episode)))))
+        else:
+            urls_to_scan.append('%s?search=%s&order=seeders.desc' % (self.search_url_base, urllib.quote_plus(title_for_search)))
+
+        if __settings__.getSetting('SFtextfallback') == 'true' and title_for_search != clean_keyword:
+            fallback_urls.append('%s?search=%s&order=seeders.desc' % (self.search_url_base, urllib.quote_plus(clean_keyword)))
+
+        info_with_data = {'_filter_data': filter_data, '_scan_urls': urls_to_scan, '_fallback_urls': fallback_urls}
+        if imdb_id:
+            info_with_data['imdb_id'] = imdb_id
+
+        return self.__class__.__name__, self.name, self.parse_menu(urls_to_scan[0], 'get_torrent', info=info_with_data, limit=limit)
+
+    # ---------- parsare rezultate ----------
+    @staticmethod
+    def _cell(block, label):
+        m = re.search(r'<td[^>]*data-label="%s"[^>]*>(.*?)</td>' % re.escape(label), block, re.DOTALL)
+        if not m:
+            return ''
+        return striphtml(replaceHTMLCodes(m.group(1))).strip()
+
+    def _parse_row(self, block, filter_data, preserved_ids):
+        dm = re.search(r'<tr[^>]*data-download="([^"]+)"', block)
+        am = re.search(r'<a href="/torrent/(\d+)/[^"]*"([^>]*)>', block)
+        if not (dm and am):
+            return None
+        tid = am.group(1)
+        attrs = am.group(2)
+        tm = re.search(r'title="([^"]*)"', attrs)
+        nume_raw = tm.group(1) if tm else ''
+        pm = re.search(r'data-poster="([^"]*)"', attrs)
+        poster = replaceHTMLCodes(pm.group(1)) if pm else ''
+
+        cm = re.search(r'class="tt-cat"[^>]*href="/browse\?cat=(\d+)"[^>]*title="([^"]*)"', block)
+        if not cm:
+            cm = re.search(r'href="/browse\?cat=(\d+)"[^>]*title="([^"]*)"', block)
+        cat_id = cm.group(1) if cm else ''
+        cat_name = replaceHTMLCodes(cm.group(2)) if cm else self.categorii_site.get(cat_id, 'N/A')
+        if cat_id and cat_id not in self.yescats:
+            return None
+
+        nume_curat = replaceHTMLCodes(nume_raw).strip()
+        if not nume_curat:
+            return None
+
+        # filtrare sezon/episod (D1 = episod, D2 = sezon)
+        s_match = re.search(r'(?i)S(\d+)', nume_curat)
+        e_match = re.search(r'(?i)E(\d+)', nume_curat)
+        item_season = int(s_match.group(1)) if s_match else -1
+        item_episode = int(e_match.group(1)) if e_match else -1
+        is_episode = (item_season != -1 and item_episode != -1)
+        mode = filter_data.get('mode')
+        if mode == 'D1':
+            target_s = filter_data.get('season')
+            target_e = filter_data.get('target_ep')
+            if item_season != -1 and item_season != target_s:
+                return None
+            if is_episode and item_episode != target_e:
+                return None
+        elif mode == 'D2':
+            target_s = filter_data.get('season')
+            if item_season != -1 and item_season != target_s:
+                return None
+            if is_episode:
+                return None
+
+        size = self._cell(block, 'Size') or 'N/A'
+        seeds = re.sub(r'\D', '', self._cell(block, 'Seeds')) or '0'
+        leechers = re.sub(r'\D', '', self._cell(block, 'Leechers')) or '0'
+        if seeds == '0' and not zeroseed:
+            return None
+
+        badges = []
+        if 'tag-gold' in block: badges.append('[B][COLOR yellow]GOLD[/COLOR][/B]')
+        if 'tag-fl' in block: badges.append('[B][COLOR lime]FREE[/COLOR][/B]')
+        if 'tag-x2' in block: badges.append('[B][COLOR lightskyblue]2X[/COLOR][/B]')
+        if 'tag-ro' in block: badges.append('[B][COLOR lime]RO[/COLOR][/B]')
+        if 'tag-internal' in block: badges.append('[B][COLOR FFFF69B4]INT[/COLOR][/B]')
+        if 'tag-rec' in block: badges.append('[B][COLOR orange]REC[/COLOR][/B]')
+        if 'tag-sticky' in block: badges.append('[B][COLOR FF00CED1]PIN[/COLOR][/B]')
+        badges_str = ''.join('%s ' % b for b in badges)
+
+        nume_afisat = '%s%s [B][COLOR FFFDBD01]%s[/COLOR][/B] [B][COLOR FF00FA9A](%s)[/COLOR][/B] [B][COLOR FFFF69B4][S/L: %s/%s][/COLOR][/B]' % \
+                       (badges_str, nume_curat, cat_name, size, seeds, leechers)
+        plot = '%s\n\n[COLOR yellow]Categorie: %s[/COLOR]\n[B][COLOR FF00FA9A](%s)[/COLOR][/B] [B][COLOR FFFF69B4][S/L: %s/%s][/COLOR][/B]' % \
+               (nume_curat, cat_name, size, seeds, leechers)
+
+        info_dict = {'Title': nume_curat, 'Plot': plot, 'Genre': cat_name, 'Size': size,
+                     'Label2': self.name, 'Poster': poster}
+        if preserved_ids:
+            info_dict.update(preserved_ids)
+
+        legatura = 'https://%s%s' % (self.base_url, replaceHTMLCodes(dm.group(1)))
+        return {'id': tid,
+                'nume': nume_afisat,
+                'legatura': legatura,
+                'imagine': poster or self.thumb,
+                'switch': 'torrent_links',
+                'info': info_dict}
+
+    def parse_menu(self, url, meniu, info={}, torraction=None, limit=None):
+        lists = []
+        # limit poate veni ca string din setarile Kodi (ex. recentslimit)
+        try:
+            limit = int(limit) if limit not in (None, '') else None
+        except:
+            limit = None
+        filter_data = info.get('_filter_data', {'mode': 'normal'}) if info else {'mode': 'normal'}
+        scan_urls = info.get('_scan_urls', [url]) if info else [url]
+        fallback_urls = info.get('_fallback_urls', []) if info else []
+
+        preserved_ids = {}
+        if info:
+            if info.get('tmdb_id'): preserved_ids['tmdb_id'] = info['tmdb_id']
+            if info.get('imdb_id'): preserved_ids['imdb_id'] = info['imdb_id']
+
+        if info:
+            info = info.copy()
+            for k in ('_filter_data', '_scan_urls', '_fallback_urls'):
+                info.pop(k, None)
+
+        if meniu == 'cauta':
+            from resources.Core import Core
+            Core().searchSites({'landsearch': self.__class__.__name__})
+
+        elif meniu == 'get_torrent' or meniu == 'recente':
+            seen = set()
+            urls_groups = [scan_urls]
+            if fallback_urls:
+                urls_groups.append(fallback_urls)
+
+            for group_index, urls_in_group in enumerate(urls_groups):
+                if group_index > 0 and lists:
+                    break
+                for current_url in urls_in_group:
+                    if limit and len(lists) >= limit:
+                        break
+                    log('[SeedFile] Fetching: %s' % current_url)
+                    response = makeRequest(current_url, name=self.__class__.__name__, headers=self.headers())
+                    if not self.check_login(response):
+                        response = makeRequest(current_url, name=self.__class__.__name__, headers=self.headers())
+                    if not response:
+                        continue
+
+                    rows = re.findall(r'<tr id="tor-\d+".*?</tr>', response, re.DOTALL)
+                    for block in rows:
+                        item = self._parse_row(block, filter_data, preserved_ids)
+                        if not item:
+                            continue
+                        if item['id'] in seen:
+                            continue
+                        seen.add(item['id'])
+                        lists.append({'nume': item['nume'],
+                                      'legatura': item['legatura'],
+                                      'imagine': item['imagine'],
+                                      'switch': item['switch'],
+                                      'info': item['info']})
+                        if limit and len(lists) >= limit:
+                            break
+
+                    # paginare doar pentru liste simple (nu cautare compusa)
+                    if len(scan_urls) == 1 and not (limit and len(lists) >= limit):
+                        nm = re.search(r'<a href="([^"]+)" class="btn btn-ghost btn-sm"><span>Next</span>', response)
+                        if nm:
+                            nexturl = replaceHTMLCodes(nm.group(1))
+                            if nexturl.startswith('/'):
+                                nexturl = 'https://%s%s' % (self.base_url, nexturl)
+                            lists.append({'nume': 'Next',
+                                          'legatura': nexturl,
+                                          'imagine': self.nextimage,
+                                          'switch': 'get_torrent',
+                                          'info': {}})
+
+        elif meniu == 'sortare':
+            for nume, sortare in self.sortare:
+                if sortare:
+                    legatura = '%s%s%s' % (url, '&' if '?' in url else '?', sortare)
+                else:
+                    legatura = url
+                lists.append({'nume': nume,
+                              'legatura': legatura,
+                              'imagine': self.thumb,
+                              'switch': 'get_torrent',
+                              'info': info})
+
+        elif meniu == 'torrent_links':
+            turl = self.getTorrentFile(url)
+            if not turl:
+                xbmc.executebuiltin((u'Notification(%s,%s)' % ('SeedFile.io', 'Download esuat')))
+                return lists
             openTorrent(self._get_torrent_params(turl, info, torraction))
 
         return lists
