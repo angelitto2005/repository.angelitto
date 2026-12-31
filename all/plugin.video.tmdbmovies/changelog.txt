@@ -1,3 +1,12 @@
+1.1.411
+- Up Next opens instantly: both lists (Up Next and TMDb Up Next) are pre-rendered at 90% of playback, and the last built list is also kept on disk, so the first entry after a Kodi restart renders from cache until a mark or sync invalidates it.
+- Faster Up Next build: local DB reads (details, seasons, watched counts, Trakt watched counts) run once before the TMDb prefetch, row lookups use the bulk data, and warm-up skips seasons already in the DB (cold build on a Mi Box: from ~11-15 s to a few seconds).
+- A movie mark no longer rebuilds Up Next after stop (the lists are about episodes, so their cache stays valid) and no longer calls the TMDb Up Next refresh.
+- Clear cache also removes the on-disk Up Next copies and bumps the cache versions, so no old list survives in RAM or on disk.
+- Up Next falls back to per-row DB reads when the bulk queries fail (e.g. database locked), so rows keep their details and seasons.
+- Manual watched/unwatched marks (including the All Providers and single-provider menus) now update the active row, both Up Next lists, the TV interface and the open view together; movie marks keep the Up Next cache and no longer touch TMDb Up Next rows.
+- PunchPlay whole-season/show watched marks now send every 100-episode batch, and the Up Next background prebuild no longer releases another build's busy flag.
+
 1.1.410
 - Kodi shutdown hang fixed: the loading screen, source scan dialog and Skip Recap/Intro/Outro/Credits overlay are shown by the addon service without modal threads, so the play invocation no longer keeps Kodi waiting ("script didn't stop in 5 seconds").
 - Skip overlay: 15-second countdown runs in the service; Skip, No, Back and timeout behave as before.

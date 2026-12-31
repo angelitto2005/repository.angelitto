@@ -2276,7 +2276,8 @@ def get_tmdb_item_details_bulk(tmdb_ids, media_type):
         finally:
             conn.close()
     except Exception:
-        return out
+        # None = read failed (caller falls back to the per-row DB read).
+        return None
     return out
 
 
@@ -2383,7 +2384,8 @@ def get_tmdb_season_details_bulk(pairs):
         finally:
             conn.close()
     except Exception:
-        return out
+        # None = read failed (caller falls back to the per-row DB read).
+        return None
     return out
 
 

@@ -3828,9 +3828,28 @@ def start_playback_monitor(player_instance, dialog=None):
                         if not getattr(player_instance, 'upnext_warmed', False):
                             player_instance.upnext_warmed = True
                             def _warm_upnext_list():
+                                # Both lists (provider + TMDb) so whichever one is opened
+                                # after the film is already in cache; the visible one first.
                                 try:
                                     from resources.lib.providers.watched_provider import _prebuild_upnext_cache
-                                    _prebuild_upnext_cache('', 0.0, warm_only=False)
+                                    _variants = ['provider']
+                                    try:
+                                        if (ADDON.getSetting('tmdb_upnext_enabled') or 'true') != 'false':
+                                            _variants.append('tmdb')
+                                    except Exception:
+                                        _variants.append('tmdb')
+                                    try:
+                                        from resources.lib.core.list_render import get_last_upnext_variant
+                                        _vis = get_last_upnext_variant()
+                                    except Exception:
+                                        _vis = ''
+                                    if _vis in _variants:
+                                        _variants = [_vis] + [v for v in _variants if v != _vis]
+                                    for _v in _variants:
+                                        try:
+                                            _prebuild_upnext_cache('', 0.0, warm_only=False, variant=_v)
+                                        except Exception:
+                                            pass
                                 except Exception:
                                     pass
                             threading.Thread(target=_warm_upnext_list, daemon=True).start()
@@ -4033,8 +4052,22 @@ def start_playback_monitor(player_instance, dialog=None):
                             _xg3.Window(10000).clearProperty('tmdbmovies.upnext_rerender_pending')
                         except Exception:
                             pass
-                _prebuild_thread = threading.Thread(target=_prebuild_upnext_after_stop, args=(time.time() - 0.05,), daemon=True)
-                _prebuild_thread.start()
+                try:
+                    _is_movie_stop = str(getattr(player_instance, 'content_type', '') or '').lower() in ('movie', 'movies', 'film')
+                except Exception:
+                    _is_movie_stop = False
+                if _is_movie_stop:
+                    # Up Next lists episodes only: a movie mark keeps its cache
+                    # (keep_upnext), so the prebuild would wait 8s for a row stamp
+                    # that never comes and rebuild the same list (11s on a Mi Box).
+                    try:
+                        import xbmcgui as _xg_mv
+                        _xg_mv.Window(10000).clearProperty('tmdbmovies.upnext_rerender_pending')
+                    except Exception:
+                        pass
+                else:
+                    _prebuild_thread = threading.Thread(target=_prebuild_upnext_after_stop, args=(time.time() - 0.05,), daemon=True)
+                    _prebuild_thread.start()
                 # Stergem punctul de resume
                 trakt_sync.update_local_playback_progress(
                     player_instance.tmdb_id, player_instance.content_type, 

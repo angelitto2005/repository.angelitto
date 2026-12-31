@@ -1819,6 +1819,7 @@ def show_trakt_context_menu(tmdb_id, content_type, title='', season=None, episod
     if ret < 0: return
 
     action = options[ret][1]
+    _skip_final_refresh = False
     if action == 'add_watchlist': add_to_trakt_watchlist(tmdb_id, content_type)
     elif action == 'remove_watchlist': remove_from_trakt_watchlist(tmdb_id, content_type)
     elif action == 'add_trakt_favorite': add_to_trakt_favorites(tmdb_id, content_type)
@@ -1830,13 +1831,16 @@ def show_trakt_context_menu(tmdb_id, content_type, title='', season=None, episod
     elif action == 'add_rating': rate_trakt_item(tmdb_id, content_type, season, episode, title)
     elif action == 'remove_rating': remove_trakt_rating(tmdb_id, content_type, season, episode)
     elif action == 'mark_watched_trakt':
-        from resources.lib.providers import trakt_sync
-        trakt_sync.mark_as_watched_internal(tmdb_id, content_type, season, episode, sync_trakt=True, refresh_ui=True)
+        from resources.lib.providers.watched_provider import dispatch_mark_watched
+        dispatch_mark_watched(tmdb_id, content_type, season, episode, providers=['trakt'])
+        _skip_final_refresh = True
     elif action == 'mark_unwatched_trakt':
-        from resources.lib.providers import trakt_sync
-        trakt_sync.mark_as_unwatched_internal(tmdb_id, content_type, season, episode, sync_trakt=True, refresh_ui=True)
+        from resources.lib.providers.watched_provider import dispatch_mark_unwatched
+        dispatch_mark_unwatched(tmdb_id, content_type, season, episode, providers=['trakt'])
+        _skip_final_refresh = True
     
-    xbmc.executebuiltin("Container.Refresh")
+    if not _skip_final_refresh:
+        xbmc.executebuiltin("Container.Refresh")
 
 
 def show_trakt_add_to_list_dialog(tmdb_id, content_type, title=''):

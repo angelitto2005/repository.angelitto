@@ -1,0 +1,15 @@
+{
+    "version":  "MatriX.153",
+    "libraries":  {
+                      "libtorrserver-arm64.so":  {
+                                                     "sha256":  "9f757b41b56c0ffd2f41bc7ad7b38225183137de94ae3698cb791ad0feef6f4e",
+                                                     "size":  66075520,
+                                                     "version":  "MatriX.153"
+                                                 },
+                      "libtorrserver-arm7.so":  {
+                                                    "sha256":  "6b72fa47a6adac0197eefdcca048bbe8ef66da836a4418db9f64af174cbd89da",
+                                                    "size":  65553613,
+                                                    "version":  "MatriX.153"
+                                                }
+                  }
+}

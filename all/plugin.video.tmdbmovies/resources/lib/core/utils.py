@@ -1468,10 +1468,19 @@ def clear_cache():
         ]
         for p in props:
             window.clearProperty(p)
-        # Clear all RAM fast cache entries
-        for prop in window.getPropertyNames():
-            if prop.startswith('tmdbmovies_fast_'):
-                window.clearProperty(prop)
+        # Kodi's Window has no getPropertyNames(): bump the cache versions so
+        # every RAM list/meta entry is ignored (including those stored with '').
+        try:
+            from resources.lib.core.cache import clear_all_fast_cache
+            clear_all_fast_cache(force=True)
+        except Exception:
+            pass
+        # On-disk Up Next copies must not survive a full cache clear/update.
+        try:
+            from resources.lib.core.cache import clear_upnext_disk_cache
+            clear_upnext_disk_cache()
+        except Exception:
+            pass
         # Clear global RAM meta pool
         try:
             from resources.lib.core.cache import ram_pool_clear

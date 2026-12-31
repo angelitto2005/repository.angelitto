@@ -1012,9 +1012,10 @@ class PunchplayAPI:
         eps = []
 
         def _flush(s_num, eps_list):
+            res = None
             for i in range(0, len(eps_list), 100):
-                return self.log_episodes(tmdb_id, s_num, eps_list[i:i + 100], title=title, year=year, watched_at=watched_at)
-            return None
+                res = self.log_episodes(tmdb_id, s_num, eps_list[i:i + 100], title=title, year=year, watched_at=watched_at)
+            return res
 
         for s_num, e_num in pairs:
             if cur_season is None or s_num != cur_season:

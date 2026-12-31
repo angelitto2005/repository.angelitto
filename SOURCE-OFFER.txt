@@ -20,3 +20,31 @@ https://github.com/angelitto2005/repository.angelitto/issues
 
 The same information is included in every vfs.tmdbm release zip as
 THIRD-PARTY-NOTICES.txt.
+Source code for service.torrserver Android libraries
+====================================================
+
+The libraries in android/ (libtorrserver-arm64.so and libtorrserver-arm7.so)
+are custom Android builds of TorrServer MatriX.153, based on
+YouROK/TorrServer commit 1cb8cf2f99a52ced6a88ad7de01e7328634fb23c, and are
+distributed under the GNU General Public License version 3.
+
+The corresponding source and build information are published in this
+repository at:
+
+  android/src/
+  https://github.com/angelitto2005/repository.angelitto/tree/main/android/src
+
+The upstream TorrServer source for the exact commit is at:
+
+  https://github.com/YouROK/TorrServer/tree/1cb8cf2f99a52ced6a88ad7de01e7328634fb23c
+
+The additions used for the embedded Android library are
+android/src/embedded.go and android/src/settings-close-db.patch; the exact
+build commands and tool versions are in android/src/BUILD.md. The licence text
+is in android/LICENSE.
+
+If the repository is unavailable, the same source is available from the author,
+Angelitto, on written request, to any third party, for at least three years
+from the date that version was distributed, at no charge for electronic
+delivery. Requests can be made by opening an issue at:
+https://github.com/angelitto2005/repository.angelitto/issues

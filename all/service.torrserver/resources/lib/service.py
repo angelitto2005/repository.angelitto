@@ -10,9 +10,15 @@ import urllib.error
 import threading
 import base64
 import shutil
+import hashlib
 import xbmc
 import xbmcaddon
 import xbmcgui
+
+try:
+    import ctypes
+except Exception:
+    ctypes = None
 
 # ==========================
 # 1. Detectarea platformei hardware (imbunatatita)
@@ -84,7 +90,14 @@ if IS_ANDROID:
         elif _arch.startswith('i686') or _arch.startswith('i386'):
             _arch = 'i386'
 
-    xbmc.log(f"[service.torrserver] Arhitectura detectata: {_arch}", xbmc.LOGINFO)
+    # Bitness-ul procesului Kodi/Python decide ce biblioteca poate fi incarcata.
+    # Pe un kernel 64-bit cu Kodi 32-bit (ex: unele Xiaomi) trebuie armv7.
+    if _arch in ('aarch64', 'arm64', 'armv8', 'armv8l', 'armv7l', 'armv7', 'armv6l', 'armv5', 'armv5l'):
+        _arch = 'aarch64' if sys.maxsize > 2 ** 32 else 'armv7l'
+    elif _arch in ('x86_64', 'amd64', 'i386', 'i686'):
+        _arch = 'x86_64' if sys.maxsize > 2 ** 32 else 'i386'
+
+    xbmc.log(f"[service.torrserver] Arhitectura detectata: {_arch} (proces {'64' if sys.maxsize > 2 ** 32 else '32'} biti)", xbmc.LOGINFO)
 elif _sys == 'linux':
     # Detectare userspace 32-bit pe kernel 64-bit (ex: Vero 4K)
     if _arch in ('aarch64', 'arm64', 'armv8l', 'armv8'):
@@ -142,10 +155,33 @@ _ANDROID_ARCH_MAP = {
     'i686': 'android-386',
 }
 
+# Pe Android biblioteca TorrServer este descarcata din folderul android/ al
+# repository-ului si incarcata in procesul Kodi cu ctypes. Nu se descarca
+# executabile YouROK si nu se pot rula binare externe (SELinux/namespace).
+_ANDROID_LIB_MAP = {
+    'aarch64': 'arm64',
+    'arm64': 'arm64',
+    'armv8': 'arm64',
+    'armv8l': 'arm64',
+    'armv7l': 'arm7',
+    'armv7': 'arm7',
+    'armv6l': 'arm7',
+    'x86_64': 'x86_64',
+    'amd64': 'x86_64',
+    'i386': 'x86',
+    'i686': 'x86',
+}
+
+# Doar aceste biblioteci sunt gazduite in repo (vezi folderul android/).
+_ANDROID_FORCE_ARCH_LIBS = {
+    'android-arm64': 'libtorrserver-arm64.so',
+    'android-arm7': 'libtorrserver-arm7.so',
+}
+
 if IS_WINDOWS:
     BIN_NAME = 'TorrServer-windows-amd64.exe'
 elif IS_ANDROID:
-    BIN_NAME = f'TorrServer-{_ANDROID_ARCH_MAP.get(_arch, "android-arm64")}'
+    BIN_NAME = f'libtorrserver-{_ANDROID_LIB_MAP.get(_arch, "arm64")}.so'
 else:
     BIN_NAME = f'TorrServer-{_LINUX_ARCH_MAP.get(_arch, "linux-arm64")}'
 
@@ -191,6 +227,14 @@ GITHUB_API      = 'https://api.github.com/repos/YouROK/TorrServer/releases/lates
 GITHUB_RELEASES = 'https://api.github.com/repos/YouROK/TorrServer/releases?per_page=10'
 GITHUB_DOWNLOAD = 'https://github.com/YouROK/TorrServer/releases/latest/download/'
 
+# Android: biblioteca (libtorrserver-arm64.so / libtorrserver-arm7.so) este
+# gazduita in folderul android/ din repository-ul acestui addon, nu la YouROK.
+# Fisierele au nume fixe, deci o compilare noua se pune pur si simplu peste
+# ele; manifest.json contine SHA-256 si versiunea pentru verificare.
+ANDROID_LIBS_BASE = 'https://raw.githubusercontent.com/angelitto2005/repository.angelitto/main/android/'
+ANDROID_MANIFEST_URL = ANDROID_LIBS_BASE + 'manifest.json'
+USER_AGENT = 'Kodi-TorrServer-Addon'
+
 STRINGS_EN = os.path.join(ADDON_PATH, 'resources', 'language', 'resource.language.en_gb', 'strings.po')
 STRINGS_RO = os.path.join(ADDON_PATH, 'resources', 'language', 'resource.language.ro_ro', 'strings.po')
 
@@ -231,12 +275,16 @@ class TorrServerService(xbmc.Monitor):
     def __init__(self):
         xbmc.Monitor.__init__(self)
         self.process = None
+        self._android_lib = None
         self._ignore_settings_change = 0
         self.available_versions = []
         self.available_urls = []
         self.read_settings()
         xbmc.log(f"[{ADDON_ID}] Service pornit", xbmc.LOGINFO)
-        threading.Thread(target=self._load_versions, daemon=True).start()
+        if IS_ANDROID:
+            xbmc.log(f"[{ADDON_ID}] Android: biblioteca TorrServer este descarcata din repository-ul addonului; versiunile YouROK nu se folosesc", xbmc.LOGINFO)
+        else:
+            threading.Thread(target=self._load_versions, daemon=True).start()
 
     def _load_versions(self):
         try:
@@ -298,6 +346,16 @@ class TorrServerService(xbmc.Monitor):
         xbmc.log(f"[{ADDON_ID}] Arhitectura detectata: {_arch} | Force arch: {self.force_arch} | Binar: {self._get_bin_name()}", xbmc.LOGINFO)
 
     def _get_bin_name(self):
+        if IS_ANDROID:
+            # Pe Android se folosesc doar bibliotecile noastre, nu binare YouROK.
+            if self.force_arch and self.force_arch in _ANDROID_FORCE_ARCH_LIBS:
+                # Un proces Kodi de 32-bit nu poate incarca arm64 si invers.
+                process_64 = sys.maxsize > 2 ** 32
+                forced_64 = self.force_arch == 'android-arm64'
+                if forced_64 == process_64:
+                    return _ANDROID_FORCE_ARCH_LIBS[self.force_arch]
+                xbmc.log(f"[{ADDON_ID}] Force arch {self.force_arch} este incompatibil cu procesul Kodi {'64' if process_64 else '32'}-bit; folosesc {BIN_NAME}", xbmc.LOGWARNING)
+            return BIN_NAME
         if self.force_arch and self.force_arch != 'auto':
             suffix = self.force_arch
             if IS_WINDOWS and not suffix.endswith('.exe'):
@@ -310,6 +368,240 @@ class TorrServerService(xbmc.Monitor):
         if IS_ANDROID:
             return os.path.join(ADDON_DATA, 'bin', name)
         return os.path.join(ADDON_PATH, 'resources', 'bin', name)
+
+    # ==========================
+    # Android: descarcare din repo + incarcare ctypes
+    # ==========================
+    def _fetch_android_manifest(self):
+        req = urllib.request.Request(ANDROID_MANIFEST_URL)
+        req.add_header('User-Agent', USER_AGENT)
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.loads(r.read().decode('utf-8'))
+
+    def _android_manifest_entry(self, bin_name):
+        data = self._fetch_android_manifest()
+        libs = data.get('libraries') or {}
+        entry = libs.get(bin_name)
+        if not entry:
+            raise RuntimeError(f'{bin_name} nu apare in manifestul Android')
+        return data, entry
+
+    def _file_sha256(self, path):
+        digest = hashlib.sha256()
+        with open(path, 'rb') as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b''):
+                digest.update(chunk)
+        return digest.hexdigest().lower()
+
+    def _sync_android_library(self, force=False):
+        """Descarca biblioteca potrivita din repo daca lipseste sau se schimba."""
+        bin_name = self._get_bin_name()
+        bin_path = self._get_binary_path()
+        try:
+            manifest, entry = self._android_manifest_entry(bin_name)
+        except Exception as e:
+            xbmc.log(f"[{ADDON_ID}] Manifest Android indisponibil: {e}", xbmc.LOGERROR)
+            return False
+        expected = str(entry.get('sha256', '')).lower()
+        version = entry.get('version') or manifest.get('version') or 'unknown'
+        if not expected or len(expected) != 64:
+            xbmc.log(f"[{ADDON_ID}] Manifest Android invalid pentru {bin_name}: sha256 lipsa", xbmc.LOGERROR)
+            return False
+        if os.path.exists(bin_path) and not force:
+            try:
+                actual = self._file_sha256(bin_path)
+                if actual == expected:
+                    xbmc.log(f"[{ADDON_ID}] Biblioteca Android este la zi: {bin_name} ({version})", xbmc.LOGINFO)
+                    return True
+                xbmc.log(f"[{ADDON_ID}] Biblioteca Android difera de manifest (local {actual[:12]} vs {expected[:12]}); o actualizez", xbmc.LOGWARNING)
+            except Exception as e:
+                xbmc.log(f"[{ADDON_ID}] Nu pot verifica biblioteca Android existenta: {e}", xbmc.LOGWARNING)
+        log_ver = version
+        xbmc.log(f"[{ADDON_ID}] Descarc biblioteca Android {bin_name} ({log_ver}) din repo", xbmc.LOGINFO)
+        xbmcgui.Dialog().notification('TorrServer', f'Downloading Android library {bin_name}...', xbmcgui.NOTIFICATION_INFO, 8000)
+        tmp_path = bin_path + '.tmp'
+        try:
+            os.makedirs(os.path.dirname(bin_path), exist_ok=True)
+            url = ANDROID_LIBS_BASE + bin_name
+            req = urllib.request.Request(url)
+            req.add_header('User-Agent', USER_AGENT)
+            with urllib.request.urlopen(req, timeout=30) as r, open(tmp_path, 'wb') as f:
+                shutil.copyfileobj(r, f, 1024 * 1024)
+            actual = self._file_sha256(tmp_path)
+            if actual != expected:
+                raise RuntimeError(f'SHA-256 nu corespunde: asteptat {expected}, primit {actual}')
+            if os.path.exists(bin_path):
+                shutil.copy2(bin_path, bin_path + '.bak')
+            os.replace(tmp_path, bin_path)
+            try:
+                os.chmod(bin_path, 0o755)
+            except OSError:
+                pass
+            xbmc.log(f"[{ADDON_ID}] Biblioteca Android descarcata si verificata: {bin_path} ({bin_name}, {version})", xbmc.LOGINFO)
+            return True
+        except Exception as e:
+            xbmc.log(f"[{ADDON_ID}] Descarcarea bibliotecii Android a esuat: {e}", xbmc.LOGERROR)
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            xbmcgui.Dialog().notification('TorrServer', 'Android library download failed', xbmcgui.NOTIFICATION_ERROR, 5000)
+            return False
+
+    def _get_android_alt_bin_dirs(self):
+        # Pe Android, linkerul permite dlopen doar din directorul privat al
+        # aplicatiei. Kodi foloseste special://xbmcaltbinaddons/ pentru
+        # bibliotecile addonurilor binare; folderul addonului de pe
+        # /storage/emulated/0 este blocat de namespace-ul clns-4.
+        candidates = []
+        modules = []
+        try:
+            import xbmcvfs
+            modules.append(xbmcvfs)
+        except Exception:
+            pass
+        modules.append(xbmc)
+        for module in modules:
+            try:
+                translate = getattr(module, 'translatePath', None)
+                if not callable(translate):
+                    continue
+                path = translate('special://xbmcaltbinaddons/')
+                if path and os.path.isabs(path):
+                    candidates.append(path)
+            except Exception as e:
+                xbmc.log(f"[{ADDON_ID}] Nu pot traduce special://xbmcaltbinaddons/: {e}", xbmc.LOGDEBUG)
+        env_path = os.environ.get('KODI_BINADDON_PATH')
+        if env_path and os.path.isabs(env_path):
+            candidates.append(env_path)
+        result = []
+        for path in candidates:
+            path = os.path.normpath(path)
+            if path not in result:
+                result.append(path)
+        return result
+
+    def _cache_android_library(self, source_path):
+        # Copiem biblioteca in cache-ul intern inainte de dlopen, exact ca
+        # loaderul de addonuri binare Kodi (CAddonDll::GetDllPath pe Android).
+        name = os.path.basename(source_path)
+        src_stat = os.stat(source_path)
+        errors = []
+        for alt_dir in self._get_android_alt_bin_dirs():
+            dst_path = os.path.join(alt_dir, name)
+            try:
+                if os.path.abspath(dst_path) == os.path.abspath(source_path):
+                    return dst_path
+                os.makedirs(alt_dir, exist_ok=True)
+                needs_copy = True
+                try:
+                    dst_stat = os.stat(dst_path)
+                    if dst_stat.st_size == src_stat.st_size and dst_stat.st_mtime >= src_stat.st_mtime:
+                        needs_copy = False
+                except OSError:
+                    pass
+                if needs_copy:
+                    tmp_path = f"{dst_path}.{os.getpid()}.tmp"
+                    xbmc.log(f"[{ADDON_ID}] Copiez biblioteca Android in cache Kodi: {dst_path}", xbmc.LOGINFO)
+                    try:
+                        shutil.copyfile(source_path, tmp_path)
+                        try:
+                            os.chmod(tmp_path, 0o755)
+                        except OSError:
+                            pass
+                        os.replace(tmp_path, dst_path)
+                    finally:
+                        if os.path.exists(tmp_path):
+                            try:
+                                os.remove(tmp_path)
+                            except OSError:
+                                pass
+                else:
+                    xbmc.log(f"[{ADDON_ID}] Biblioteca Android este deja in cache: {dst_path}", xbmc.LOGINFO)
+                return dst_path
+            except Exception as e:
+                errors.append(f"{alt_dir}: {e}")
+                xbmc.log(f"[{ADDON_ID}] Nu pot copia biblioteca Android in {alt_dir}: {e}", xbmc.LOGWARNING)
+        if errors:
+            xbmc.log(f"[{ADDON_ID}] Cache biblioteca Android indisponibil: {'; '.join(errors)}", xbmc.LOGWARNING)
+        return source_path
+
+    def _load_android_library(self):
+        if self._android_lib is not None:
+            return self._android_lib
+        if ctypes is None:
+            raise RuntimeError("modulul Python ctypes nu este disponibil")
+        lib_path = self._get_binary_path()
+        if not os.path.exists(lib_path):
+            raise RuntimeError(f"biblioteca Android lipseste: {lib_path}")
+        load_path = self._cache_android_library(lib_path)
+        xbmc.log(f"[{ADDON_ID}] Incarc biblioteca Android din: {load_path}", xbmc.LOGINFO)
+        try:
+            lib = ctypes.CDLL(load_path)
+        except OSError as e:
+            xbmc.log(f"[{ADDON_ID}] dlopen a esuat pentru {load_path}: {e}", xbmc.LOGERROR)
+            raise
+        lib.torrserver_start.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+        lib.torrserver_start.restype = ctypes.c_void_p
+        lib.torrserver_stop.argtypes = []
+        lib.torrserver_stop.restype = ctypes.c_void_p
+        lib.torrserver_is_running.argtypes = []
+        lib.torrserver_is_running.restype = ctypes.c_int
+        lib.torrserver_version.argtypes = []
+        lib.torrserver_version.restype = ctypes.c_void_p
+        lib.torrserver_free_string.argtypes = [ctypes.c_void_p]
+        lib.torrserver_free_string.restype = None
+        self._android_lib = lib
+        return lib
+
+    def _android_native_message(self, lib, ptr):
+        if not ptr:
+            return ''
+        try:
+            return ctypes.string_at(ptr).decode('utf-8', 'replace')
+        finally:
+            lib.torrserver_free_string(ptr)
+
+    def _start_android_torrserver(self):
+        try:
+            lib = self._load_android_library()
+            http_auth = 1 if (self.enable_auth and self.username and self.password) else 0
+            message = self._android_native_message(
+                lib,
+                lib.torrserver_start(int(self.port), ADDON_DATA.encode('utf-8'), http_auth)
+            )
+            if message and message != 'server is already running':
+                xbmc.log(f"[{ADDON_ID}] Pornire TorrServer incorporat esuata: {message}", xbmc.LOGERROR)
+                xbmcgui.Dialog().notification('TorrServer', 'Eroare la pornirea serverului', xbmcgui.NOTIFICATION_ERROR, 4000)
+                return False
+            version = self._android_native_message(lib, lib.torrserver_version())
+            xbmc.log(f"[{ADDON_ID}] TorrServer incorporat pornit: {self._get_bin_name()} | motor={version} | Port={self.port} | Auth={bool(http_auth)}", xbmc.LOGINFO)
+            if self.wait_for_server(timeout=20):
+                self._update_version_setting()
+                if not self.apply_settings_via_api():
+                    xbmc.log(f"[{ADDON_ID}] Setarile API au esuat", xbmc.LOGWARNING)
+                return True
+            xbmc.log(f"[{ADDON_ID}] Serverul incorporat nu a raspuns in timp util", xbmc.LOGERROR)
+            xbmcgui.Dialog().notification('TorrServer', 'Serverul nu a pornit', xbmcgui.NOTIFICATION_ERROR, 4000)
+            return False
+        except Exception as e:
+            xbmc.log(f"[{ADDON_ID}] Eroare la pornirea bibliotecii Android: {e}", xbmc.LOGERROR)
+            xbmcgui.Dialog().notification('TorrServer', 'Biblioteca Android nu a putut fi incarcata', xbmcgui.NOTIFICATION_ERROR, 5000)
+            return False
+
+    def _stop_android_torrserver(self):
+        lib = self._android_lib
+        if lib is None:
+            return
+        try:
+            message = self._android_native_message(lib, lib.torrserver_stop())
+            if message:
+                xbmc.log(f"[{ADDON_ID}] Oprire TorrServer incorporat: {message}", xbmc.LOGWARNING)
+            else:
+                xbmc.log(f"[{ADDON_ID}] TorrServer incorporat oprit", xbmc.LOGINFO)
+        except Exception as e:
+            xbmc.log(f"[{ADDON_ID}] Eroare la oprirea bibliotecii Android: {e}", xbmc.LOGWARNING)
 
     def _update_version_setting(self):
         def _worker():
@@ -428,6 +720,8 @@ class TorrServerService(xbmc.Monitor):
             return False
 
     def download_binary(self):
+        if IS_ANDROID:
+            return self._sync_android_library(force=True)
         bin_name = self._get_bin_name()
         bin_path = self._get_binary_path()
         xbmc.log(f"[{ADDON_ID}] Descarcare {bin_name} ...", xbmc.LOGINFO)
@@ -455,6 +749,14 @@ class TorrServerService(xbmc.Monitor):
 
     def ensure_executable(self):
         bin_path = self._get_binary_path()
+        if IS_ANDROID:
+            # Versiunea curenta a bibliotecii se sincronizeaza automat din repo:
+            # daca lipseste sau SHA-256 difera, se descarca inainte de dlopen.
+            if not self._sync_android_library():
+                xbmc.log(f"[{ADDON_ID}] Biblioteca Android nu este disponibila", xbmc.LOGERROR)
+                return False
+            xbmc.log(f"[{ADDON_ID}] Biblioteca Android disponibila: {bin_path}", xbmc.LOGINFO)
+            return True
         if not os.path.exists(bin_path):
             if not self.download_binary():
                 xbmc.log(f"[{ADDON_ID}] Binarul nu e disponibil, abort", xbmc.LOGERROR)
@@ -476,6 +778,9 @@ class TorrServerService(xbmc.Monitor):
         return True
 
     def _check_update_on_start(self):
+        if IS_ANDROID:
+            xbmc.log(f"[{ADDON_ID}] Android: biblioteca TorrServer se sincronizeaza automat din repo la pornire", xbmc.LOGINFO)
+            return
         if not self.auto_update and not self.notify_update_on_start:
             xbmc.log(f"[{ADDON_ID}] Auto-update si notify dezactivate, skip", xbmc.LOGINFO)
             return
@@ -515,6 +820,9 @@ class TorrServerService(xbmc.Monitor):
             xbmc.log(f"[{ADDON_ID}] Eroare check update la pornire: {str(e)}", xbmc.LOGERROR)
 
     def check_and_update_binary(self):
+        if IS_ANDROID:
+            xbmc.log(f"[{ADDON_ID}] Android: actualizarea binarului YouROK nu se aplica", xbmc.LOGINFO)
+            return
         xbmc.log(f"[{ADDON_ID}] Verificare update binar...", xbmc.LOGINFO)
         local_ver = get_local_version(self.port)
         if not local_ver:
@@ -548,6 +856,9 @@ class TorrServerService(xbmc.Monitor):
             self.start_torrserver()
 
     def show_version_dialog(self):
+        if IS_ANDROID:
+            xbmc.log(f"[{ADDON_ID}] Android: lista de versiuni YouROK nu se foloseste", xbmc.LOGINFO)
+            return
         if not self.available_versions:
             xbmcgui.Dialog().notification('TorrServer', 'Version list not loaded yet. Try again in a moment.', xbmcgui.NOTIFICATION_WARNING, 4000)
             return
@@ -562,6 +873,9 @@ class TorrServerService(xbmc.Monitor):
         self.install_version(idx)
 
     def install_version(self, idx):
+        if IS_ANDROID:
+            xbmc.log(f"[{ADDON_ID}] Android: instalarea versiunilor YouROK nu se aplica", xbmc.LOGINFO)
+            return
         if idx >= len(self.available_versions):
             return
         chosen_tag = self.available_versions[idx]
@@ -606,6 +920,9 @@ class TorrServerService(xbmc.Monitor):
             self.start_torrserver()
 
     def rollback(self):
+        if IS_ANDROID:
+            xbmc.log(f"[{ADDON_ID}] Android: rollback-ul binarului YouROK nu se aplica", xbmc.LOGINFO)
+            return
         bak_path = self._get_binary_path() + '.bak'
         if not os.path.exists(bak_path):
             xbmcgui.Dialog().notification('TorrServer', 'No backup found for rollback.', xbmcgui.NOTIFICATION_WARNING, 4000)
@@ -637,6 +954,9 @@ class TorrServerService(xbmc.Monitor):
             self.start_torrserver()
 
     def delete_backup(self):
+        if IS_ANDROID:
+            xbmc.log(f"[{ADDON_ID}] Android: backupul binarului YouROK nu se foloseste", xbmc.LOGINFO)
+            return
         bak_path = self._get_binary_path() + '.bak'
         if not os.path.exists(bak_path):
             xbmcgui.Dialog().notification('TorrServer', 'No backup file found to delete.', xbmcgui.NOTIFICATION_WARNING, 4000)
@@ -713,6 +1033,9 @@ class TorrServerService(xbmc.Monitor):
                 accs_path = os.path.join(ADDON_DATA, 'accs.db')
                 if os.path.exists(accs_path):
                     os.remove(accs_path)
+            if IS_ANDROID:
+                self._start_android_torrserver()
+                return
             cmd = [self._get_binary_path(), "--path", ADDON_DATA, "--port", str(self.port)]
             if self.enable_auth and self.username and self.password:
                 cmd.append("--httpauth")
@@ -741,6 +1064,8 @@ class TorrServerService(xbmc.Monitor):
             xbmc.log(f"[{ADDON_ID}] Eroare la pornire: {str(e)}", xbmc.LOGERROR)
 
     def stop_torrserver(self):
+        if IS_ANDROID:
+            self._stop_android_torrserver()
         if self.process:
             try:
                 if self.process.poll() is None:

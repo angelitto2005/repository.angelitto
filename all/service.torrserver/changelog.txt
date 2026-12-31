@@ -1,3 +1,10 @@
+v1.0.5
+- Android: TorrServer now runs inside Kodi using an embedded native library; no external executable or SELinux workaround is needed
+- Android: the armv7/arm64 library is downloaded from the Angelitto repository and verified by SHA-256; only the library needed by the device is downloaded
+- Android: HTTP authentication, settings and restart work as before; YouROK version selection/update is not used
+- Windows/Linux/CoreELEC: official YouROK binary download and updates are unchanged
+- Addon is now lightweight: Android libraries and the Windows test binary are no longer bundled
+
 v1.0.2
 - Fixed HTTP authentication: TorrServer now properly enforces username/password when enabled in settings
 

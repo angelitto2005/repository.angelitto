@@ -358,17 +358,18 @@ def _invalidate_fast_cache(defer=False, keep_upnext=False, snap=None):
         clear_fully_watched_cache()
     except:
         pass
-    _snap = None
+    _snap = snap if snap else None
     _defer = bool(defer or _defer_active())
-    if _defer:
+    if _defer and not keep_upnext:
         # Mark list stale (served briefly; tmdb_api cap guarantees correctness).
+        # Not for movies: Up Next lists episodes only, so its cache stays valid.
         try:
             import time as _t
             import xbmcgui as _xg
             _xg.Window(10000).setProperty('tmdbmovies.upnext_stale_since', str(_t.time()))
         except Exception:
             pass
-    if keep_upnext and _snap is None:
+    if keep_upnext and not _snap:
         # Keep Up Next across invalidation (snapshot taken before workers run).
         _snap = _snapshot_upnext()
         if not _snap:
@@ -382,7 +383,7 @@ def _invalidate_fast_cache(defer=False, keep_upnext=False, snap=None):
     try:
         from resources.lib.core.cache import clear_list_fast_cache
         # stale_ok: old list renders instantly, tick patched at render (30s cap).
-        clear_list_fast_cache(force=_defer, stale_ok=_defer)
+        clear_list_fast_cache(force=_defer, stale_ok=_defer, keep_upnext=keep_upnext)
     except:
         pass
     if _snap:
@@ -512,6 +513,7 @@ def _prebuild_upnext_cache(container_path='', min_ts=0.0, warm_only=False, varia
     GOL, deci ne uitam la ultima lista Up Next randata (tmdbmovies.upnext_view).
     """
     variant = variant or ''
+    _own_busy = False
     try:
         if variant:
             pass
@@ -572,6 +574,7 @@ def _prebuild_upnext_cache(container_path='', min_ts=0.0, warm_only=False, varia
                 _PREBUILD['pending'] = True
             return False
         _PREBUILD['busy'] = True
+        _own_busy = True
         try:
             import xbmcgui as _xg
             _xg.Window(10000).setProperty('tmdbmovies.prebuild_busy', 'true')
@@ -718,12 +721,13 @@ def _prebuild_upnext_cache(container_path='', min_ts=0.0, warm_only=False, varia
             pass
         return False
     finally:
-        _PREBUILD['busy'] = False
-        try:
-            import xbmcgui as _xg
-            _xg.Window(10000).clearProperty('tmdbmovies.prebuild_busy')
-        except Exception:
-            pass
+        if _own_busy:
+            _PREBUILD['busy'] = False
+            try:
+                import xbmcgui as _xg
+                _xg.Window(10000).clearProperty('tmdbmovies.prebuild_busy')
+            except Exception:
+                pass
 
 
 def _upnext_refresh_now():
@@ -1184,14 +1188,14 @@ def mark_menu_label(is_watched):
     return '[B][COLOR FF6AFB92]Mark [/COLOR]%s[/B]' % _split_colored('Watched', ordered)
 
 
-def _fanout_mark(watched, tmdb_id, content_type, season, episode, providers, notify, sync_provider, do_refresh, keep_upnext=False):
+def _fanout_mark(watched, tmdb_id, content_type, season, episode, providers, notify, sync_provider, do_refresh, keep_upnext=False, snap=None):
     targets = [p for p in _WATCHED_MARK_PROVIDERS if p in (providers or [])]
     if not targets:
         return []
     done = []
     lock = threading.Lock()
     # Up Next snapshot now (workers clear the cache inside their marks).
-    _upnext_snap = _snapshot_upnext() if keep_upnext else None
+    _upnext_snap = snap if snap else (_snapshot_upnext() if keep_upnext else None)
 
     def _one(prov):
         try:
@@ -1231,16 +1235,16 @@ def _fanout_mark(watched, tmdb_id, content_type, season, episode, providers, not
         t.start()
     for t in workers:
         t.join(30)
-    _refresh_tmdb_up_next(tmdb_id)
-    _verify_tmdb_upnext_heal(tmdb_id)
+    _recompute_provider_row(tmdb_id, content_type)
+    _refresh_tmdb_up_next(tmdb_id, content_type)
+    _verify_tmdb_upnext_heal(tmdb_id, content_type)
     # Order matters: invalidation between UI sync and rebuild.
     try:
         _upnext_ui_sync(preserve_binge=(not do_refresh))
     except Exception:
         pass
-    _invalidate_fast_cache(keep_upnext=keep_upnext, snap=_upnext_snap)
-    # Order: after invalidation, before rebuild (pre-render reads the new row).
-    _recompute_provider_row(tmdb_id, content_type)
+    _invalidate_fast_cache(keep_upnext=keep_upnext, snap=_upnext_snap,
+                           defer=(not watched))
     try:
         _rebuild_upnext_after_mark(content_type)
     except Exception:
@@ -1249,26 +1253,36 @@ def _fanout_mark(watched, tmdb_id, content_type, season, episode, providers, not
     if notify:
         import xbmcgui
         _icon = os.path.join(ADDON_PATH, 'icon.png')
+        # Single-provider actions (menu-ul providerului sau Custom cu un singur
+        # provider online) nu trebuie sa afiseze titlul "All Providers".
+        _multi = len(targets) > 1
+        _title = '[B][COLOR yellow]All Providers[/COLOR][/B]' if _multi else _cfg_provider_title(targets[0])
         if ordered_done:
             _names = ' + '.join(_WATCHED_MARK_LABELS[p] for p in ordered_done)
             if watched:
                 _lbl = '[B]Mark %s[/B]' % _split_colored('Watched', ordered_done)
             else:
                 _lbl = '[B]Mark %s[/B]' % _split_colored('Unwatched', ordered_done)
-            xbmcgui.Dialog().notification('[B][COLOR yellow]All Providers[/COLOR][/B]', '%s on %s' % (_lbl, _names), _icon, 5000, False)
+            _msg = ('%s on %s' % (_lbl, _names)) if _multi else _lbl
+            xbmcgui.Dialog().notification(_title, _msg, _icon, 5000, False)
         else:
-            xbmcgui.Dialog().notification('[B][COLOR yellow]All Providers[/COLOR][/B]', 'No provider updated', _icon, 5000, False)
+            xbmcgui.Dialog().notification(_title, 'No provider updated', _icon, 5000, False)
     if do_refresh:
+        try:
+            from resources.lib.core.cache import notify_tvui_rows_changed
+            notify_tvui_rows_changed()
+        except Exception:
+            pass
         refresh_ui()
     return ordered_done
 
 
-def mark_watched_on_providers(tmdb_id, content_type, season=None, episode=None, providers=None, notify=True, sync_provider=True, do_refresh=True, keep_upnext=False):
-    return _fanout_mark(True, tmdb_id, content_type, season, episode, providers, notify, sync_provider, do_refresh, keep_upnext=keep_upnext)
+def mark_watched_on_providers(tmdb_id, content_type, season=None, episode=None, providers=None, notify=True, sync_provider=True, do_refresh=True, keep_upnext=False, snap=None):
+    return _fanout_mark(True, tmdb_id, content_type, season, episode, providers, notify, sync_provider, do_refresh, keep_upnext=keep_upnext, snap=snap)
 
 
-def mark_unwatched_on_providers(tmdb_id, content_type, season=None, episode=None, providers=None, notify=True, sync_provider=True, do_refresh=True, keep_upnext=False):
-    return _fanout_mark(False, tmdb_id, content_type, season, episode, providers, notify, sync_provider, do_refresh, keep_upnext=keep_upnext)
+def mark_unwatched_on_providers(tmdb_id, content_type, season=None, episode=None, providers=None, notify=True, sync_provider=True, do_refresh=True, keep_upnext=False, snap=None):
+    return _fanout_mark(False, tmdb_id, content_type, season, episode, providers, notify, sync_provider, do_refresh, keep_upnext=keep_upnext, snap=snap)
 
 def get_provider():
     return _get_provider_raw()
@@ -1319,47 +1333,59 @@ def get_source_module():
         return __import__('resources.lib.providers.mdblist_sync', fromlist=['mdblist_sync'])
     return __import__('resources.lib.providers.trakt_sync', fromlist=['trakt_sync'])
 
-def dispatch_mark_watched(tmdb_id, content_type, season=None, episode=None, notify=True, sync_provider=True, do_refresh=True, async_tmdb=False, skip_library_hack=False, defer_cache_clear=False):
+def dispatch_mark_watched(tmdb_id, content_type, season=None, episode=None, notify=True, sync_provider=True, do_refresh=True, async_tmdb=False, skip_library_hack=False, defer_cache_clear=False, providers=None):
     _DEFER_CACHE_CLEAR['on'] = bool(defer_cache_clear)
     try:
         import time as _t0
         _DEFER_CACHE_CLEAR['at'] = _t0.time()
     except Exception:
         pass
-    targets = _mark_targets()
+    _movie_keep = _is_movie_change(content_type)
+    # Snapshot BEFORE any provider mark runs: mark_as_watched_internal clears
+    # the list cache itself, so a snapshot taken later would be empty.
+    _upnext_snap = _snapshot_upnext() if _movie_keep else None
+    targets = ([p for p in providers if p in PROVIDERS_ALL]
+               if providers is not None else _mark_targets())
     prov = _get_provider_raw()
     # Local is written on a separate path (never lost in All/Custom modes).
     local_pending = False
     if targets is not None and 'local' in targets:
         targets = [p for p in targets if p != 'local']
         local_pending = True
-    if prov == 'local':
+    if prov == 'local' and providers is None:
         local_pending = True
     if targets is None or (targets == [prov] and not local_pending):
+        # refresh_ui=False la provider: refresh-ul si notificarea TV UI se fac
+        # O SINGURA DATA mai jos, dupa rebuild (altfel ies 2 Container.Refresh).
         if prov == 'local':
             from resources.lib.providers.local_sync import mark_as_watched_internal
-            mark_as_watched_internal(tmdb_id, content_type, season, episode, notify=notify, sync_local=sync_provider, refresh_ui=do_refresh, skip_library_hack=skip_library_hack)
+            mark_as_watched_internal(tmdb_id, content_type, season, episode, notify=notify, sync_local=sync_provider, refresh_ui=False, skip_library_hack=skip_library_hack)
         elif prov == 'trakt':
             from resources.lib.providers.trakt_sync import mark_as_watched_internal
-            mark_as_watched_internal(tmdb_id, content_type, season, episode, notify=notify, sync_trakt=sync_provider, refresh_ui=do_refresh, skip_library_hack=skip_library_hack)
+            mark_as_watched_internal(tmdb_id, content_type, season, episode, notify=notify, sync_trakt=sync_provider, refresh_ui=False, skip_library_hack=skip_library_hack)
         elif prov == 'mdblist':
             from resources.lib.providers.mdblist_sync import mark_as_watched_internal
-            mark_as_watched_internal(tmdb_id, content_type, season, episode, notify=notify, sync_mdblist=sync_provider, refresh_ui=do_refresh)
+            mark_as_watched_internal(tmdb_id, content_type, season, episode, notify=notify, sync_mdblist=sync_provider, refresh_ui=False)
         elif prov == 'simkl':
             from resources.lib.providers.simkl_sync import mark_as_watched_internal
-            mark_as_watched_internal(tmdb_id, content_type, season, episode, notify=notify, sync_simkl=sync_provider, refresh_ui=do_refresh)
+            mark_as_watched_internal(tmdb_id, content_type, season, episode, notify=notify, sync_simkl=sync_provider, refresh_ui=False)
         else:
             from resources.lib.providers.punchplay_sync import mark_as_watched_internal
-            mark_as_watched_internal(tmdb_id, content_type, season, episode, notify=notify, sync_punchplay=sync_provider, refresh_ui=do_refresh)
-        _refresh_tmdb_up_next(tmdb_id)
-        _verify_tmdb_upnext_heal(tmdb_id)
-        # TMDb Up Next row rewritten synchronously here (async races the render).
-        _upnext_snap = _snapshot_upnext() if _is_movie_change(content_type) else None
-        _upnext_ui_sync(preserve_binge=(not do_refresh))
-        _invalidate_fast_cache(snap=_upnext_snap, keep_upnext=_is_movie_change(content_type))
+            mark_as_watched_internal(tmdb_id, content_type, season, episode, notify=notify, sync_punchplay=sync_provider, refresh_ui=False)
         _recompute_provider_row(tmdb_id, content_type)
+        _refresh_tmdb_up_next(tmdb_id, content_type)
+        _verify_tmdb_upnext_heal(tmdb_id, content_type)
+        # TMDb Up Next row rewritten synchronously here (async races the render).
+        _upnext_ui_sync(preserve_binge=(not do_refresh))
+        _invalidate_fast_cache(snap=_upnext_snap, keep_upnext=_movie_keep)
         _rebuild_upnext_after_mark(content_type)
-        if do_refresh: refresh_ui()
+        if do_refresh:
+            try:
+                from resources.lib.core.cache import notify_tvui_rows_changed
+                notify_tvui_rows_changed()
+            except Exception:
+                pass
+            refresh_ui()
         return
     # Fanout online: scriem si local (daca e pending), apoi providerii online.
     if local_pending:
@@ -1369,49 +1395,66 @@ def dispatch_mark_watched(tmdb_id, content_type, season=None, episode=None, noti
         except Exception:
             pass
     if not targets:
-        _refresh_tmdb_up_next(tmdb_id)
-        _verify_tmdb_upnext_heal(tmdb_id)
-        _upnext_snap = _snapshot_upnext() if _is_movie_change(content_type) else None
+        _recompute_provider_row(tmdb_id, content_type)
+        _refresh_tmdb_up_next(tmdb_id, content_type)
+        _verify_tmdb_upnext_heal(tmdb_id, content_type)
         _upnext_ui_sync(preserve_binge=(not do_refresh))
-        _invalidate_fast_cache(snap=_upnext_snap, keep_upnext=_is_movie_change(content_type))
-        if do_refresh: refresh_ui()
+        _invalidate_fast_cache(snap=_upnext_snap, keep_upnext=_movie_keep)
+        _rebuild_upnext_after_mark(content_type)
+        if do_refresh:
+            try:
+                from resources.lib.core.cache import notify_tvui_rows_changed
+                notify_tvui_rows_changed()
+            except Exception:
+                pass
+            refresh_ui()
         return
-    mark_watched_on_providers(tmdb_id, content_type, season, episode, providers=targets, notify=notify, sync_provider=sync_provider, do_refresh=do_refresh, keep_upnext=_is_movie_change(content_type))
+    mark_watched_on_providers(tmdb_id, content_type, season, episode, providers=targets, notify=notify, sync_provider=sync_provider, do_refresh=do_refresh, keep_upnext=_movie_keep, snap=_upnext_snap)
 
-def dispatch_mark_unwatched(tmdb_id, content_type, season=None, episode=None, sync_provider=True, do_refresh=True):
-    targets = _mark_targets()
+def dispatch_mark_unwatched(tmdb_id, content_type, season=None, episode=None, sync_provider=True, do_refresh=True, providers=None):
+    _movie_keep = _is_movie_change(content_type)
+    _upnext_snap = _snapshot_upnext() if _movie_keep else None
+    targets = ([p for p in providers if p in PROVIDERS_ALL]
+               if providers is not None else _mark_targets())
     prov = _get_provider_raw()
     local_pending = False
     if targets is not None and 'local' in targets:
         targets = [p for p in targets if p != 'local']
         local_pending = True
-    if prov == 'local':
+    if prov == 'local' and providers is None:
         local_pending = True
     if targets is None or (targets == [prov] and not local_pending):
+        # refresh_ui=False la provider: refresh-ul si notificarea TV UI se fac
+        # O SINGURA DATA mai jos, dupa rebuild (altfel ies 2 Container.Refresh).
         if prov == 'local':
             from resources.lib.providers.local_sync import mark_as_unwatched_internal
-            mark_as_unwatched_internal(tmdb_id, content_type, season, episode, sync_local=sync_provider, refresh_ui=do_refresh)
+            mark_as_unwatched_internal(tmdb_id, content_type, season, episode, sync_local=sync_provider, refresh_ui=False)
         elif prov == 'trakt':
             from resources.lib.providers.trakt_sync import mark_as_unwatched_internal
-            mark_as_unwatched_internal(tmdb_id, content_type, season, episode, sync_trakt=sync_provider, refresh_ui=do_refresh)
+            mark_as_unwatched_internal(tmdb_id, content_type, season, episode, sync_trakt=sync_provider, refresh_ui=False)
         elif prov == 'mdblist':
             from resources.lib.providers.mdblist_sync import mark_as_unwatched_internal
-            mark_as_unwatched_internal(tmdb_id, content_type, season, episode, sync_mdblist=sync_provider, refresh_ui=do_refresh)
+            mark_as_unwatched_internal(tmdb_id, content_type, season, episode, sync_mdblist=sync_provider, refresh_ui=False)
         elif prov == 'simkl':
             from resources.lib.providers.simkl_sync import mark_as_unwatched_internal
-            mark_as_unwatched_internal(tmdb_id, content_type, season, episode, sync_simkl=sync_provider, refresh_ui=do_refresh)
+            mark_as_unwatched_internal(tmdb_id, content_type, season, episode, sync_simkl=sync_provider, refresh_ui=False)
         else:
             from resources.lib.providers.punchplay_sync import mark_as_unwatched_internal
-            mark_as_unwatched_internal(tmdb_id, content_type, season, episode, sync_punchplay=sync_provider, refresh_ui=do_refresh)
-        _refresh_tmdb_up_next(tmdb_id)
-        _verify_tmdb_upnext_heal(tmdb_id)
-        _upnext_snap = _snapshot_upnext() if _is_movie_change(content_type) else None
+            mark_as_unwatched_internal(tmdb_id, content_type, season, episode, sync_punchplay=sync_provider, refresh_ui=False)
+        _recompute_provider_row(tmdb_id, content_type)
+        _refresh_tmdb_up_next(tmdb_id, content_type)
+        _verify_tmdb_upnext_heal(tmdb_id, content_type)
         _upnext_ui_sync(preserve_binge=True)
         _invalidate_fast_cache(snap=_upnext_snap, defer=True,
-                                       keep_upnext=_is_movie_change(content_type))
-        _recompute_provider_row(tmdb_id, content_type)
+                                       keep_upnext=_movie_keep)
         _rebuild_upnext_after_mark(content_type)
-        if do_refresh: refresh_ui()
+        if do_refresh:
+            try:
+                from resources.lib.core.cache import notify_tvui_rows_changed
+                notify_tvui_rows_changed()
+            except Exception:
+                pass
+            refresh_ui()
         return
     if local_pending:
         try:
@@ -1420,15 +1463,22 @@ def dispatch_mark_unwatched(tmdb_id, content_type, season=None, episode=None, sy
         except Exception:
             pass
     if not targets:
-        _refresh_tmdb_up_next(tmdb_id)
-        _verify_tmdb_upnext_heal(tmdb_id)
-        _upnext_snap = _snapshot_upnext() if _is_movie_change(content_type) else None
+        _recompute_provider_row(tmdb_id, content_type)
+        _refresh_tmdb_up_next(tmdb_id, content_type)
+        _verify_tmdb_upnext_heal(tmdb_id, content_type)
         _upnext_ui_sync(preserve_binge=True)
         _invalidate_fast_cache(snap=_upnext_snap, defer=True,
-                                       keep_upnext=_is_movie_change(content_type))
-        if do_refresh: refresh_ui()
+                                       keep_upnext=_movie_keep)
+        _rebuild_upnext_after_mark(content_type)
+        if do_refresh:
+            try:
+                from resources.lib.core.cache import notify_tvui_rows_changed
+                notify_tvui_rows_changed()
+            except Exception:
+                pass
+            refresh_ui()
         return
-    mark_unwatched_on_providers(tmdb_id, content_type, season, episode, providers=targets, notify=True, sync_provider=sync_provider, do_refresh=do_refresh, keep_upnext=_is_movie_change(content_type))
+    mark_unwatched_on_providers(tmdb_id, content_type, season, episode, providers=targets, notify=True, sync_provider=sync_provider, do_refresh=do_refresh, keep_upnext=_movie_keep, snap=_upnext_snap)
 
 def dispatch_scrobble(action, tmdb_id, content_type, season, episode, progress, duration_seconds=0, position_seconds=0, watched=None, watched_threshold=None):
     prov = _get_provider_raw()
@@ -1703,6 +1753,38 @@ def get_watched_counts_map(tmdb_ids):
             from resources.lib.providers.mdblist_sync import get_watched_counts_map as _m
         elif prov == 'simkl':
             from resources.lib.providers.simkl_sync import get_watched_counts_map as _m
+        elif prov == 'trakt':
+            # Trakt did not have a bulk variant: every row opened its own SQLite
+            # connection in trakt_api.get_watched_counts (~1.3s for 147 rows).
+            from resources.lib.providers import trakt_sync
+            try:
+                if not os.path.exists(trakt_sync.DB_PATH):
+                    return {}
+                ids = [str(t) for t in dict.fromkeys(tmdb_ids or []) if str(t)]
+                if not ids:
+                    return {}
+                out = {}
+                conn = trakt_sync.get_connection()
+                try:
+                    c = conn.cursor()
+                    for _i in range(0, len(ids), 400):
+                        chunk = ids[_i:_i + 400]
+                        c.execute("SELECT tmdb_id, COUNT(*) FROM trakt_watched_episodes "
+                                  "WHERE tmdb_id IN (%s) GROUP BY tmdb_id" % ','.join(['?'] * len(chunk)),
+                                  chunk)
+                        for r in c.fetchall():
+                            try:
+                                out[str(r[0])] = int(r[1] or 0)
+                            except Exception:
+                                continue
+                finally:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                return out
+            except Exception:
+                return None
         else:
             return None
         return _m(tmdb_ids)
@@ -1965,8 +2047,15 @@ def get_watched_episodes_set_batch(tmdb_ids):
         pass
     return result
 
-def _refresh_tmdb_up_next(tmdb_id):
+def _refresh_tmdb_up_next(tmdb_id, content_type=None):
     """Recalculeaza randul TMDB Up Next dupa mark watched/unwatched (daca TMDb e conectat)."""
+    try:
+        if content_type and _is_movie_change(content_type):
+            # Up Next is about episodes; a film id has no TMDb Up Next row (and
+            # /tv/<movie_id> is a 404 or, on an id collision, another show).
+            return
+    except Exception:
+        pass
     try:
         from resources.lib.core.config import TMDB_V4_TOKEN_FILE
         if os.path.exists(TMDB_V4_TOKEN_FILE):
@@ -1990,10 +2079,14 @@ def _recompute_provider_row(tmdb_id, content_type=None):
     lista din randul VECHI. Chiar si un refresh perfect sincronizat ar fi aratat
     episodul vechi; de aceea randul se scrie aici, inainte de pre-randare.
 
-    Efecte secundare controlate: functionam DUPA _invalidate_fast_cache, deci
-    fereastra stale e deschisa si golirea de liste din _trigger_ui_refresh e
-    suprimate de gardurile din cache.clear_list_fast_cache (altfel lista s-ar
-    reconstrui de la zero la intoarcerea din player - BusyDialog peste container).
+    Ordinea apelurilor: ruleaza INAINTE de _refresh_tmdb_up_next si de
+    _invalidate_fast_cache (peste tot: dispatch direct, ramura local-only,
+    _fanout_mark). Deci fereastra stale NU e inca deschisa cand
+    refresh_next_episode_<provider> cheama clear_list_fast_cache(): golirea
+    timpurie de cache din refresh este compensata imediat de
+    _invalidate_fast_cache care urmeaza (restaureaza snapshot-ul / pastreaza
+    Up Next pentru filme; pentru episoade bumpeaza generatia si, cind e
+    defer, deschide fereastra stale). Pentru filme functia iese oricum imediat.
     Daemonul providerului ramine sa ruleze; a doua rescriere e idempotenta
     (INSERT OR REPLACE, aceeasi valoare) si acopera schimbarile de pe server.
     """
@@ -2037,7 +2130,7 @@ def _recompute_provider_row(tmdb_id, content_type=None):
         return False
 
 
-def _verify_tmdb_upnext_heal(tmdb_id):
+def _verify_tmdb_upnext_heal(tmdb_id, content_type=None):
     """Verifica ca rindul TMDB Up Next pentru tmdb_id corespunde deja vizionate
     locale ale providerului activ; daca nu (ex: rescrierea a esuat tranzitoriu in
     urma cu 0.2-3s), re-run refresh_next_episode_tmdb.
@@ -2046,6 +2139,13 @@ def _verify_tmdb_upnext_heal(tmdb_id):
     re-verificari, ca verificarea sa nu mai coste 0.5s la fiecare oprire
     (masurat: 528ms intre rescrierea randului si pornirea dialogului de binge).
     """
+    try:
+        if content_type and _is_movie_change(content_type):
+            # A movie id has no TMDb Up Next row; on a numeric collision the
+            # heal would refresh another show's row (same guard as _refresh_tmdb_up_next).
+            return
+    except Exception:
+        pass
     try:
         from resources.lib.core.config import TMDB_V4_TOKEN_FILE
         if not os.path.exists(TMDB_V4_TOKEN_FILE):

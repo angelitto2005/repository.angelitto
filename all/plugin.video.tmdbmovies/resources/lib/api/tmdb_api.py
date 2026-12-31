@@ -4111,11 +4111,11 @@ def show_mdblist_context_menu(tmdb_id, imdb_id, content_type, title='', season=N
             xbmc.sleep(1000)
             xbmc.executebuiltin("Container.Refresh")
     elif action == 'mdblist_mark_watched':
-        from resources.lib.providers.mdblist_sync import mark_as_watched_internal as _mdb_mark
-        _mdb_mark(tmdb_id, content_type, season, episode, sync_mdblist=True, refresh_ui=True)
+        from resources.lib.providers.watched_provider import dispatch_mark_watched
+        dispatch_mark_watched(tmdb_id, content_type, season, episode, providers=['mdblist'])
     elif action == 'mdblist_mark_unwatched':
-        from resources.lib.providers.mdblist_sync import mark_as_unwatched_internal as _mdb_unmark
-        _mdb_unmark(tmdb_id, content_type, season, episode, sync_mdblist=True, refresh_ui=True)
+        from resources.lib.providers.watched_provider import dispatch_mark_unwatched
+        dispatch_mark_unwatched(tmdb_id, content_type, season, episode, providers=['mdblist'])
     elif action == 'mdblist_mark_dropped':
         if _mdb_api.mark_dropped(tmdb_id):
             from resources.lib.providers.mdblist_sync import drop_add_local
@@ -4270,11 +4270,11 @@ def show_simkl_context_menu(tmdb_id, imdb_id, content_type, title='', season=Non
             xbmc.sleep(1000)
             xbmc.executebuiltin("Container.Refresh")
     elif action == 'simkl_mark_watched':
-        from resources.lib.providers.simkl_sync import mark_as_watched_internal as _sk_mark
-        _sk_mark(tmdb_id, content_type, season, episode, sync_simkl=True, refresh_ui=True)
+        from resources.lib.providers.watched_provider import dispatch_mark_watched
+        dispatch_mark_watched(tmdb_id, content_type, season, episode, providers=['simkl'])
     elif action == 'simkl_mark_unwatched':
-        from resources.lib.providers.simkl_sync import mark_as_unwatched_internal as _sk_unmark
-        _sk_unmark(tmdb_id, content_type, season, episode, sync_simkl=True, refresh_ui=True)
+        from resources.lib.providers.watched_provider import dispatch_mark_unwatched
+        dispatch_mark_unwatched(tmdb_id, content_type, season, episode, providers=['simkl'])
     elif action == 'simkl_mark_dropped':
         from resources.lib.providers.simkl_sync import drop_show as _sk_drop
         _mt = 'movie' if str(content_type).lower() in ('movie', 'movies') else 'show'
@@ -4408,11 +4408,11 @@ def show_punchplay_context_menu(tmdb_id, imdb_id, content_type, title='', season
             xbmc.sleep(1000)
             xbmc.executebuiltin("Container.Refresh")
     elif action == 'punchplay_mark_watched':
-        from resources.lib.providers.punchplay_sync import mark_as_watched_internal as _pp_mark
-        _pp_mark(tmdb_id, content_type, season, episode, sync_punchplay=True, refresh_ui=True)
+        from resources.lib.providers.watched_provider import dispatch_mark_watched
+        dispatch_mark_watched(tmdb_id, content_type, season, episode, providers=['punchplay'])
     elif action == 'punchplay_mark_unwatched':
-        from resources.lib.providers.punchplay_sync import mark_as_unwatched_internal as _pp_unmark
-        _pp_unmark(tmdb_id, content_type, season, episode, sync_punchplay=True, refresh_ui=True)
+        from resources.lib.providers.watched_provider import dispatch_mark_unwatched
+        dispatch_mark_unwatched(tmdb_id, content_type, season, episode, providers=['punchplay'])
     elif action == 'punchplay_mark_dropped':
         from resources.lib.providers.punchplay_sync import drop_show as _pp_drop
         _mt = 'movie' if str(content_type).lower() in ('movie', 'movies') else 'show'
@@ -4992,6 +4992,7 @@ def show_all_providers_context_menu(tmdb_id, imdb_id, content_type, title='', se
     action = options[ret][1]
 
     done = []
+    _menu_refreshed = False
 
     if action in ('wl_add', 'wl_remove'):
         try:
@@ -5103,11 +5104,17 @@ def show_all_providers_context_menu(tmdb_id, imdb_id, content_type, title='', se
                                            TMDbmovies_ICON, 5000, False)
 
     elif action in ('watched', 'unwatched'):
-        from resources.lib.providers.watched_provider import mark_watched_on_providers as _w_mark, mark_unwatched_on_providers as _w_unmark
+        from resources.lib.providers.watched_provider import (
+            mark_watched_on_providers as _w_mark,
+            mark_unwatched_on_providers as _w_unmark,
+            _is_movie_change as _mark_is_movie,
+        )
+        _keep_upnext = _mark_is_movie(content_type)
         if action == 'watched':
-            done = _w_mark(tmdb_id, content_type, season, episode, providers=connected, notify=False, sync_provider=True, do_refresh=False)
+            done = _w_mark(tmdb_id, content_type, season, episode, providers=connected, notify=False, sync_provider=True, do_refresh=True, keep_upnext=_keep_upnext)
         else:
-            done = _w_unmark(tmdb_id, content_type, season, episode, providers=connected, notify=False, sync_provider=True, do_refresh=False)
+            done = _w_unmark(tmdb_id, content_type, season, episode, providers=connected, notify=False, sync_provider=True, do_refresh=True, keep_upnext=_keep_upnext)
+        _menu_refreshed = True
         if done:
             lbl = f'[B]Mark {wch}[/B]' if action == 'watched' else f'[B]Mark {uwch}[/B]'
             xbmcgui.Dialog().notification('[B][COLOR yellow]All Providers[/COLOR][/B]',
@@ -5141,7 +5148,7 @@ def show_all_providers_context_menu(tmdb_id, imdb_id, content_type, title='', se
             msg = 'No provider accepted the rating'
         xbmcgui.Dialog().notification('[B][COLOR yellow]All Providers[/COLOR][/B]', msg, TMDbmovies_ICON, 5000, False)
 
-    if done:
+    if done and not _menu_refreshed:
         xbmc.executebuiltin("Container.Refresh")
 
 
@@ -8898,7 +8905,87 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
         return
 
     _t_start = time.time()
-    # Prefetch-ul ramane pentru viteza (Trage detaliile serialelor in paralel)
+    # Bulk pre-reads FIRST: one sqlite connection per table for the whole list.
+    # They fill the RAM pool / season data before prefetch and warm, so those
+    # steps only go to TMDb for what the local DB does not have.
+    _keys = []
+    for _x in items:
+        try:
+            _keys.append((str(_x['tmdb_id']), int(_x.get('season') or 0), int(_x.get('episode') or 0)))
+        except Exception:
+            continue
+    _ids = [str(x['tmdb_id']) for x in items]
+    try:
+        _at_map = get_episode_air_stamps(_keys)
+    except Exception:
+        _at_map = None
+    try:
+        _prog_map = trakt_sync.get_local_playback_progress_map(_keys)
+    except Exception:
+        _prog_map = None
+    # Watched counts + total episoade: tot bulk (inainte: 2-3 conexiuni per rind).
+    try:
+        from resources.lib.providers import watched_provider as _wp
+        _wc_map = _wp.get_watched_counts_map(_ids)
+    except Exception:
+        _wc_map = None
+    try:
+        _tv_meta_map = trakt_sync.get_tv_meta_map(_ids)
+    except Exception:
+        _tv_meta_map = None
+    if _tv_meta_map:
+        try:
+            for _mk, _mv in _tv_meta_map.items():
+                if _mv:
+                    TV_META_CACHE[str(_mk)] = _mv
+        except Exception:
+            pass
+    # Missing shows: remember "no total known" in RAM so the row loop does not
+    # open one SQLite connection per show just to read 0.
+    if _tv_meta_map is not None:
+        try:
+            for _sid in _ids:
+                if _sid not in TV_META_CACHE:
+                    TV_META_CACHE[_sid] = 0
+        except Exception:
+            pass
+    # Show details bulk-loaded; the loop then hits the RAM pool.
+    # None = the bulk query failed -> keep the per-row DB fallback enabled.
+    _det_bulk_ok = False
+    try:
+        _det_bulk = trakt_sync.get_tmdb_item_details_bulk(_ids, 'tv')
+        _det_bulk_ok = _det_bulk is not None
+        _det_bulk = _det_bulk or {}
+    except Exception:
+        _det_bulk = {}
+    if _det_bulk:
+        try:
+            from resources.lib.core.cache import ram_pool_set, ram_cache_set_tvshow
+            for _dk, _dv in _det_bulk.items():
+                if isinstance(_dv, dict) and _dv:
+                    ram_pool_set(_dk, _dv)
+                    ram_cache_set_tvshow(_dk, _dv)
+        except Exception:
+            pass
+    # Seasons bulk-read in one query (the row loop uses this dict first).
+    # None = the bulk query failed -> keep the per-row DB fallback enabled.
+    _season_bulk = {}
+    _season_bulk_ok = False
+    try:
+        _season_bulk = trakt_sync.get_tmdb_season_details_bulk(
+            [(str(_x['tmdb_id']), int(_x.get('season') or 0)) for _x in items])
+        _season_bulk_ok = _season_bulk is not None
+        _season_bulk = _season_bulk or {}
+    except Exception:
+        _season_bulk = {}
+    try:
+        from resources.lib.core.config import get_plot_language_code as _gplc
+        _plot_lang = _gplc()
+    except Exception:
+        _plot_lang = 'en'
+    _t_bulk = time.time()
+
+    # Prefetch-ul ramane pentru viteza, dar doar pentru ce nu e deja in RAM/DB.
     prefetch_metadata_parallel(items, 'tv')
     _t_prefetch = time.time()
 
@@ -8909,13 +8996,16 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
             if xbmc.Monitor().abortRequested():
                 return
             get_tmdb_item_details(str(it['tmdb_id']), 'tv', lightweight=True)
-        except:
+        except Exception:
             pass
         try:
             if xbmc.Monitor().abortRequested():
                 return
+            _sd = _season_bulk.get((str(it['tmdb_id']), int(it.get('season') or 0)))
+            if _sd and _sd.get('_cached_lang') == _plot_lang:
+                return  # already usable from the DB bulk read
             get_smart_season_details(str(it['tmdb_id']), it['season'])
-        except:
+        except Exception:
             pass
     # Warm-up wait budget: 10s at warm_only, 3s for a live build.
     _warm_budget = 10.0 if warm_only else 3.0
@@ -8937,63 +9027,6 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
     except:
         pass
     _t_warm = time.time()
-
-    # Bulk pre-reads: one sqlite connection for the whole list.
-    _keys = []
-    for _x in items:
-        try:
-            _keys.append((str(_x['tmdb_id']), int(_x.get('season') or 0), int(_x.get('episode') or 0)))
-        except:
-            continue
-    try:
-        _at_map = get_episode_air_stamps(_keys)
-    except:
-        _at_map = None
-    try:
-        _prog_map = trakt_sync.get_local_playback_progress_map(_keys)
-    except:
-        _prog_map = None
-    # Watched counts + total episoade: tot bulk (inainte: 2-3 conexiuni per rind).
-    try:
-        from resources.lib.providers import watched_provider as _wp
-        _wc_map = _wp.get_watched_counts_map([str(x['tmdb_id']) for x in items])
-    except:
-        _wc_map = None
-    try:
-        _tv_meta_map = trakt_sync.get_tv_meta_map([str(x['tmdb_id']) for x in items])
-    except:
-        _tv_meta_map = None
-    if _tv_meta_map:
-        try:
-            for _mk, _mv in _tv_meta_map.items():
-                if _mv:
-                    TV_META_CACHE[str(_mk)] = _mv
-        except:
-            pass
-
-    # Show details bulk-loaded; the loop then hits the RAM pool.
-    try:
-        _det_bulk = trakt_sync.get_tmdb_item_details_bulk(
-            [str(x['tmdb_id']) for x in items], 'tv') or {}
-    except Exception:
-        _det_bulk = {}
-    if _det_bulk:
-        try:
-            from resources.lib.core.cache import ram_pool_set, ram_cache_set_tvshow
-            for _dk, _dv in _det_bulk.items():
-                if isinstance(_dv, dict) and _dv:
-                    ram_pool_set(_dk, _dv)
-                    ram_cache_set_tvshow(_dk, _dv)
-        except Exception:
-            pass
-
-    # Missing seasons bulk-read in one query; leftovers use the network path.
-    _season_bulk = {}
-    try:
-        _season_bulk = trakt_sync.get_tmdb_season_details_bulk(
-            [(str(_x['tmdb_id']), int(_x.get('season') or 0)) for _x in items]) or {}
-    except Exception:
-        _season_bulk = {}
 
     # warm_only stops before rendering (called at 85% of playback).
     if warm_only:
@@ -9018,11 +9051,6 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
     except Exception:
         skin_compat = '0'
     try:
-        from resources.lib.core.config import get_plot_language_code as _gplc
-        _plot_lang = _gplc()
-    except Exception:
-        _plot_lang = 'en'
-    try:
         from resources.lib.core.cache import ram_cache_get_season as _ram_season
     except Exception:
         _ram_season = None
@@ -9033,10 +9061,17 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
     # Watched keys bulk-loaded (per-row DB reads dominated the build).
     try:
         from resources.lib.providers.watched_provider import get_watched_episode_keys_bulk as _wk_bulk
-        _watched_keys = _wk_bulk([(str(_x['tmdb_id']), int(_x.get('season') or 0), int(_x.get('episode') or 0))
-                                  for _x in items])
+        _watched_keys = _wk_bulk(_keys)
     except Exception:
         _watched_keys = None
+    # Show details for the row loop: RAM pool dict -> shared RAM cache, and the
+    # per-row SQLite read only when the bulk read failed (it covered the same
+    # table, so a miss there means the DB has nothing usable for this language).
+    try:
+        from resources.lib.core.cache import ram_pool_get as _pool_get, \
+            ram_cache_get_tvshow as _tvshow_get, ram_pool_set as _pool_set
+    except Exception:
+        _pool_get = _tvshow_get = _pool_set = None
     # Phase timers (land in the rebuild log).
     _ph = {}
 
@@ -9063,7 +9098,28 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
         _t_ph = time.time()
         
         # 1. Extragem datele complete si garantat RO/EN (Aici se intampla magia Clearlogo!)
-        show_details = get_tmdb_item_details(tmdb_id, 'tv', lightweight=True, db_only=True)
+        show_details = None
+        if _pool_get is not None:
+            try:
+                _pd = _pool_get(str(tmdb_id))
+            except Exception:
+                _pd = None
+            if _pd and _pd.get('_cached_lang') == _plot_lang:
+                show_details = _ensure_art(_ensure_clearlogo(_pd))
+            if show_details is None and _tvshow_get is not None:
+                try:
+                    _wd = _tvshow_get(str(tmdb_id))
+                except Exception:
+                    _wd = None
+                if _wd and _wd.get('_cached_lang') == _plot_lang:
+                    try:
+                        if _pool_set is not None:
+                            _pool_set(str(tmdb_id), _wd)
+                    except Exception:
+                        pass
+                    show_details = _ensure_art(_ensure_clearlogo(_wd))
+        if show_details is None and not _det_bulk_ok:
+            show_details = get_tmdb_item_details(tmdb_id, 'tv', lightweight=True, db_only=True)
         if not show_watched_info.get('total') and show_details and show_details.get('number_of_episodes'):
             try:
                 _healed_total = int(show_details['number_of_episodes'])
@@ -9094,17 +9150,17 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
         votes = 0
         duration = 0
         
-        # 4. Episode runtime/rating/votes from RAM -> SQLite -> API.
-        season_data = _ram_season(tmdb_id, it['season']) if _ram_season else None
+        # 4. Episode runtime/rating/votes: DB bulk dict first, then RAM (seasons
+        # fetched by warm-up), and the per-row DB read only if the bulk failed.
+        season_data = _season_bulk.get((str(tmdb_id), int(it.get('season') or 0)))
         if season_data:
             if season_data.get('_cached_lang') != _plot_lang:
                 season_data = None
-        if not season_data:
-            season_data = _season_bulk.get((str(tmdb_id), int(it.get('season') or 0)))
-            if season_data:
-                if season_data.get('_cached_lang') != _plot_lang:
-                    season_data = None
-        if not season_data:
+        if not season_data and _ram_season:
+            season_data = _ram_season(tmdb_id, it['season'])
+            if season_data and season_data.get('_cached_lang') != _plot_lang:
+                season_data = None
+        if not season_data and not _season_bulk_ok:
             season_data = get_smart_season_details(tmdb_id, it['season'], db_only=True)
         if not season_data and not it.get('overview'):
             # Season missing: take the local plot here (fallback below is gated).
@@ -9413,7 +9469,8 @@ def get_next_episodes(params=None, cache_only=False, warm_only=False):
         _ph_txt = ''
     log(f"[UP NEXT] rebuild {int((_t_build - _t_start) * 1000)}ms "
         f"(varianta {'tmdb' if use_tmdb else 'provider'}, "
-        f"prefetch={int((_t_prefetch - _t_start) * 1000)}, warm={int((_t_warm - _t_prefetch) * 1000)}, "
+        f"bulk={int((_t_bulk - _t_start) * 1000)}, "
+        f"prefetch={int((_t_prefetch - _t_bulk) * 1000)}, warm={int((_t_warm - _t_prefetch) * 1000)}, "
         f"randuri={int((_t_build - _t_warm) * 1000)}, items={len(items)}, randuri_finale={len(cache_list)}"
         + (f", faze={_ph_txt}" if _ph_txt else '') + ")")
 

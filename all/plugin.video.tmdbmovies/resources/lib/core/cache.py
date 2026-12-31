@@ -225,6 +225,105 @@ def cache_object(function, string, url, json_output=True, expiration=48):
     
 
 # --- FAST CACHE (RAM) ---
+# --- On-disk copy of the Up Next lists (instant first entry after a restart) ---
+# The RAM fast cache (Window properties) is lost when Kodi restarts, and the
+# service rebuilds both Up Next lists only after the startup sync (10-15s on a
+# Mi Box). The last built list is also written to a small JSON file and served
+# until the lists are invalidated (mark, sync, settings change); those bump a
+# small generation file, so an old copy is never served after a change.
+_UPNEXT_DISK_PREFIX = 'next_episodes_'
+_UPNEXT_DISK_MAX_AGE = 7 * 86400
+
+
+def _upnext_disk_gen():
+    try:
+        with open(os.path.join(ADDON_DATA_DIR, 'upnext_disk_gen.txt'), 'r') as _f:
+            return _f.read().strip() or '0'
+    except Exception:
+        return '0'
+
+
+def bump_upnext_disk_gen():
+    try:
+        _path = os.path.join(ADDON_DATA_DIR, 'upnext_disk_gen.txt')
+        _tmp = _path + '.tmp.%d' % os.getpid()
+        with open(_tmp, 'w') as _f:
+            _f.write(str(time.time()))
+        os.replace(_tmp, _path)
+    except Exception:
+        pass
+
+
+def clear_upnext_disk_cache():
+    """Full wipe of the on-disk Up Next copies (used by Clear cache/maintenance)."""
+    bump_upnext_disk_gen()
+    try:
+        folder = ADDON_DATA_DIR
+        for _name in os.listdir(folder):
+            if _name.startswith('upnext_cache_'):
+                try:
+                    os.remove(os.path.join(folder, _name))
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
+def _upnext_disk_base(actual_key):
+    import hashlib
+    return os.path.join(ADDON_DATA_DIR,
+                        'upnext_cache_' + hashlib.md5(actual_key.encode('utf-8')).hexdigest()[:16])
+
+
+def _write_upnext_disk(actual_key, payload):
+    try:
+        base = _upnext_disk_base(actual_key)
+        cur_gen = _upnext_disk_gen()
+        path = base + '_' + cur_gen + '.json'
+        tmp = path + '.tmp.%d.%d' % (os.getpid(), int(time.time() * 1000))
+        with open(tmp, 'w', encoding='utf-8') as _f:
+            _f.write(payload)
+        os.replace(tmp, path)
+        prefix = os.path.basename(base) + '_'
+        folder = os.path.dirname(base) or '.'
+        try:
+            cur_gen_f = float(cur_gen)
+        except Exception:
+            cur_gen_f = None
+        for _name in os.listdir(folder):
+            if not (_name.startswith(prefix) and _name != os.path.basename(path)
+                    and _name.endswith('.json')):
+                continue
+            # Only remove older generations; a concurrent writer may already
+            # have written a newer generation after a bump.
+            try:
+                _g = _name[len(prefix):-5]
+                _gf = float(_g) if cur_gen_f is not None else None
+                if cur_gen_f is None or _gf is None or _gf < cur_gen_f:
+                    os.remove(os.path.join(folder, _name))
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+def _read_upnext_disk(actual_key, version=None):
+    try:
+        path = _upnext_disk_base(actual_key) + '_' + _upnext_disk_gen() + '.json'
+        if not os.path.exists(path):
+            return None
+        if time.time() - os.path.getmtime(path) > _UPNEXT_DISK_MAX_AGE:
+            return None
+        with open(path, 'r', encoding='utf-8') as _f:
+            cache_obj = json.loads(_f.read())
+        if version is not None and cache_obj.get('data_ver') != version:
+            return None
+        items = cache_obj.get('items')
+        return items if isinstance(items, list) and items else None
+    except Exception:
+        return None
+
+
 def get_fast_cache(key, fresh_only=False, version=None):
     """Returns data from RAM. Language + page_limit + select action + auto_play are part of the key to react instantly to setting changes.
 
@@ -265,6 +364,18 @@ def get_fast_cache(key, fresh_only=False, version=None):
                     return cache_obj.get('items')
             except Exception:
                 pass
+        # RAM miss (e.g. after a Kodi restart): the Up Next list saved on disk.
+        if not fresh_only and str(key).startswith(_UPNEXT_DISK_PREFIX):
+            _disk = _read_upnext_disk(actual_key, version)
+            if _disk:
+                try:
+                    _warm = {'ver': ver, 'items': _disk}
+                    if version is not None:
+                        _warm['data_ver'] = version
+                    window.setProperty(f"tmdbmovies_fast_{actual_key}", json.dumps(_warm))
+                except Exception:
+                    pass
+                return _disk
     except: pass
     return None
 
@@ -284,7 +395,10 @@ def set_fast_cache(key, items, version=None):
         cache_obj = {'ver': ver, 'items': items}
         if version is not None:
             cache_obj['data_ver'] = version
-        window.setProperty(f"tmdbmovies_fast_{actual_key}", json.dumps(cache_obj))
+        payload = json.dumps(cache_obj)
+        window.setProperty(f"tmdbmovies_fast_{actual_key}", payload)
+        if str(key).startswith(_UPNEXT_DISK_PREFIX):
+            _write_upnext_disk(actual_key, payload)
     except: pass
 
 # Stale window after a mark (kept here to avoid a tmdb_api import cycle).
@@ -428,7 +542,7 @@ def set_playback_active(active):
 
 
 
-def clear_list_fast_cache(force=False, stale_ok=False):
+def clear_list_fast_cache(force=False, stale_ok=False, keep_upnext=False):
     """Invalideaza DOAR listele (fast cache), pastrind cache-ul RAM de metadate.
 
     Watched status nu schimba metadatele (titluri/ploturi/sezoane/imagini), dar
@@ -456,6 +570,8 @@ def clear_list_fast_cache(force=False, stale_ok=False):
         import xbmcgui
         window = xbmcgui.Window(10000)
         window.setProperty("tmdbmovies_fast_cache_version", str(time.time()))
+        if not keep_upnext:
+            bump_upnext_disk_gen()
         if stale_ok:
             # Mark invalidation: old list stays usable as fallback.
             window.setProperty("tmdbmovies_watched_stale_since", str(time.time()))
@@ -482,6 +598,7 @@ def clear_all_fast_cache(force=False):
         _stale = (not force) and (upnext_stale_active() or _playback_active())
         if not _stale:
             window.setProperty("tmdbmovies_fast_cache_version", str(time.time()))
+            bump_upnext_disk_gen()
             try:
                 window.clearProperty("tmdbmovies_watched_stale_since")
             except Exception:

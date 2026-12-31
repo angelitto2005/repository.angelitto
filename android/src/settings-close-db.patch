@@ -1,0 +1,14 @@
+diff --git a/server/settings/settings.go b/server/settings/settings.go
+index 2b3e84c..13cac6f 100644
+--- a/server/settings/settings.go
++++ b/server/settings/settings.go
+@@ -500,5 +500,9 @@ func SetStoragePreferences(prefs map[string]interface{}) error {
+ func CloseDB() {
+ 	if tdb != nil {
+ 		tdb.CloseDB()
++		tdb = nil
+ 	}
++	// NewTDB caches the bbolt handle globally. Leaving the closed handle in
++	// place makes a second embedded start reuse a nil *bolt.DB and panic.
++	globalBboltDB = nil
+ }
