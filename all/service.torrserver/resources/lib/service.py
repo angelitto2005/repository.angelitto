@@ -238,6 +238,15 @@ USER_AGENT = 'Kodi-TorrServer-Addon'
 STRINGS_EN = os.path.join(ADDON_PATH, 'resources', 'language', 'resource.language.en_gb', 'strings.po')
 STRINGS_RO = os.path.join(ADDON_PATH, 'resources', 'language', 'resource.language.ro_ro', 'strings.po')
 
+# Toate notificarile folosesc aceeasi iconita ca addonul (icon.png).
+NOTIFICATION_ICON = os.path.join(ADDON_PATH, 'icon.png')
+# Numele addonului, colorat ca in addon.xml: Torr portocaliu, Server gri.
+NOTIFICATION_HEADING = '[B][COLOR orange]Torr[COLOR gray]Server[/COLOR][/B]'
+
+
+def notify(message, duration=4000):
+    xbmcgui.Dialog().notification(NOTIFICATION_HEADING, message, NOTIFICATION_ICON, duration, False)
+
 xbmc.log(f"[{ADDON_ID}] Platforma: {_sys}/{_arch} | Android={IS_ANDROID} | Binar: {BIN_NAME}", xbmc.LOGINFO)
 xbmc.log(f"[{ADDON_ID}] ADDON_DATA: {ADDON_DATA}", xbmc.LOGINFO)
 xbmc.log(f"[{ADDON_ID}] TORRSERVER_PATH: {TORRSERVER_PATH}", xbmc.LOGINFO)
@@ -277,6 +286,7 @@ class TorrServerService(xbmc.Monitor):
         self.process = None
         self._android_lib = None
         self._ignore_settings_change = 0
+        self._last_installed_version_text = _addon.getSetting('installed_version')
         self.available_versions = []
         self.available_urls = []
         self.read_settings()
@@ -401,6 +411,12 @@ class TorrServerService(xbmc.Monitor):
             manifest, entry = self._android_manifest_entry(bin_name)
         except Exception as e:
             xbmc.log(f"[{ADDON_ID}] Manifest Android indisponibil: {e}", xbmc.LOGERROR)
+            # Ca si pe desktop, o biblioteca deja instalata permite pornirea
+            # si fara retea. Nu se descarca nimic in acest caz; la urmatoarea
+            # pornire cu retea se verifica din nou SHA-256 fata de manifest.
+            if not force and os.path.exists(bin_path) and os.path.getsize(bin_path) > 0:
+                xbmc.log(f"[{ADDON_ID}] Folosesc biblioteca Android existenta fara verificare: {bin_path}", xbmc.LOGWARNING)
+                return True
             return False
         expected = str(entry.get('sha256', '')).lower()
         version = entry.get('version') or manifest.get('version') or 'unknown'
@@ -418,7 +434,7 @@ class TorrServerService(xbmc.Monitor):
                 xbmc.log(f"[{ADDON_ID}] Nu pot verifica biblioteca Android existenta: {e}", xbmc.LOGWARNING)
         log_ver = version
         xbmc.log(f"[{ADDON_ID}] Descarc biblioteca Android {bin_name} ({log_ver}) din repo", xbmc.LOGINFO)
-        xbmcgui.Dialog().notification('TorrServer', f'Downloading Android library {bin_name}...', xbmcgui.NOTIFICATION_INFO, 8000)
+        notify(f'Downloading Android library {bin_name}...', 8000)
         tmp_path = bin_path + '.tmp'
         try:
             os.makedirs(os.path.dirname(bin_path), exist_ok=True)
@@ -438,6 +454,7 @@ class TorrServerService(xbmc.Monitor):
             except OSError:
                 pass
             xbmc.log(f"[{ADDON_ID}] Biblioteca Android descarcata si verificata: {bin_path} ({bin_name}, {version})", xbmc.LOGINFO)
+            notify(f'Android library downloaded successfully ({version})', 5000)
             return True
         except Exception as e:
             xbmc.log(f"[{ADDON_ID}] Descarcarea bibliotecii Android a esuat: {e}", xbmc.LOGERROR)
@@ -446,7 +463,7 @@ class TorrServerService(xbmc.Monitor):
                     os.remove(tmp_path)
                 except OSError:
                     pass
-            xbmcgui.Dialog().notification('TorrServer', 'Android library download failed', xbmcgui.NOTIFICATION_ERROR, 5000)
+            notify('Android library download failed', 5000)
             return False
 
     def _get_android_alt_bin_dirs(self):
@@ -573,7 +590,7 @@ class TorrServerService(xbmc.Monitor):
             )
             if message and message != 'server is already running':
                 xbmc.log(f"[{ADDON_ID}] Pornire TorrServer incorporat esuata: {message}", xbmc.LOGERROR)
-                xbmcgui.Dialog().notification('TorrServer', 'Eroare la pornirea serverului', xbmcgui.NOTIFICATION_ERROR, 4000)
+                notify('Server start failed', 4000)
                 return False
             version = self._android_native_message(lib, lib.torrserver_version())
             xbmc.log(f"[{ADDON_ID}] TorrServer incorporat pornit: {self._get_bin_name()} | motor={version} | Port={self.port} | Auth={bool(http_auth)}", xbmc.LOGINFO)
@@ -583,11 +600,11 @@ class TorrServerService(xbmc.Monitor):
                     xbmc.log(f"[{ADDON_ID}] Setarile API au esuat", xbmc.LOGWARNING)
                 return True
             xbmc.log(f"[{ADDON_ID}] Serverul incorporat nu a raspuns in timp util", xbmc.LOGERROR)
-            xbmcgui.Dialog().notification('TorrServer', 'Serverul nu a pornit', xbmcgui.NOTIFICATION_ERROR, 4000)
+            notify('Server did not start', 4000)
             return False
         except Exception as e:
             xbmc.log(f"[{ADDON_ID}] Eroare la pornirea bibliotecii Android: {e}", xbmc.LOGERROR)
-            xbmcgui.Dialog().notification('TorrServer', 'Biblioteca Android nu a putut fi incarcata', xbmcgui.NOTIFICATION_ERROR, 5000)
+            notify('Android library could not be loaded', 5000)
             return False
 
     def _stop_android_torrserver(self):
@@ -603,13 +620,51 @@ class TorrServerService(xbmc.Monitor):
         except Exception as e:
             xbmc.log(f"[{ADDON_ID}] Eroare la oprirea bibliotecii Android: {e}", xbmc.LOGWARNING)
 
+    def _platform_name(self):
+        if IS_ANDROID:
+            return 'Android'
+        if IS_WINDOWS:
+            return 'Windows'
+        if _sys == 'darwin':
+            return 'macOS'
+        return 'Linux'
+
+    def _binary_arch(self):
+        name = os.path.basename(self._get_bin_name())
+        stem = os.path.splitext(name)[0]
+        for token in reversed(stem.split('-')):
+            if token in ('amd64', 'x86_64', 'arm64', 'arm7', 'arm5', '386', 'x86'):
+                return token
+        return stem
+
+    def _write_installed_version(self, version):
+        if not version:
+            return
+        text = f"{version} | {self._platform_name()} | {self._binary_arch()}"
+        a = _addon
+        if a.getSetting('installed_version') == text:
+            self._last_installed_version_text = text
+            return
+        self._last_installed_version_text = text
+        self._ignore_settings_change += 1
+        a.setSetting('installed_version', text)
+        xbmc.log(f"[{ADDON_ID}] Versiune instalata afisata: {text}", xbmc.LOGINFO)
+
     def _update_version_setting(self):
         def _worker():
-            time.sleep(2)
             try:
+                ver = get_local_version(self.port)
+                if ver:
+                    self._write_installed_version(ver)
                 if self.show_version_on_start:
-                    ver = get_local_version(self.port) or 'unknown'
-                    xbmcgui.Dialog().notification('TorrServer', f'Running version: {ver}', xbmcgui.NOTIFICATION_INFO, 3000)
+                    if not ver:
+                        time.sleep(2)
+                        ver = get_local_version(self.port)
+                        if ver:
+                            self._write_installed_version(ver)
+                    else:
+                        time.sleep(2)
+                    notify(f'Running version: {ver or "unknown"}', 3000)
             except Exception:
                 pass
         threading.Thread(target=_worker, daemon=True).start()
@@ -719,13 +774,13 @@ class TorrServerService(xbmc.Monitor):
             xbmc.log(f"[{ADDON_ID}] Eroare aplicare setari API: {str(e)}", xbmc.LOGERROR)
             return False
 
-    def download_binary(self):
+    def download_binary(self, notify_success=True):
         if IS_ANDROID:
             return self._sync_android_library(force=True)
         bin_name = self._get_bin_name()
         bin_path = self._get_binary_path()
         xbmc.log(f"[{ADDON_ID}] Descarcare {bin_name} ...", xbmc.LOGINFO)
-        xbmcgui.Dialog().notification('TorrServer', f'Downloading {bin_name}, please wait...', xbmcgui.NOTIFICATION_INFO, 10000)
+        notify(f'Downloading {bin_name}, please wait...', 10000)
         try:
             url = f"{GITHUB_DOWNLOAD}{bin_name}"
             os.makedirs(os.path.dirname(bin_path), exist_ok=True)
@@ -739,6 +794,8 @@ class TorrServerService(xbmc.Monitor):
                 os.remove(bin_path)
             os.rename(tmp_path, bin_path)
             xbmc.log(f"[{ADDON_ID}] Descarcare completa: {bin_path}", xbmc.LOGINFO)
+            if notify_success:
+                notify(f'Downloaded {bin_name} successfully', 5000)
             return True
         except Exception as e:
             xbmc.log(f"[{ADDON_ID}] Eroare la descarcare: {str(e)}", xbmc.LOGERROR)
@@ -803,19 +860,19 @@ class TorrServerService(xbmc.Monitor):
                 xbmc.log(f"[{ADDON_ID}] Auto-update: instalez {latest_ver}...", xbmc.LOGINFO)
                 self.stop_torrserver()
                 time.sleep(1)
-                if self.download_binary():
+                if self.download_binary(notify_success=False):
                     if not IS_WINDOWS:
                         try:
                             os.chmod(self._get_binary_path(), 0o755)
                         except Exception:
                             pass
                     self.start_torrserver()
-                    xbmcgui.Dialog().notification('TorrServer', f'Updated to {latest_ver}!', xbmcgui.NOTIFICATION_INFO, 4000)
+                    notify(f'Updated to {latest_ver}!', 4000)
                 else:
                     xbmc.log(f"[{ADDON_ID}] Auto-update download esuat", xbmc.LOGERROR)
                     self.start_torrserver()
             elif self.notify_update_on_start:
-                xbmcgui.Dialog().notification('TorrServer', f'New version available: {latest_ver}', xbmcgui.NOTIFICATION_INFO, 5000)
+                notify(f'New version available: {latest_ver}', 5000)
         except Exception as e:
             xbmc.log(f"[{ADDON_ID}] Eroare check update la pornire: {str(e)}", xbmc.LOGERROR)
 
@@ -826,33 +883,33 @@ class TorrServerService(xbmc.Monitor):
         xbmc.log(f"[{ADDON_ID}] Verificare update binar...", xbmc.LOGINFO)
         local_ver = get_local_version(self.port)
         if not local_ver:
-            xbmcgui.Dialog().notification('TorrServer', 'Server not responding. Start the service first.', xbmcgui.NOTIFICATION_WARNING, 4000)
+            notify('Server not responding. Start the service first.', 4000)
             return
         latest_ver = get_latest_version()
         if not latest_ver:
-            xbmcgui.Dialog().notification('TorrServer', 'Could not check version. Check internet connection.', xbmcgui.NOTIFICATION_ERROR, 4000)
+            notify('Could not check version. Check internet connection.', 4000)
             return
         xbmc.log(f"[{ADDON_ID}] Versiune locala: {local_ver} | Ultima versiune: {latest_ver}", xbmc.LOGINFO)
         if local_ver == latest_ver:
-            xbmcgui.Dialog().notification('TorrServer', f'Up to date! Version {local_ver} is the latest.', xbmcgui.NOTIFICATION_INFO, 4000)
+            notify(f'Up to date! Version {local_ver} is the latest.', 4000)
             return
         confirmed = xbmcgui.Dialog().yesno('TorrServer Update', f'New version available!\n\nCurrent: {local_ver}\nNew: {latest_ver}\n\nDownload and install now?')
         if not confirmed:
             xbmc.log(f"[{ADDON_ID}] Update anulat de utilizator", xbmc.LOGINFO)
             return
-        xbmcgui.Dialog().notification('TorrServer', f'Downloading {latest_ver}...', xbmcgui.NOTIFICATION_INFO, 3000)
+        notify(f'Downloading {latest_ver}...', 3000)
         self.stop_torrserver()
         time.sleep(1)
-        if self.download_binary():
+        if self.download_binary(notify_success=False):
             if not IS_WINDOWS:
                 try:
                     os.chmod(self._get_binary_path(), 0o755)
                 except Exception as e:
                     xbmc.log(f"[{ADDON_ID}] chmod error: {e}", xbmc.LOGERROR)
             self.start_torrserver()
-            xbmcgui.Dialog().notification('TorrServer', f'Updated to {latest_ver} successfully!', xbmcgui.NOTIFICATION_INFO, 4000)
+            notify(f'Updated to {latest_ver} successfully!', 4000)
         else:
-            xbmcgui.Dialog().notification('TorrServer', 'Download failed. Please try again.', xbmcgui.NOTIFICATION_ERROR, 4000)
+            notify('Download failed. Please try again.', 4000)
             self.start_torrserver()
 
     def show_version_dialog(self):
@@ -860,7 +917,7 @@ class TorrServerService(xbmc.Monitor):
             xbmc.log(f"[{ADDON_ID}] Android: lista de versiuni YouROK nu se foloseste", xbmc.LOGINFO)
             return
         if not self.available_versions:
-            xbmcgui.Dialog().notification('TorrServer', 'Version list not loaded yet. Try again in a moment.', xbmcgui.NOTIFICATION_WARNING, 4000)
+            notify('Version list not loaded yet. Try again in a moment.', 4000)
             return
         local_ver = get_local_version(self.port)
         items = []
@@ -883,7 +940,7 @@ class TorrServerService(xbmc.Monitor):
         confirmed = xbmcgui.Dialog().yesno('TorrServer', f'Install version {chosen_tag}?')
         if not confirmed:
             return
-        xbmcgui.Dialog().notification('TorrServer', f'Downloading {chosen_tag}...', xbmcgui.NOTIFICATION_INFO, 3000)
+        notify(f'Downloading {chosen_tag}...', 3000)
         self.stop_torrserver()
         time.sleep(1)
         bin_path = self._get_binary_path()
@@ -911,12 +968,12 @@ class TorrServerService(xbmc.Monitor):
                 self.auto_update = False
                 xbmc.log(f"[{ADDON_ID}] Auto-update dezactivat dupa instalare manuala", xbmc.LOGINFO)
             self.start_torrserver()
-            xbmcgui.Dialog().notification('TorrServer', f'Installed {chosen_tag} successfully! Auto-update disabled.', xbmcgui.NOTIFICATION_INFO, 4000)
+            notify(f'Installed {chosen_tag} successfully! Auto-update disabled.', 4000)
         except Exception as e:
             xbmc.log(f"[{ADDON_ID}] Eroare download install_version: {str(e)}", xbmc.LOGERROR)
             if os.path.exists(tmp_path):
                 os.remove(tmp_path)
-            xbmcgui.Dialog().notification('TorrServer', 'Download failed.', xbmcgui.NOTIFICATION_ERROR, 4000)
+            notify('Download failed.', 4000)
             self.start_torrserver()
 
     def rollback(self):
@@ -925,7 +982,7 @@ class TorrServerService(xbmc.Monitor):
             return
         bak_path = self._get_binary_path() + '.bak'
         if not os.path.exists(bak_path):
-            xbmcgui.Dialog().notification('TorrServer', 'No backup found for rollback.', xbmcgui.NOTIFICATION_WARNING, 4000)
+            notify('No backup found for rollback.', 4000)
             return
         confirmed = xbmcgui.Dialog().yesno('TorrServer Rollback', 'Restore previous binary version?')
         if not confirmed:
@@ -947,10 +1004,10 @@ class TorrServerService(xbmc.Monitor):
                 self.auto_update = False
                 xbmc.log(f"[{ADDON_ID}] Auto-update dezactivat dupa rollback", xbmc.LOGINFO)
             self.start_torrserver()
-            xbmcgui.Dialog().notification('TorrServer', 'Rollback successful! Auto-update disabled.', xbmcgui.NOTIFICATION_INFO, 4000)
+            notify('Rollback successful! Auto-update disabled.', 4000)
         except Exception as e:
             xbmc.log(f"[{ADDON_ID}] Eroare rollback: {str(e)}", xbmc.LOGERROR)
-            xbmcgui.Dialog().notification('TorrServer', f'Rollback failed: {str(e)}', xbmcgui.NOTIFICATION_ERROR, 4000)
+            notify(f'Rollback failed: {str(e)}', 4000)
             self.start_torrserver()
 
     def delete_backup(self):
@@ -959,15 +1016,15 @@ class TorrServerService(xbmc.Monitor):
             return
         bak_path = self._get_binary_path() + '.bak'
         if not os.path.exists(bak_path):
-            xbmcgui.Dialog().notification('TorrServer', 'No backup file found to delete.', xbmcgui.NOTIFICATION_WARNING, 4000)
+            notify('No backup file found to delete.', 4000)
             return
         try:
             os.remove(bak_path)
             xbmc.log(f"[{ADDON_ID}] Backup deleted: {bak_path}", xbmc.LOGINFO)
-            xbmcgui.Dialog().notification('TorrServer', 'Backup file deleted successfully.', xbmcgui.NOTIFICATION_INFO, 3000)
+            notify('Backup file deleted successfully.', 3000)
         except Exception as e:
             xbmc.log(f"[{ADDON_ID}] Error deleting backup: {str(e)}", xbmc.LOGERROR)
-            xbmcgui.Dialog().notification('TorrServer', f'Failed to delete backup: {str(e)}', xbmcgui.NOTIFICATION_ERROR, 4000)
+            notify(f'Failed to delete backup: {str(e)}', 4000)
 
     def reset_settings(self):
         confirmed = xbmcgui.Dialog().yesno('TorrServer', 'Reset all settings to default values?\n\nThis will restart the service.')
@@ -1010,7 +1067,7 @@ class TorrServerService(xbmc.Monitor):
         for key, value in DEFAULT_SETTINGS.items():
             a.setSetting(key, value)
         xbmc.log(f"[{ADDON_ID}] All settings reset to defaults", xbmc.LOGINFO)
-        xbmcgui.Dialog().notification('TorrServer', 'Settings reset to defaults. Service will restart.', xbmcgui.NOTIFICATION_INFO, 4000)
+        notify('Settings reset to defaults. Service will restart.', 4000)
         self._ignore_settings_change += 1
         self.stop_torrserver()
         time.sleep(2)
@@ -1086,6 +1143,12 @@ class TorrServerService(xbmc.Monitor):
             self._ignore_settings_change -= 1
             return
         a = _addon
+
+        if a.getSetting('installed_version') != self._last_installed_version_text:
+            self._ignore_settings_change += 1
+            a.setSetting('installed_version', self._last_installed_version_text)
+            xbmc.log(f"[{ADDON_ID}] Campul informativ 'Versiune instalata' a fost restaurat", xbmc.LOGINFO)
+            return
 
         if a.getSetting('do_rollback') == 'true':
             self._ignore_settings_change += 1

@@ -59,6 +59,18 @@
                     </constraints>
                     <control type="spinner" format="string"/>
                 </setting>
+                <!-- NOU: Versiunea afisata, doar pentru citire -->
+                <setting id="installed_version" type="string" label="32008" help="32116">
+                    <level>0</level>
+                    <enable>false</enable>
+                    <default></default>
+                    <constraints>
+                        <allowempty>true</allowempty>
+                    </constraints>
+                    <control type="edit" format="string">
+                        <heading>32008</heading>
+                    </control>
+                </setting>
             </group>
         </category>
 

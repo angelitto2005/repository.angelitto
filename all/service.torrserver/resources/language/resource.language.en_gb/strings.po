@@ -20,6 +20,14 @@ msgctxt "#32006"
 msgid "Update"
 msgstr "Actualizare"
 
+msgctxt "#32007"
+msgid "General"
+msgstr "General"
+
+msgctxt "#32008"
+msgid "Installed version"
+msgstr "Installed version"
+
 msgctxt "#32080"
 msgid "Auto-update binary"
 msgstr "Actualizare automata binar"
@@ -111,6 +119,10 @@ msgstr "Activeaza debug logs"
 msgctxt "#32115"
 msgid "Writes detailed info to log. Use only for troubleshooting - slows server on weak devices."
 msgstr ""
+
+msgctxt "#32116"
+msgid "Filled in automatically: the running TorrServer engine version, platform and architecture. This field is read-only."
+msgstr "Filled in automatically: the running TorrServer engine version, platform and architecture. This field is read-only."
 
 msgctxt "#32001"
 msgid "Cache"

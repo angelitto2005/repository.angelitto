@@ -1,3 +1,11 @@
+v1.0.6
+- Settings: added a read-only "Installed version" row at the end of the Update tab showing the running engine version, platform and architecture (for example "MatriX.153 | Android | arm7"); the row is greyed out and fills in automatically
+- Notifications: all messages are now in English and every notification shows the TorrServer addon icon (icon.png) instead of the default information icon
+- Notifications: every notification is silent and the heading is colored like the addon name (orange "Torr" and grey "Server")
+- Notifications: a successful binary download is now announced on every platform, including Windows/Linux/CoreELEC and Android; update and install flows keep their own success messages without duplicates
+- Android: if the library manifest cannot be reached, the service now starts using the already downloaded and verified library; forcing a download still fails safely
+- Android: automatic sync of the current library continues on every startup when online
+
 v1.0.5
 - Android: TorrServer now runs inside Kodi using an embedded native library; no external executable or SELinux workaround is needed
 - Android: the armv7/arm64 library is downloaded from the Angelitto repository and verified by SHA-256; only the library needed by the device is downloaded
