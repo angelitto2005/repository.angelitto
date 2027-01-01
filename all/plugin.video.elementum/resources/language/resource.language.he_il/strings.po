@@ -799,8 +799,8 @@ msgid "Move finished downloads to separate folders"
 msgstr "העברת קבצים בסיום ההורדה לתיקיה נפרדת"
 
 msgctxt "#30302"
-msgid "Files will only be moved after seeding is finished (see[CR]- BitTorrent settings), and will wait if currently playing"
-msgstr "הקבצים יועברו רק לאחר שזריעת הקבצים הסתיימה (ראו[CR]בהגדרות BitTorrent), וימתינו לסיום הניגון"
+msgid "Finished files are moved right away and seeding continues[CR]from the new folder. Waits while the files are being played"
+msgstr "קבצים שהושלמו מועברים מיד והזריעה ממשיכה[CR]מהתיקייה החדשה. ממתין כל עוד הקבצים מנוגנים"
 
 msgctxt "#30303"
 msgid "RAR archive detected. Download will need to be completed before playback can start and will require around twice the amount of space, continue?"
@@ -3126,3 +3126,11 @@ msgstr "לסגור בלי לשמור את השינויים?"
 msgctxt "#30925"
 msgid "Validate certificates of HTTPS trackers"
 msgstr "אימות אישורים של טראקרים ב-HTTPS"
+
+msgctxt "#30926"
+msgid "Log files path"
+msgstr "נתיב קובצי היומן"
+
+msgctxt "#30927"
+msgid "Upload /debug/elementum (with elementum.log) to pastebin"
+msgstr "העלה את /debug/elementum (עם elementum.log) ל-pastebin"

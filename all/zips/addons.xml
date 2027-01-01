@@ -32,7 +32,7 @@
             <fanart>fanart.jpg</fanart>
         </assets>
     </extension>
-</addon><addon id="plugin.video.elementum" name="Elementum" version="1.1.124a" provider-name="elgatito">
+</addon><addon id="plugin.video.elementum" name="Elementum MRSP" version="1.1.125a" provider-name="elgatito, [B][COLOR FF6AFB92]Angelitto[/COLOR][/B]">
     <requires>
         <import addon="xbmc.addon" version="16.0.0" />
         <import addon="repository.elementumorg" optional="true" />
@@ -797,7 +797,7 @@
             <fanart>fanart.jpg</fanart>
         </assets>
     </extension>
-</addon><addon id="script.module.torrent2http" name="[B][COLOR dodgerblue]torrent2http[/COLOR][/B]" version="0.5.17" provider-name="anteo,DiMartino,-=Vd=-">
+</addon><addon id="script.module.torrent2http" name="[B][COLOR dodgerblue]torrent2http[/COLOR][/B]" version="0.5.18" provider-name="anteo,DiMartino,-=Vd=-">
     <requires>
 		<import addon="script.module.requests" optional="false" />
     </requires>

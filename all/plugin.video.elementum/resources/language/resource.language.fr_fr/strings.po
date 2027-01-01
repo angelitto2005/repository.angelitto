@@ -804,8 +804,8 @@ msgid "Move finished downloads to separate folders"
 msgstr "Déplacer les téléchargements dans des répertoires distincts"
 
 msgctxt "#30302"
-msgid "Files will only be moved after seeding is finished (see[CR]- BitTorrent settings), and will wait if currently playing"
-msgstr "Les fichiers ne seront déplacés qu’à la fin du “seed” (voir[CR]- réglages BitTorrent), et à la fin de la lecture"
+msgid "Finished files are moved right away and seeding continues[CR]from the new folder. Waits while the files are being played"
+msgstr "Les fichiers terminés sont déplacés aussitôt et le “seed” continue[CR]depuis le nouveau dossier. Attend tant que les fichiers sont en lecture"
 
 msgctxt "#30303"
 msgid "RAR archive detected. Download will need to be completed before playback can start and will require around twice the amount of space, continue?"
@@ -3131,3 +3131,11 @@ msgstr "Fermer sans enregistrer les modifications ?"
 msgctxt "#30925"
 msgid "Validate certificates of HTTPS trackers"
 msgstr "Vérifier les certificats des trackers HTTPS"
+
+msgctxt "#30926"
+msgid "Log files path"
+msgstr "Chemin des fichiers journaux"
+
+msgctxt "#30927"
+msgid "Upload /debug/elementum (with elementum.log) to pastebin"
+msgstr "Uploader /debug/elementum (avec elementum.log) vers le presse-papier"

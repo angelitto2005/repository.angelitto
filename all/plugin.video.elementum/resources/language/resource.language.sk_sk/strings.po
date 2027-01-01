@@ -795,8 +795,8 @@ msgid "Move finished downloads to separate folders"
 msgstr "Presunúť dokončené sťahovania do samostatných priečinkov"
 
 msgctxt "#30302"
-msgid "Files will only be moved after seeding is finished (see[CR]- BitTorrent settings), and will wait if currently playing"
-msgstr "Súbory sa presunú až po dokončení zdieľania (pozri[CR]- nastavenia BitTorrent) a počkajú, ak sa práve prehrávajú"
+msgid "Finished files are moved right away and seeding continues[CR]from the new folder. Waits while the files are being played"
+msgstr "Dokončené súbory sa presunú hneď a zdieľanie pokračuje[CR]z nového priečinka. Čaká, kým sa súbory prehrávajú"
 
 msgctxt "#30303"
 msgid "RAR archive detected. Download will need to be completed before playback can start and will require around twice the amount of space, continue?"
@@ -3122,3 +3122,11 @@ msgstr "Zavrieť bez uloženia zmien?"
 msgctxt "#30925"
 msgid "Validate certificates of HTTPS trackers"
 msgstr "Overovať certifikáty HTTPS trackerov"
+
+msgctxt "#30926"
+msgid "Log files path"
+msgstr "Cesta k súborom denníka"
+
+msgctxt "#30927"
+msgid "Upload /debug/elementum (with elementum.log) to pastebin"
+msgstr "Nahrať /debug/elementum (s elementum.log) na pastebin"

@@ -24,6 +24,19 @@ IGNORE = [
     ".idea",
     "venv",
 ]
+# In resources/bin pastram doar aceste subfoldere, restul sunt binare de
+# platforma (windows_x64, linux_x64 etc.) care nu trebuie urcate in repository.
+BIN_KEEP_ONLY = {
+    "plugin.video.elementum": {"client"},
+}
+# La torrent2http stergem doar executabilele din bin (torrent2http sau
+# torrent2http.exe); folderele si fisierele .txt cu dimensiuni raman.
+BIN_REMOVE_FILES = {
+    "script.module.torrent2http": {
+        "names": {"torrent2http"},
+        "extensions": {".exe", ".so", ".dll", ".dylib", ".bin", ".elf"},
+    },
+}
 # Numele repoului tau curent
 MAIN_REPO_ID = "repository.angelitto"
 
@@ -83,6 +96,8 @@ class Generator:
             os.makedirs(self.zips_path)
 
         self._remove_binaries()
+        self._remove_platform_binaries()
+        self._remove_binary_files()
 
         if self._generate_addons_file(addons_xml_path):
             print(
@@ -110,6 +125,52 @@ class Generator:
                         print("Removed __pycache__ cache folder: {}".format(color_text(compiled, 'green')))
                     except:
                         print("Failed to remove __pycache__ cache folder:  {}".format(color_text(compiled, 'red')))
+
+    def _remove_platform_binaries(self):
+        for addon_folder, keep in BIN_KEEP_ONLY.items():
+            bin_path = os.path.join(self.release_path, addon_folder, "resources", "bin")
+            if not os.path.isdir(bin_path):
+                continue
+
+            keep_lower = {name.lower() for name in keep}
+            for entry in os.listdir(bin_path):
+                if entry.lower() in keep_lower:
+                    continue
+
+                target = os.path.join(bin_path, entry)
+                try:
+                    if os.path.isdir(target):
+                        shutil.rmtree(target)
+                    else:
+                        os.remove(target)
+                    print("Sters binare platforma: {}".format(color_text(target, 'green')))
+                except Exception as exc:
+                    print("Eroare la stergerea binarelor platforma {}: {}".format(
+                        color_text(target, 'red'), exc
+                    ))
+
+    def _remove_binary_files(self):
+        for addon_folder, rules in BIN_REMOVE_FILES.items():
+            bin_path = os.path.join(self.release_path, addon_folder, "bin")
+            if not os.path.isdir(bin_path):
+                continue
+
+            names = {name.lower() for name in rules.get("names", ())}
+            extensions = {extension.lower() for extension in rules.get("extensions", ())}
+            for parent, dirnames, filenames in os.walk(bin_path):
+                for filename in filenames:
+                    base, extension = os.path.splitext(filename)
+                    if extension.lower() not in extensions and base.lower() not in names:
+                        continue
+
+                    target = os.path.join(parent, filename)
+                    try:
+                        os.remove(target)
+                        print("Sters binar: {}".format(color_text(target, 'green')))
+                    except Exception as exc:
+                        print("Eroare la stergerea binarului {}: {}".format(
+                            color_text(target, 'red'), exc
+                        ))
 
     def _create_zip(self, folder, addon_id, version):
         addon_folder = os.path.join(self.release_path, folder)

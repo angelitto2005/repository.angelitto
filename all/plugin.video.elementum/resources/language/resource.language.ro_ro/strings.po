@@ -798,8 +798,8 @@ msgid "Move finished downloads to separate folders"
 msgstr "Mută descărcările finalizate în dosare separate"
 
 msgctxt "#30302"
-msgid "Files will only be moved after seeding is finished (see[CR]- BitTorrent settings), and will wait if currently playing"
-msgstr "Fișierele vor fi mutate abia după terminarea partajării (vezi[CR]- setările BitTorrent) și vor aștepta dacă sunt în redare"
+msgid "Finished files are moved right away and seeding continues[CR]from the new folder. Waits while the files are being played"
+msgstr "Fișierele terminate sunt mutate imediat, iar partajarea continuă[CR]din noul dosar. Așteaptă cât timp fișierele sunt redate"
 
 msgctxt "#30303"
 msgid "RAR archive detected. Download will need to be completed before playback can start and will require around twice the amount of space, continue?"
@@ -3125,3 +3125,11 @@ msgstr "Închideți fără a salva modificările?"
 msgctxt "#30925"
 msgid "Validate certificates of HTTPS trackers"
 msgstr "Verifică certificatele trackerelor HTTPS"
+
+msgctxt "#30926"
+msgid "Log files path"
+msgstr "Calea fișierelor jurnal"
+
+msgctxt "#30927"
+msgid "Upload /debug/elementum (with elementum.log) to pastebin"
+msgstr "Încarcă /debug/elementum (cu elementum.log) pe pastebin"
