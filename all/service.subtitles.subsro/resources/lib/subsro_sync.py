@@ -315,6 +315,35 @@ def _reload_if_same(raw_link, path):
 
 
 # ── stable target file ─────────────────────────────────────────────
+def _display_stem(src_path, raw_link):
+    """Readable subtitle name for the Kodi subtitle menu.
+
+    Kodi builds the name of an external subtitle from its file name and strips
+    the video's own file name from the front; a copy named exactly like the
+    video (plus .ro) ends up with an empty name ("Romanian - (External)").
+    So the release name is cleaned to spaces and the language tag is added
+    back only at the end.
+    """
+    base = os.path.basename(src_path or '')
+    stem = os.path.splitext(base)[0]
+    stem = re.sub(r'(?i)([._\- ]ro)$', '', stem) or stem
+    clean = re.sub(r'[._]+', ' ', stem)
+    clean = re.sub(r'\s+', ' ', clean).strip(' -')
+    video_base = ''
+    try:
+        link = str(raw_link or '').split('|', 1)[0].split('?', 1)[0]
+        video_base = os.path.splitext(os.path.basename(unquote(link)))[0]
+    except Exception:
+        video_base = ''
+    if video_base and clean.lower().startswith(video_base.lower()):
+        # The stem would start with the video name (video file with spaces):
+        # Kodi would strip it and show only the suffix, so keep the full name
+        # after a neutral prefix that is not a language token.
+        clean = 'subsro ' + clean
+    clean = re.sub(r'[<>:"/\\|?*]+', '', clean).strip(' .')
+    return clean or 'subtitle'
+
+
 def prepare_target(src_path, raw_link='', log_fn=None):
     """Copy the downloaded SRT to a stable profile file and return its path."""
     if not src_path:
@@ -333,9 +362,7 @@ def prepare_target(src_path, raw_link='', log_fn=None):
             except Exception as exc:
                 if log_fn is not None:
                     _log(log_fn, 'SDH filter failed: %s' % exc)
-        folder = os.path.join(__profile__, 'subsro_sync')
-        if not os.path.isdir(folder):
-            os.makedirs(folder)
+        root = os.path.join(__profile__, 'subsro_sync')
         token = ''
         try:
             if mkv_live is not None:
@@ -343,9 +370,29 @@ def prepare_target(src_path, raw_link='', log_fn=None):
         except Exception:
             token = ''
         key = token if token else _link_key(raw_link)
-        base = os.path.basename(src_path)
-        base = re.sub(r'[^A-Za-z0-9._-]+', '_', base) or 'subtitle.ro.srt'
-        dest = os.path.join(folder, 'active_%s_%s' % (key, base))
+        base = _display_stem(src_path, raw_link) + '.ro.srt'
+        # One folder per video; the file carries a clean readable name.
+        folder = os.path.join(root, key)
+        if not os.path.isdir(folder):
+            os.makedirs(folder)
+        dest = os.path.join(folder, base)
+        try:
+            for name in os.listdir(folder):
+                if name != base:
+                    old = os.path.join(folder, name)
+                    if os.path.isfile(old):
+                        os.remove(old)
+        except Exception:
+            pass
+        try:
+            legacy = 'active_%s_' % key
+            for name in os.listdir(root):
+                if name.startswith(legacy):
+                    old = os.path.join(root, name)
+                    if os.path.isfile(old):
+                        os.remove(old)
+        except Exception:
+            pass
         _write_text(dest, text)
         return dest
     except Exception:
@@ -575,6 +622,19 @@ def _variable_log(result):
     return ' variable=%dsegments shifts=%+.0f..%+.0fms' % (len(segments), low, high)
 
 
+def _best_log(result):
+    """Best rejected match (score@shift) for no_fit log lines."""
+    try:
+        if result.get('status') in ('synced', 'not_needed'):
+            return ''
+        score = float(result.get('best_score') or 0.0)
+        if score > 0:
+            return ' best=%.3f@%+.0fms' % (score, float(result.get('best_shift_ms') or 0.0))
+    except Exception:
+        pass
+    return ''
+
+
 def _cross_srt(path, raw_link, exclude_lang, log_fn):
     mode = _alt_mode()
     if mode == 'off':
@@ -777,14 +837,35 @@ def _sync_window(link, plan, near_playback=True):
     return start, cues
 
 
+def _cache_near_playback(text, margin_s=300.0):
+    """True when the cached window covers the current playback position."""
+    try:
+        seconds = float(xbmc.Player().getTime() or 0.0)
+    except Exception:
+        return True
+    if seconds <= 0.5:
+        return True
+    try:
+        cues = subtitle_sync.parse_srt(text) if subtitle_sync is not None else []
+    except Exception:
+        cues = []
+    if not cues:
+        return False
+    first = cues[0]['start'] / 1000.0
+    last = cues[-1]['end'] / 1000.0
+    return (first - margin_s) <= seconds <= (last + margin_s)
+
+
 def _extract_vfs(link, track_num, log_fn, plan=None, start_cue=None, max_cues=None,
                  near_playback=True, use_cache=True):
     cache = _embedded_vfs_srt_cache_path(link, track_num)
     if use_cache:
         cached = _read_cache(cache)
         if cached:
-            _log(log_fn, 'VFS cache hit for track %s' % track_num)
-            return cached
+            if _cache_near_playback(cached):
+                _log(log_fn, 'VFS cache hit for track %s' % track_num)
+                return cached
+            _log(log_fn, 'VFS cache ignored for track %s (window from another playback position)' % track_num)
     try:
         if plan is None:
             plan = mkv_live.ahead_points(link, track_num)
@@ -797,10 +878,13 @@ def _extract_vfs(link, track_num, log_fn, plan=None, start_cue=None, max_cues=No
                                              max_cues=max_cues, start_cue=start_cue)
         _log(log_fn, 'VFS track %s read: chars=%s, stats=%s' % (track_num, len(text or ''), stats))
         if text and '-->' in text:
-            try:
-                _write_text(cache, text)
-            except Exception:
-                pass
+            # Only the near-playback window is cached: the middle window used to
+            # overwrite it, so the next run hit a mid-film cache and failed.
+            if use_cache:
+                try:
+                    _write_text(cache, text)
+                except Exception:
+                    pass
             return text
     except Exception as exc:
         _log(log_fn, 'VFS extraction failed: %s' % exc)
@@ -923,10 +1007,10 @@ def _embedded_sync(path, raw_link, log_fn):
             except Exception as exc:
                 _log(log_fn, 'align failed on track %s: %s' % (track_num, exc))
                 continue
-            _log(log_fn, 'track=%s status=%s scale=%.6f shift=%.0fms score=%.3f cues=%s%s' % (
+            _log(log_fn, 'track=%s status=%s scale=%.6f shift=%.0fms score=%.3f cues=%s%s%s' % (
                 track_num, result.get('status'), float(result.get('scale', 1.0)),
                 float(result.get('shift_ms', 0.0)), float(result.get('score', 0.0)),
-                result.get('cues', 0), _variable_log(result)))
+                result.get('cues', 0), _variable_log(result), _best_log(result)))
             if result.get('status') == 'synced':
                 try:
                     _write_text(path, result.get('srt') or target_text)
@@ -1084,11 +1168,11 @@ def _live_vfs_worker(track_num, playing_link, path, log_fn):
         nonlocal applied_result, status, first_fit_toast
         state = result.get('status')
         _log(log_fn, 'live track=%s ref_cues=%s ref_span=%ds status=%s scale=%.6f '
-                     'shift=%.0fms score=%.3f margin=%.3f part_ref=%s%s' % (
+                     'shift=%.0fms score=%.3f margin=%.3f part_ref=%s%s%s' % (
                          track_num, ref_cues, int(ref_span / 1000), state,
                          float(result.get('scale', 1.0)), float(result.get('shift_ms', 0.0)),
                          float(result.get('score', 0.0)), float(result.get('margin', 0.0)),
-                         result.get('partial_reference'), _variable_log(result)))
+                         result.get('partial_reference'), _variable_log(result), _best_log(result)))
         if state == 'synced':
             if not should_update(result):
                 return
@@ -1206,6 +1290,8 @@ def _live_vfs_worker(track_num, playing_link, path, log_fn):
         count = follower.block_count()
         _log(log_fn, 'live track %s stopped: status=%s blocks=%s, completed=%s, elapsed=%.1fs' % (
             track_num, status, count, completed, round(time.time() - started_at, 1)))
+        if status == 'live_no_fit' and not first_fit_toast:
+            _notify('Auto Sync: no confident match. Original timing kept.', 3500)
     return status
 
 

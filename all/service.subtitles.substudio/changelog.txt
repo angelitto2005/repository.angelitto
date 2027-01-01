@@ -1,3 +1,6 @@
+[B][COLOR FF00BFFF]v1.0.54[/COLOR][/B]
+- Auto Sync: a reference window that does not start at the beginning of the film is now scored correctly (middle and live windows could not reach the threshold before); the middle window no longer overwrites the cached near-playback window and a cached window from another playback position is refreshed; the log shows the best rejected match when no confident match is found.
+
 [B][COLOR FF00BFFF]v1.0.53[/COLOR][/B]
 - Auto Sync: variable delay for subtitles made for another cut of the film (full SRT or embedded reference); lines keep their duration, short lines are extended to reading speed and a 50 ms gap is kept.
 - SRT decoding: UTF-16 (with or without BOM) and ANSI code pages chosen by plausibility, so diacritics survive the sync.

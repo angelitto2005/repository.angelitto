@@ -1,3 +1,7 @@
+2.5.37
+- Subtitle name in Kodi is now readable (e.g. "Avengers Doomsday 2026 2160p DCP SDR AC3 H265-AOC") instead of the "active_<hash>_" prefix or an empty "(External)" (Kodi strips the video file name from the subtitle name); every video gets its own folder.
+- Auto Sync: a reference window that does not start at the beginning of the film is now scored correctly (middle and live windows could not reach the threshold before); the middle window no longer overwrites the cached near-playback window and a cached window from another playback position is refreshed; the log shows the best rejected match when no confident match is found.
+
 2.5.36
 - Auto Sync: variable delay for subtitles made for another cut of the film (full SRT or embedded reference); lines keep their duration, short lines are extended to reading speed and a 50 ms gap is kept.
 - SRT decoding: UTF-16 (with or without BOM) and ANSI code pages chosen by plausibility, so diacritics survive the sync.

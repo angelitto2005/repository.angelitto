@@ -277,8 +277,16 @@ def _build_activity(cues, scale, bin_ms):
 
 
 def _coarse_candidates(ref_bins, ref_prefix, ref_len, target_bins,
-                       min_lag_bins, max_lag_bins, partial_ref=False):
-    """Find up to COARSE_PEAKS candidate delays by activity correlation."""
+                       min_lag_bins, max_lag_bins, partial_ref=False,
+                       ref_origin_bins=0):
+    """Find up to COARSE_PEAKS candidate delays by activity correlation.
+
+    For a partial reference the activity array is indexed from the first cue of
+    the reference window, so ref_origin_bins (the window start on the film
+    timeline, in coarse bins) is subtracted when mapping target bins into it.
+    Without this a mid-film window counted the target activity before the
+    window as well, diluting the score below COARSE_MIN_SCORE.
+    """
     if not target_bins or ref_len <= 0:
         return []
     target_total = len(target_bins)
@@ -289,8 +297,9 @@ def _coarse_candidates(ref_bins, ref_prefix, ref_len, target_bins,
         min_target_in = max(1, int(target_total * 0.35))
     scores = []
     for lag in range(min_lag_bins, max_lag_bins + 1):
-        lo_index = bisect.bisect_left(target_bins, -lag)
-        hi_index = bisect.bisect_right(target_bins, ref_len - 1 - lag)
+        base = lag - ref_origin_bins
+        lo_index = bisect.bisect_left(target_bins, -base)
+        hi_index = bisect.bisect_right(target_bins, ref_len - 1 - base)
         target_in = hi_index - lo_index
         if target_in <= 0:
             continue
@@ -301,12 +310,12 @@ def _coarse_candidates(ref_bins, ref_prefix, ref_len, target_bins,
             continue
         overlap = 0
         for position in range(lo_index, hi_index):
-            index = target_bins[position] + lag
+            index = target_bins[position] + base
             overlap += ref_bins[index]
         if overlap <= 0:
             continue
-        first_ref = target_bins[lo_index] + lag
-        last_ref = target_bins[hi_index - 1] + lag + 1
+        first_ref = target_bins[lo_index] + base
+        last_ref = target_bins[hi_index - 1] + base + 1
         if first_ref < 0:
             first_ref = 0
         if last_ref > ref_len:
@@ -1331,6 +1340,8 @@ def sync_srt(target_srt, reference_srt, tolerance_ms=300, strict=False):
         'cues': len(target),
         'reference_cues': len(reference),
         'partial_reference': False,
+        'best_score': 0.0,
+        'best_shift_ms': 0.0,
         'reason': '',
     }
     if len(target) < MIN_CUES or len(reference) < MIN_CUES:
@@ -1366,7 +1377,17 @@ def sync_srt(target_srt, reference_srt, tolerance_ms=300, strict=False):
         fallback['reason'] = 'reference segment too short'
         return fallback
 
-    ref_activity, _ = _build_activity(reference, 1.0, COARSE_BIN_MS)
+    ref_origin_ms = 0
+    ref_activity_cues = reference
+    if partial_ref:
+        # Index the window from its own first cue so the film timeline before
+        # the window does not count as target activity in the coarse score.
+        ref_origin_ms = int(reference[0]['start'])
+        ref_activity_cues = [
+            {'start': cue['start'] - ref_origin_ms, 'end': cue['end'] - ref_origin_ms}
+            for cue in reference
+        ]
+    ref_activity, _ = _build_activity(ref_activity_cues, 1.0, COARSE_BIN_MS)
     ref_len = len(ref_activity)
     prefix = [0] * (ref_len + 1)
     running = 0
@@ -1408,7 +1429,8 @@ def sync_srt(target_srt, reference_srt, tolerance_ms=300, strict=False):
             ref_activity, prefix, ref_len, target_bins,
             int(min_lag_ms // COARSE_BIN_MS) - 1,
             int(max_lag_ms // COARSE_BIN_MS) + 1,
-            partial_ref=partial_ref)
+            partial_ref=partial_ref,
+            ref_origin_bins=ref_origin_ms // COARSE_BIN_MS)
         seed_shifts = [lag * COARSE_BIN_MS for lag, _score in peaks]
         sparse_reference = (len(reference) <= 150 or
                             ref_active_total * 10 < ref_len * 4)
@@ -1441,6 +1463,11 @@ def sync_srt(target_srt, reference_srt, tolerance_ms=300, strict=False):
             break
 
     if not candidates:
+        if scored_by_shift:
+            # Keep the best rejected attempt for the log (no_fit diagnostics).
+            best_any = max(scored_by_shift.values(), key=lambda item: item[1]['score'])[1]
+            fallback['best_score'] = best_any['score']
+            fallback['best_shift_ms'] = best_any['shift']
         # A full reference that no single shift can match may still match with a
         # piecewise-constant shift (subtitle made for another cut of the film).
         if not partial_ref:

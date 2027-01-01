@@ -1745,14 +1745,35 @@ def _auto_sync_vfs_window(link, plan, near_playback=True):
     return start, cues
 
 
+def _auto_sync_cache_near_playback(text, margin_s=300.0):
+    """True when the cached window covers the current playback position."""
+    try:
+        seconds = float(xbmc.Player().getTime() or 0.0)
+    except Exception:
+        return True
+    if seconds <= 0.5:
+        return True
+    try:
+        cues = subtitle_sync.parse_srt(text) if subtitle_sync is not None else []
+    except Exception:
+        cues = []
+    if not cues:
+        return False
+    first = cues[0]['start'] / 1000.0
+    last = cues[-1]['end'] / 1000.0
+    return (first - margin_s) <= seconds <= (last + margin_s)
+
+
 def _auto_sync_extract_vfs(link, track_num, plan=None, start_cue=None, max_cues=None,
                            near_playback=True, use_cache=True):
     cache_path = _auto_sync_vfs_cache_path(link, track_num)
     if use_cache:
         cached = _auto_sync_read_cache(cache_path)
         if cached:
-            _embedded_log(f"[AUTO_SYNC] VFS cache hit for track {track_num}")
-            return cached
+            if _auto_sync_cache_near_playback(cached):
+                _embedded_log(f"[AUTO_SYNC] VFS cache hit for track {track_num}")
+                return cached
+            _embedded_log(f"[AUTO_SYNC] VFS cache ignored for track {track_num} (window from another playback position)")
     if mkv_live is None:
         return ''
     try:
@@ -1767,10 +1788,13 @@ def _auto_sync_extract_vfs(link, track_num, plan=None, start_cue=None, max_cues=
                                              max_cues=max_cues, start_cue=start_cue)
         _embedded_log(f"[AUTO_SYNC] VFS track {track_num} read: chars={len(text or '')}, stats={stats}")
         if text and '-->' in text:
-            try:
-                _auto_sync_write_cache(cache_path, text)
-            except Exception:
-                pass
+            # Only the near-playback window is cached: the middle window used to
+            # overwrite it, so the next run hit a mid-film cache and failed.
+            if use_cache:
+                try:
+                    _auto_sync_write_cache(cache_path, text)
+                except Exception:
+                    pass
             return text
     except Exception as exc:
         _embedded_log(f"[AUTO_SYNC] VFS extraction failed: {exc}")
@@ -1862,6 +1886,19 @@ def _auto_sync_variable_log(result):
     except Exception:
         low = high = 0.0
     return ' variable=%dsegments shifts=%+.0f..%+.0fms' % (len(segments), low, high)
+
+
+def _auto_sync_best_log(result):
+    """Best rejected match (score@shift) for no_fit log lines."""
+    try:
+        if result.get('status') in ('synced', 'not_needed'):
+            return ''
+        score = float(result.get('best_score') or 0.0)
+        if score > 0:
+            return ' best=%.3f@%+.0fms' % (score, float(result.get('best_shift_ms') or 0.0))
+    except Exception:
+        pass
+    return ''
 
 
 def _auto_sync_embedded_file(path, raw_link):
@@ -1989,7 +2026,7 @@ def _auto_sync_embedded_file(path, raw_link):
                 f"scale={float(result.get('scale', 1.0)):.6f} "
                 f"shift={float(result.get('shift_ms', 0.0)):.0f}ms "
                 f"score={float(result.get('score', 0.0)):.3f} cues={result.get('cues', 0)}"
-                f"{_auto_sync_variable_log(result)}"
+                f"{_auto_sync_variable_log(result)}{_auto_sync_best_log(result)}"
             )
             if result.get('status') == 'synced':
                 try:
@@ -2220,7 +2257,7 @@ def _auto_sync_cross_srt_file(path, raw_link, exclude_lang='', target_url=''):
             f"[AUTO_SYNC] alt lang={candidate['lang']} cues={len(ref_cues)} "
             f"status={result.get('status')} scale={float(result.get('scale', 1.0)):.6f} "
             f"shift={float(result.get('shift_ms', 0.0)):.0f}ms score={float(result.get('score', 0.0)):.3f}"
-            f"{_auto_sync_variable_log(result)}"
+            f"{_auto_sync_variable_log(result)}{_auto_sync_best_log(result)}"
         )
         if result.get('status') == 'synced':
             try:
@@ -2426,7 +2463,7 @@ def _auto_sync_live_vfs_worker(track_num, playing_link, dest_path, temp_path, sa
             f"score={float(result.get('score', 0.0)):.3f} "
             f"margin={float(result.get('margin', 0.0)):.3f} "
             f"part_ref={result.get('partial_reference')}"
-            f"{_auto_sync_variable_log(result)}"
+            f"{_auto_sync_variable_log(result)}{_auto_sync_best_log(result)}"
         )
         if state == 'synced':
             if not should_update(result):
