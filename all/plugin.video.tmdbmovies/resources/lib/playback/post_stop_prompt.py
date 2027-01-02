@@ -46,6 +46,7 @@ MAX_AGE = 30.0        # cerere mai veche = ignorata
 REFRESH_WAIT = 8.0    # cit asteptam refreshul de lista inainte de dialog
 OPEN_STALE = 300.0    # un "dialog deschis" mai vechi de atit e o proprietate ramasa
 POLL_SECONDS = 0.25
+PREP_WAIT_SECONDS = 12.0   # cat asteptam prep-ul episodului urmator inainte de scrape nou
 
 _monitor = None
 _running = {'flag': False}
@@ -124,6 +125,18 @@ def _loop():
             _tick()
         except Exception as error:
             _log('eroare in bucla: %s' % type(error).__name__)
+        try:
+            _tick_stop()
+        except Exception as error:
+            _log('eroare pipeline in bucla: %s' % type(error).__name__)
+        try:
+            _tick_upnext()
+        except Exception as error:
+            _log('eroare upnext in bucla: %s' % type(error).__name__)
+        try:
+            _tick_next_ep()
+        except Exception as error:
+            _log('eroare next-ep in bucla: %s' % type(error).__name__)
         if _monitor.waitForAbort(POLL_SECONDS):
             break
 
@@ -294,6 +307,21 @@ def _run_binge(info):
             _prep = load_next_prep(info.get('tmdb_id'), n_info.get('season'), n_info.get('episode'))
         except Exception:
             _prep = None
+        if not _prep:
+            # Skip Outro jumps to the end of the episode: the prep started at
+            # 80% in the service may still be finishing. Wait a little before
+            # falling back to a fresh scrape (which shows the buffering spinner).
+            _prep_end = time.time() + PREP_WAIT_SECONDS
+            while time.time() < _prep_end:
+                if _monitor is None or _monitor.abortRequested():
+                    break
+                try:
+                    _prep = load_next_prep(info.get('tmdb_id'), n_info.get('season'), n_info.get('episode'))
+                except Exception:
+                    _prep = None
+                if _prep:
+                    break
+                xbmc.sleep(300)
     else:
         # Choose Source: drop the autoplay prep, the user picks by hand.
         try:
@@ -323,3 +351,295 @@ def _run_rating(info):
     tmdb_api.prompt_postwatch_rating(
         info.get('tmdb_id'), info.get('content_type'),
         info.get('season'), info.get('episode'), info.get('title') or '')
+
+
+# ── Post-stop pipeline (mark, safety refresh, library update) ──────────────
+# Kodi's reusable Python invoker (reuselanguageinvoker=true) runs every plugin
+# call on ONE interpreter thread and waits at script end for EVERY Python
+# thread of that interpreter (daemon or not, no timeout). When the post-stop
+# work ran inside the play invocation, the invoker stayed busy for seconds
+# (tens of seconds when Trakt was slow) and the directory re-list that Kodi
+# does when the media window comes back after stop queued behind it: blank
+# window, BusyDialog, and a Back press cancelled the listing
+# ("CGUIMediaWindow::GetDirectory(...) failed" -> Kodi fell back to the empty
+# root = black page). So the play invocation writes the stop state as JSON and
+# returns; this loop (service, own interpreter) runs player.run_post_stop().
+
+STOP_FILE = 'post_stop.json'
+STOP_NUDGE_PROP = 'tmdbmovies.post_stop'   # play invocation -> service
+STOP_MAX_AGE = 120.0                       # older request: service was away, ignore
+
+# Fields of the player object read by player.run_post_stop().
+_STOP_PI_FIELDS = (
+    'tmdb_id', 'content_type', 'season', 'episode', 'title', 'year',
+    'watched_marked', 'should_prompt_rating', 'next_ep_info',
+    'prev_quality', 'prev_group', 'prev_is_sdr', 'prev_debrid',
+    'prev_provider', 'prev_codec', 'prev_source', 'prev_ctx',
+)
+
+_stop_pending = []
+_stop_lock = threading.Lock()
+_stop_runner_on = {'flag': False}
+
+
+def _stop_path():
+    try:
+        if xbmcvfs and not xbmcvfs.exists(ADDON_DATA_DIR):
+            xbmcvfs.mkdirs(ADDON_DATA_DIR)
+    except Exception:
+        pass
+    return os.path.join(ADDON_DATA_DIR, STOP_FILE)
+
+
+def build_stop_payload(player_instance, stopped_at=0.0, progress=0.0, position=0.0,
+                       total=0.0, watched_duration=0.0):
+    """Snapshot of everything the post-stop code needs from the play invocation."""
+    pi = {}
+    for field in _STOP_PI_FIELDS:
+        try:
+            pi[field] = getattr(player_instance, field)
+        except Exception:
+            pi[field] = None
+    pi['watched_marked'] = bool(pi.get('watched_marked'))
+    pi['should_prompt_rating'] = bool(pi.get('should_prompt_rating'))
+    if not pi.get('next_ep_info'):
+        # The ghost scrape runs in the service and publishes the next episode
+        # info through a window property (the play invocation's player object
+        # never sees it).
+        try:
+            raw = xbmcgui.Window(10000).getProperty('tmdbmovies.next_ep_info') or ''
+            if raw:
+                info = json.loads(raw)
+                if isinstance(info, dict) and info:
+                    pi['next_ep_info'] = info
+        except Exception:
+            pass
+    return {
+        'at': time.time(),
+        'stopped_at': float(stopped_at or 0.0),
+        'last_known_progress': float(progress or 0.0),
+        'last_known_position': float(position or 0.0),
+        'last_known_total': float(total or 0.0),
+        'watched_duration': float(watched_duration or 0.0),
+        'pi': pi,
+    }
+
+
+def submit_stop(payload):
+    """Write the request for the service. Called from the play invocation at stop."""
+    if not payload:
+        return False
+    path = _stop_path()
+    try:
+        temp = path + '.tmp'
+        with open(temp, 'w', encoding='utf-8') as handle:
+            json.dump(payload, handle, default=str)
+        os.replace(temp, path)          # atomic: service never reads half a file
+        xbmcgui.Window(10000).setProperty(STOP_NUDGE_PROP,
+                                          str(payload.get('at') or time.time()))
+        return True
+    except Exception as error:
+        _log('cerere pipeline esuata: %s' % type(error).__name__)
+        try:
+            os.remove(path)
+        except Exception:
+            pass
+        return False
+
+
+def _read_and_remove_stop(path):
+    try:
+        with open(path, 'r', encoding='utf-8') as handle:
+            return json.load(handle)
+    except Exception:
+        return None
+    finally:
+        try:
+            os.remove(path)
+        except Exception:
+            pass
+
+
+def _tick_stop():
+    window = xbmcgui.Window(10000)
+    if not window.getProperty(STOP_NUDGE_PROP):
+        return
+    # Signal cleared before reading (single consumer, no stuck flag).
+    window.clearProperty(STOP_NUDGE_PROP)
+    payload = _read_and_remove_stop(_stop_path())
+    if not payload:
+        _log('pipeline: cerere lipsa')
+        return
+    try:
+        age = time.time() - float(payload.get('at') or 0)
+    except Exception:
+        age = STOP_MAX_AGE + 1
+    if age > STOP_MAX_AGE:
+        _log('pipeline: cerere veche (%.0fs) - ignorata' % age)
+        return
+    with _stop_lock:
+        _stop_pending.append(payload)
+    if not _stop_runner_on['flag']:
+        _stop_runner_on['flag'] = True
+        threading.Thread(target=_stop_runner, daemon=True,
+                         name='tmdbmovies-post-stop').start()
+
+
+def _stop_runner():
+    while True:
+        with _stop_lock:
+            payload = _stop_pending.pop(0) if _stop_pending else None
+            if payload is None:
+                _stop_runner_on['flag'] = False
+                return
+        _run_stop(payload)
+
+
+def _run_stop(payload):
+    pi = payload.get('pi') or {}
+    _log('pipeline pornit (tmdb_id=%s, tip=%s, progres=%.1f%%)' % (
+        pi.get('tmdb_id'), pi.get('content_type'),
+        float(payload.get('last_known_progress') or 0.0)))
+    try:
+        from resources.lib.playback.player import run_post_stop
+        run_post_stop(payload)
+    except Exception as error:
+        _log('pipeline esuat: %s: %s' % (type(error).__name__, error))
+
+
+# ── Up Next background jobs (prebuild + visible refresh) ───────────────────
+# After a watched mark/unmark the list cache is rebuilt in the background and
+# a watcher refreshes the Up Next container when it becomes visible again
+# (Kodi restores the container from memory on Back, without re-calling the
+# plugin). Both used to be threads of the mark invocation - and Kodi waits at
+# the end of a plugin invocation for EVERY thread of its interpreter, so the
+# mark invocation stayed alive for the whole prebuild plus up to 45 s of
+# watching, blocking the reusable invoker and queueing every following listing
+# behind it. They now run here, in the service.
+
+UPNEXT_NUDGE_PROP = 'tmdbmovies.upnext_jobs'   # invocation -> service
+_upnext_pending = []
+_upnext_lock = threading.Lock()
+_upnext_runner_on = {'flag': False}
+_upnext_watch_on = {'flag': False}
+
+
+def submit_upnext_job(min_ts=0.0, watch=True):
+    """Ask the service to rebuild Up Next (and optionally watch for its list)."""
+    try:
+        payload = json.dumps({'min_ts': float(min_ts or 0.0), 'watch': bool(watch)})
+        xbmcgui.Window(10000).setProperty(UPNEXT_NUDGE_PROP, payload)
+        return True
+    except Exception:
+        return False
+
+
+def _tick_upnext():
+    window = xbmcgui.Window(10000)
+    raw = window.getProperty(UPNEXT_NUDGE_PROP)
+    if not raw:
+        return
+    # Signal cleared before reading (single consumer, no stuck flag).
+    window.clearProperty(UPNEXT_NUDGE_PROP)
+    try:
+        job = json.loads(raw)
+    except Exception:
+        job = {}
+    try:
+        min_ts = float(job.get('min_ts') or 0.0)
+    except Exception:
+        min_ts = 0.0
+    watch = bool(job.get('watch', True))
+    with _upnext_lock:
+        _upnext_pending.append((min_ts, watch))
+    if not _upnext_runner_on['flag']:
+        _upnext_runner_on['flag'] = True
+        threading.Thread(target=_upnext_runner, daemon=True,
+                         name='tmdbmovies-upnext-job').start()
+
+
+def _upnext_runner():
+    while True:
+        with _upnext_lock:
+            job = _upnext_pending.pop(0) if _upnext_pending else None
+            if job is None:
+                _upnext_runner_on['flag'] = False
+                return
+        min_ts, watch = job
+        try:
+            from resources.lib.core.list_render import _prebuild_both_variants
+            _prebuild_both_variants(min_ts)
+        except Exception as error:
+            _log('upnext prebuild esuat: %s' % type(error).__name__)
+        if watch and not _upnext_watch_on['flag']:
+            _upnext_watch_on['flag'] = True
+            threading.Thread(target=_upnext_watch, daemon=True,
+                             name='tmdbmovies-upnext-watch').start()
+
+
+def _upnext_watch():
+    try:
+        from resources.lib.providers.watched_provider import _watch_upnext_visible
+        _watch_upnext_visible()
+    except Exception as error:
+        _log('upnext watch esuat: %s' % type(error).__name__)
+    finally:
+        _upnext_watch_on['flag'] = False
+
+
+# ── Next-episode jobs (ghost scrape + prep + season warm) ──────────────────
+# At 80% of an episode the play invocation asks the service to (1) find the
+# next episode and scrape its sources in the background and (2) prepare the
+# next source (VFS plan built with activate=False) so the post-stop binge
+# prompt can start it at once. Running here keeps the play invocation free of
+# long-lived threads (Kodi waits for all of them at script end) and lets the
+# prep finish after the player stopped - Skip Outro jumps straight to the end
+# of the episode, so there is no time left after 90%.
+
+_NEXT_EP_PROPS = {
+    'scrape': 'tmdbmovies.next_ep_scrape',
+    'prep': 'tmdbmovies.next_ep_prep',
+    'season': 'tmdbmovies.next_ep_season',
+}
+
+
+def submit_next_episode_job(kind, payload):
+    """Write a next-episode job request for the service."""
+    prop = _NEXT_EP_PROPS.get(kind)
+    if not prop or not payload:
+        return False
+    try:
+        xbmcgui.Window(10000).setProperty(prop, json.dumps(payload, default=str))
+        return True
+    except Exception:
+        return False
+
+
+def _tick_next_ep():
+    window = xbmcgui.Window(10000)
+    for kind, prop in _NEXT_EP_PROPS.items():
+        raw = window.getProperty(prop)
+        if not raw:
+            continue
+        # Signal cleared before reading (single consumer, no stuck flag).
+        window.clearProperty(prop)
+        try:
+            payload = json.loads(raw)
+        except Exception:
+            continue
+        threading.Thread(target=_run_next_ep_job, args=(kind, payload), daemon=True,
+                         name='tmdbmovies-next-ep-%s' % kind).start()
+
+
+def _run_next_ep_job(kind, payload):
+    try:
+        from resources.lib.playback import player as _pl
+        stub = _pl.make_next_episode_stub(payload)
+        if kind == 'scrape':
+            _pl._silent_scrape_next_episode(stub)
+        elif kind == 'prep':
+            _pl._preprepare_next_episode(stub)
+        elif kind == 'season':
+            _pl._warmup_next_season(stub)
+    except Exception as error:
+        _log('next-ep %s esuat: %s: %s' % (kind, type(error).__name__, error))

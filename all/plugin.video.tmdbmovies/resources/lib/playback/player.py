@@ -2322,6 +2322,126 @@ class TMDbPlayer(xbmc.Player):
             pass
 
 
+NEXT_EP_INFO_PROP = 'tmdbmovies.next_ep_info'
+
+
+def _next_episode_job_payload(player_instance):
+    """Snapshot for the next-episode jobs (ghost scrape / prep / season warm).
+
+    They run in the service: Kodi waits at the end of the play invocation for
+    every thread of its interpreter, so a scrape or VFS prep thread here kept
+    the reusable invoker busy during the last minutes of an episode (and a
+    stop in that window delayed the list re-list).
+    """
+    link = ''
+    try:
+        link = str(xbmc.Player().getPlayingFile() or '')
+    except Exception:
+        link = ''
+    return {
+        'tmdb_id': str(getattr(player_instance, 'tmdb_id', '') or ''),
+        'season': getattr(player_instance, 'season', None),
+        'episode': getattr(player_instance, 'episode', None),
+        'title': getattr(player_instance, 'title', ''),
+        'year': getattr(player_instance, 'year', ''),
+        'tvshowtitle': getattr(player_instance, 'tvshowtitle', ''),
+        'prev_quality': getattr(player_instance, 'prev_quality', ''),
+        'prev_group': getattr(player_instance, 'prev_group', ''),
+        'prev_is_sdr': getattr(player_instance, 'prev_is_sdr', True),
+        'prev_debrid': getattr(player_instance, 'prev_debrid', ''),
+        'prev_provider': getattr(player_instance, 'prev_provider', ''),
+        'prev_codec': getattr(player_instance, 'prev_codec', ''),
+        'prev_source': getattr(player_instance, 'prev_source', ''),
+        'prev_ctx': getattr(player_instance, 'prev_ctx', None) or {},
+        'link': link,
+        'grace': 90.0,
+    }
+
+
+def _submit_next_episode_job(kind, payload):
+    """Hand a next-episode job to the service (False -> caller runs it locally)."""
+    try:
+        from resources.lib.playback import post_stop_prompt as _psp
+        return bool(_psp.submit_next_episode_job(kind, payload))
+    except Exception:
+        return False
+
+
+class _NextEpisodeStub(object):
+    """Player stand-in for the next-episode jobs running in the service."""
+
+    _ATTRS = ('tmdb_id', 'season', 'episode', 'title', 'year', 'tvshowtitle',
+              'prev_quality', 'prev_group', 'prev_is_sdr', 'prev_debrid',
+              'prev_provider', 'prev_codec', 'prev_source', 'prev_ctx')
+
+    def __init__(self, data):
+        data = data or {}
+        for key in self._ATTRS:
+            setattr(self, key, data.get(key))
+        self._link = str(data.get('link') or '')
+        try:
+            self._grace = float(data.get('grace') or 90.0)
+        except Exception:
+            self._grace = 90.0
+        self._last_alive = time.time()
+        self._next_ep_info = None
+
+    @property
+    def next_ep_info(self):
+        if self._next_ep_info:
+            return self._next_ep_info
+        try:
+            raw = xbmcgui.Window(10000).getProperty(NEXT_EP_INFO_PROP) or ''
+            if raw:
+                info = json.loads(raw)
+                if isinstance(info, dict) and info:
+                    return info
+        except Exception:
+            pass
+        return None
+
+    @next_ep_info.setter
+    def next_ep_info(self, value):
+        self._next_ep_info = value
+        try:
+            xbmcgui.Window(10000).setProperty(NEXT_EP_INFO_PROP,
+                                              json.dumps(value or {}, default=str))
+        except Exception:
+            pass
+
+    def isPlaying(self):
+        """Our episode is playing, or it just ended (skip-outro -> end).
+
+        A short grace after the end lets the prep finish while the post-stop
+        binge prompt is on screen; a different video playing aborts it.
+        getPlayingFile() is only called while the player is playing (it raises
+        "Kodi is not playing any file" otherwise, which Kodi logs as an error).
+        """
+        try:
+            player = xbmc.Player()
+            playing = bool(player.isPlaying())
+        except Exception:
+            return False
+        if not playing:
+            return (time.time() - self._last_alive) < self._grace
+        cur = ''
+        try:
+            cur = str(player.getPlayingFile() or '')
+        except Exception:
+            cur = ''
+        if not self._link or not cur:
+            self._last_alive = time.time()
+            return True
+        if cur.split('|', 1)[0] == self._link.split('|', 1)[0]:
+            self._last_alive = time.time()
+            return True
+        return False
+
+
+def make_next_episode_stub(payload):
+    return _NextEpisodeStub(payload)
+
+
 def _warmup_next_season(player):
     try:
         from resources.lib.api.tmdb_api import get_smart_season_details
@@ -2336,6 +2456,39 @@ def _warmup_next_season(player):
         except:
             pass
     except:
+        pass
+
+
+def _warm_upnext_lists():
+    """Pre-render both Up Next lists (provider + TMDb) while the film plays.
+
+    Local fallback only: normally the service runs this (_prebuild_both_variants
+    via post_stop_prompt.submit_upnext_job), because Kodi waits at the end of
+    the play invocation for every thread of its interpreter - a prebuild thread
+    here kept the reusable invoker busy for ~8 s around 90%, and a stop in that
+    window delayed the list re-list.
+    """
+    try:
+        from resources.lib.providers.watched_provider import _prebuild_upnext_cache
+        _variants = ['provider']
+        try:
+            if (ADDON.getSetting('tmdb_upnext_enabled') or 'true') != 'false':
+                _variants.append('tmdb')
+        except Exception:
+            _variants.append('tmdb')
+        try:
+            from resources.lib.core.list_render import get_last_upnext_variant
+            _vis = get_last_upnext_variant()
+        except Exception:
+            _vis = ''
+        if _vis in _variants:
+            _variants = [_vis] + [v for v in _variants if v != _vis]
+        for _v in _variants:
+            try:
+                _prebuild_upnext_cache('', 0.0, warm_only=False, variant=_v)
+            except Exception:
+                pass
+    except Exception:
         pass
 
 
@@ -3318,6 +3471,27 @@ def _close_error_dialogs_for(seconds=6.0):
 
 _loading_dialog = {'active': False, 'token': '', 'done': False, 'monitor': None, 'av_event': None, 'lines': [], 'percent': 0}
 
+# "Testing source..." bar shown at the top while sources are validated. It is
+# not part of any dialog stack, so an early return (viewer cancels the loading
+# screen with Back, stale attempt, ...) used to leave it on screen forever.
+# Tracked here and closed in play_with_rollover()'s finally.
+_progress_bg = {'dlg': None}
+
+
+def _track_progress_bg(dialog):
+    _progress_bg['dlg'] = dialog
+    return dialog
+
+
+def _close_progress_bg(dialog=None):
+    dlg = dialog if dialog is not None else _progress_bg.get('dlg')
+    _progress_bg['dlg'] = None
+    if dlg is not None:
+        try:
+            dlg.close()
+        except Exception:
+            pass
+
 # Never fires on the setResolvedUrl path; watchdog uses fullscreen+HasVideo.
 _av_started_event = threading.Event()
 
@@ -3672,6 +3846,735 @@ def _apply_usenet_subtitles(player_instance, subtitles):
         log(f"[USENET-SUBS] error: {exc}", xbmc.LOGWARNING)
 
 
+def run_post_stop(payload):
+    """Post-stop pipeline, executed by the service (post_stop_worker).
+
+    Kodi's reusable Python invoker waits at the end of a plugin invocation for
+    every thread of its interpreter (daemon or not, no timeout). While this
+    code ran inside the play invocation, the monitor / mark chain / safety
+    pass / library update kept that invoker busy for seconds (tens of seconds
+    when Trakt was slow), so the directory re-list after stop queued behind
+    it: blank media window, BusyDialog, and a Back press cancelled the listing
+    ("CGUIMediaWindow::GetDirectory(...) failed" -> Kodi fell back to the
+    empty root = black page). Running it in the service leaves the play
+    invocation with no thread after stop.
+    """
+    payload = payload or {}
+    _stopped_at = float(payload.get('stopped_at') or time.time())
+    last_known_progress = float(payload.get('last_known_progress') or 0.0)
+    last_known_position = float(payload.get('last_known_position') or 0.0)
+    last_known_total = float(payload.get('last_known_total') or 0.0)
+    watched_duration = float(payload.get('watched_duration') or 0.0)
+
+    class _PlayerStub(object):
+        """Only the fields the post-stop code reads from the player object."""
+
+        def __init__(self, data):
+            for _key, _value in (data or {}).items():
+                setattr(self, _key, _value)
+
+        def _send_trakt_scrobble(self, action, progress, duration_seconds=0,
+                                 position_seconds=0, watched=None,
+                                 watched_threshold=None):
+            try:
+                from resources.lib.providers.watched_provider import dispatch_scrobble
+                dispatch_scrobble(
+                    action, self.tmdb_id, self.content_type, self.season,
+                    self.episode, progress, duration_seconds=duration_seconds,
+                    position_seconds=position_seconds, watched=watched,
+                    watched_threshold=watched_threshold)
+            except Exception:
+                pass
+
+    player_instance = _PlayerStub(payload.get('pi') or {})
+
+    try:
+        xbmcgui.Window(10000).setProperty('tmdbmovies.binge_open', str(time.time()))
+    except:
+        pass
+    # What this stop changed (drives the safety-pass refresh).
+    try:
+        xbmcgui.Window(10000).setProperty('tmdbmovies.stop_change', 'none')
+    except Exception:
+        pass
+    try:
+        from resources.lib.providers import trakt_sync
+
+        if (player_instance.watched_marked or last_known_progress >= 90) and last_known_total >= MIN_REAL_VIDEO_SECONDS:
+            log(f"[PLAYER-MONITOR] Marking as WATCHED ({last_known_progress:.2f}%)")
+            try:
+                xbmcgui.Window(10000).setProperty('tmdbmovies.stop_change', 'watched')
+            except Exception:
+                pass
+            from resources.lib.providers.watched_provider import dispatch_mark_watched
+            dispatch_mark_watched(
+                player_instance.tmdb_id, player_instance.content_type,
+                player_instance.season, player_instance.episode,
+                notify=True, do_refresh=False, async_tmdb=True, skip_library_hack=True,
+                defer_cache_clear=True
+            )
+            # Background pre-render while the binge dialog is up.
+            try:
+                import xbmcgui as _xg2
+                _xg2.Window(10000).setProperty('tmdbmovies.upnext_rerender_pending', 'true')
+            except Exception:
+                pass
+
+            def _prebuild_upnext_after_stop(_min_ts):
+                try:
+                    from resources.lib.providers.watched_provider import _prebuild_upnext_cache
+                    # Mark already builds both variants; don't duplicate.
+                    _prebuild_upnext_cache('', _min_ts, allow_pending=False)
+                except Exception:
+                    pass
+                finally:
+                    # Signal cleared wherever pre-render ended.
+                    try:
+                        import xbmcgui as _xg3
+                        _xg3.Window(10000).clearProperty('tmdbmovies.upnext_rerender_pending')
+                    except Exception:
+                        pass
+            try:
+                _is_movie_stop = str(getattr(player_instance, 'content_type', '') or '').lower() in ('movie', 'movies', 'film')
+            except Exception:
+                _is_movie_stop = False
+            if _is_movie_stop:
+                # Up Next lists episodes only: a movie mark keeps its cache
+                # (keep_upnext), so the prebuild would wait 8s for a row stamp
+                # that never comes and rebuild the same list (11s on a Mi Box).
+                try:
+                    import xbmcgui as _xg_mv
+                    _xg_mv.Window(10000).clearProperty('tmdbmovies.upnext_rerender_pending')
+                except Exception:
+                    pass
+            else:
+                _prebuild_thread = threading.Thread(target=_prebuild_upnext_after_stop, args=(time.time() - 0.05,), daemon=True)
+                _prebuild_thread.start()
+            # Stergem punctul de resume
+            trakt_sync.update_local_playback_progress(
+                player_instance.tmdb_id, player_instance.content_type, 
+                player_instance.season, player_instance.episode, 
+                100, player_instance.title, player_instance.year
+            )
+            _stop_net_thread = threading.Thread(target=player_instance._send_trakt_scrobble, args=('stop', 100), kwargs={'duration_seconds': last_known_total, 'position_seconds': last_known_position, 'watched': True, 'watched_threshold': 0.90}, daemon=True)
+            _stop_net_thread.start()
+
+            # BIFAM CA E ELIGIBIL PENTRU RATING LA FINAL
+            player_instance.should_prompt_rating = True
+
+        elif watched_duration > 180 or last_known_position > 180:  # Salvam progresul daca vizionarea curenta > 3m SAU pozitia in film e deja avansata
+            # Magic offset: +1000000 separates seconds from percents.
+            exact_seconds_value = last_known_position + 1000000
+
+            try:
+                xbmcgui.Window(10000).setProperty('tmdbmovies.stop_change', 'resume')
+            except Exception:
+                pass
+            trakt_sync.update_local_playback_progress(
+                player_instance.tmdb_id, player_instance.content_type, 
+                player_instance.season, player_instance.episode, 
+                exact_seconds_value,  # Trimitem numarul magic la DB
+                player_instance.title, player_instance.year
+            )
+
+            _stop_net_thread = threading.Thread(target=player_instance._send_trakt_scrobble, args=('pause', last_known_progress), kwargs={'duration_seconds': last_known_total, 'position_seconds': last_known_position}, daemon=True)
+            _stop_net_thread.start()
+            log(f"[PLAYER-MONITOR] ✓ Resume saved locally (Exact Seconds stored as {exact_seconds_value})")
+            # The resume save keeps the rendered rows servable for the stale
+            # window (stale_ok in update_local_playback_progress), so the
+            # post-stop listing renders instantly. This background rebuild
+            # rewrites the rows with the new progress. min_ts stays 0: a resume
+            # save writes no row stamp, and a min_ts target made the prebuild
+            # wait its full 8s cap per variant. watch=False: a watcher
+            # Container.Refresh right after the stop re-ran the listing in a
+            # fresh interpreter (~5s of imports) and flashed an empty list a
+            # second time; the fresh rows are picked up on the next navigation.
+            try:
+                from resources.lib.playback import post_stop_prompt as _ps_upnext
+                _ps_upnext.submit_upnext_job(0.0, False)
+            except Exception:
+                pass
+
+        else:
+            # FIX RESUME: Verificam daca exista deja un resume valid (>3min) inainte de a-l sterge
+            try:
+                from resources.lib.providers import trakt_sync
+                conn = trakt_sync.get_connection()
+                c = conn.cursor()
+                c.execute("SELECT progress FROM playback_progress WHERE tmdb_id=? AND season=? AND episode=?", 
+                             (str(player_instance.tmdb_id), player_instance.season or 0, player_instance.episode or 0))
+                row = c.fetchone()
+
+                old_resume_seconds = 0
+                if row:
+                    val = float(row[0])
+                    if val >= 1000000:
+                        old_resume_seconds = val - 1000000
+                    elif val > 0 and val < 100 and last_known_total > 0:
+                        old_resume_seconds = (val / 100.0) * last_known_total
+
+                if old_resume_seconds > 180:
+                    # Pastram resume-ul vechi valid - nu-l stergem!
+                    log(f"[PLAYER-MONITOR] Watched <3min, dar exista resume vechi valid ({int(old_resume_seconds)}s). Il PASTRAM!")
+                    old_pct = (old_resume_seconds / last_known_total * 100) if last_known_total > 0 else 0
+                    _stop_net_thread = threading.Thread(target=player_instance._send_trakt_scrobble, args=('pause', old_pct), kwargs={'duration_seconds': last_known_total, 'position_seconds': old_resume_seconds}, daemon=True)
+                    _stop_net_thread.start()
+                else:
+                    # Nu exista resume valid sau era si el sub 3 min -> stergem tot
+                    log(f"[PLAYER-MONITOR] Watched <3min and near start ({int(watched_duration)}s). Deleting ghost session.")
+                    _stop_net_thread = threading.Thread(target=player_instance._send_trakt_scrobble, args=('stop', 0), kwargs={'watched': False}, daemon=True)
+                    _stop_net_thread.start()
+                    if row:
+                        # Resume deleted: circle disappears, list must re-render.
+                        try:
+                            xbmcgui.Window(10000).setProperty('tmdbmovies.stop_change', 'resume')
+                        except Exception:
+                            pass
+                    conn.execute("DELETE FROM playback_progress WHERE tmdb_id=? AND season=? AND episode=?", 
+                                 (str(player_instance.tmdb_id), player_instance.season or 0, player_instance.episode or 0))
+                    if player_instance.content_type == 'movie':
+                        conn.execute("DELETE FROM playback_progress WHERE tmdb_id=? AND media_type='movie'", (str(player_instance.tmdb_id),))
+
+                conn.commit()
+                conn.close()
+            except Exception as e:
+                log(f"[PLAYER-MONITOR] Error procesare resume scurt: {e}")
+
+    except Exception as e:
+        log(f"[PLAYER-MONITOR] Error saving progress: {e}", xbmc.LOGERROR)
+
+    # REFRESH CONTAINER
+
+    # Post-playback dialogs + refresh (separate thread).
+    def _post_playback_dialogs():
+        log("[PLAYER-MONITOR] post-playback thread started")
+        _post_started_at = time.time()
+        # Kodi is closing: do not sit in sleeps while it waits for this script
+        if kodi_abort_requested():
+            return
+
+        class _NoStart(object):
+            """Stands in for a thread that must not run any more."""
+            def start(self):
+                return None
+            def join(self, timeout=None):
+                return None
+            def is_alive(self):
+                return False
+
+        def _spawn_thread(*args, **kwargs):
+            """A thread that does not even start when Kodi is closing."""
+            if kodi_abort_requested():
+                return _NoStart()
+            kwargs["daemon"] = True
+            return threading.Thread(*args, **kwargs)
+        def _nap(milliseconds):
+            """Sleep that gives up at once when Kodi is closing."""
+            if kodi_abort_requested():
+                return False
+            xbmc.sleep(milliseconds)
+            return not kodi_abort_requested()
+        # List refresh is ours until the safety pass (single refresh after build).
+        try:
+            xbmcgui.Window(10000).setProperty('tmdbmovies.stop_refresh_pending', str(time.time()))
+        except Exception:
+            pass
+        is_ep = (player_instance.content_type in ['tv', 'episode']) and (player_instance.season is not None) and (player_instance.episode is not None)
+
+        # Post-stop prompts are shown by the service, not this invocation.
+        _binge_payload = None
+        if (is_ep and getattr(player_instance, 'next_ep_info', None)
+                and ADDON.getSetting('auto_scrape_next_episode') != 'false'
+                and (player_instance.watched_marked or last_known_progress >= 90)):
+            _binge_payload = {
+                'n_info': dict(player_instance.next_ep_info),
+                'tmdb_id': player_instance.tmdb_id,
+                'prev': {
+                    'quality': getattr(player_instance, 'prev_quality', ''),
+                    'group': getattr(player_instance, 'prev_group', ''),
+                    'is_sdr': getattr(player_instance, 'prev_is_sdr', True),
+                    'debrid': getattr(player_instance, 'prev_debrid', ''),
+                    'provider': getattr(player_instance, 'prev_provider', ''),
+                    'codec': getattr(player_instance, 'prev_codec', ''),
+                    'source': getattr(player_instance, 'prev_source', ''),
+                    'ctx': getattr(player_instance, 'prev_ctx', None) or {},
+                },
+            }
+        _rating_payload = None
+        if getattr(player_instance, 'should_prompt_rating', False):
+            try:
+                if ((player_instance.content_type == 'movie'
+                     and ADDON.getSetting('trakt_rate_movies') == 'true')
+                        or (is_ep and ADDON.getSetting('trakt_rate_episodes') == 'true')):
+                    _rating_payload = {
+                        'tmdb_id': player_instance.tmdb_id,
+                        'content_type': player_instance.content_type,
+                        'season': player_instance.season,
+                        'episode': player_instance.episode,
+                        'title': player_instance.title,
+                    }
+            except Exception:
+                _rating_payload = None
+        _prompt_sent = False
+        if _binge_payload or _rating_payload:
+            try:
+                from resources.lib.playback.post_stop_prompt import submit as _submit_prompt
+                _prompt_sent = _submit_prompt(binge=_binge_payload, rating=_rating_payload)
+            except Exception as _prompt_error:
+                log(f"[PLAYER-MONITOR] Prompt spre service eroare: {_prompt_error}")
+        # binge_open guard: service prompt clears it; clear here if unsent.
+        if not _prompt_sent:
+            try:
+                xbmcgui.Window(10000).clearProperty('tmdbmovies.binge_open')
+            except Exception:
+                pass
+        # Classic: the binge dialog owns the list refresh - it opens first,
+        # and the safety pass refreshes the list after it closes.
+        try:
+            _w_prompt = xbmcgui.Window(10000)
+            _w_prompt.clearProperty('tmdbmovies.prompt_owns_refresh')
+            _w_prompt.clearProperty('tmdbmovies.binge_choice')
+            if _prompt_sent and _binge_payload:
+                try:
+                    from resources.lib.tvui import alive as _tv_alive_now
+                    _tv_prompt = _tv_alive_now()
+                except Exception:
+                    _tv_prompt = False
+                if not _tv_prompt:
+                    _w_prompt.setProperty('tmdbmovies.prompt_owns_refresh', '1')
+        except Exception:
+            pass
+
+        if (player_instance.watched_marked or last_known_progress >= 90) and last_known_total >= MIN_REAL_VIDEO_SECONDS:
+            try:
+                from resources.lib.providers.trakt_sync import update_kodi_library_watchstatus as _update_lib_watch
+                _lib_title = player_instance.title
+                if player_instance.season is not None and player_instance.episode is not None:
+                    _lib_title = f"{_lib_title} - S{int(player_instance.season):02d}E{int(player_instance.episode):02d}"
+                _spawn_thread(target=_update_lib_watch, args=(player_instance.content_type, 'mark_as_watched', _lib_title, player_instance.tmdb_id, player_instance.season, player_instance.episode), daemon=True).start()
+            except:
+                pass
+        # No GUI queries here (they can stall 5s during window re-init).
+        _fs_started = time.time()
+        time.sleep(0.2)
+        log("[PLAYER-MONITOR] post-playback settle %.1fs"
+            % (time.time() - _fs_started))
+        # No refresh here (media window re-init crash risk); safety pass only.
+        log("[PLAYER-MONITOR] Container refresh amanat (fereastra media se initializeaza) - preia safety pass")
+        # Safety net (3s): the only post-stop list refresh, fully guarded.
+        _folder_at_stop = ''
+        try:
+            _folder_at_stop = xbmc.getInfoLabel('Container.FolderPath') or ''
+        except Exception:
+            _folder_at_stop = ''
+
+        # Single budget shared by all waits below. It starts when this
+        # thread starts, not at the stop: the synchronous mark chain
+        # (TMDb details + Trakt) can run 10-30s on a slow network, and a
+        # stop-anchored budget was already spent when the pass began, so
+        # the refresh was skipped and the list kept the old checkmark.
+        _budget_end = max(_stopped_at, _post_started_at) + POST_STOP_BUDGET
+
+        def _left(cap):
+            return max(0.0, min(cap, _budget_end - time.time()))
+
+        def _safety_refresh():
+            nonlocal _budget_end
+            try:
+                try:
+                    from resources.lib.tvui import alive as _tv_alive
+                    if _tv_alive():
+                        log("[PLAYER-MONITOR] Safety refresh sarit (TV interface)")
+                        return
+                except Exception:
+                    pass
+                # Classic with a post-stop prompt: the dialog opens first and
+                # this pass refreshes the list only after it closes. If the
+                # user picked the next episode, skip the refresh - the next
+                # stop brings its own pass.
+                _prompt_first = False
+                try:
+                    _prompt_first = (xbmcgui.Window(10000).getProperty(
+                        'tmdbmovies.prompt_owns_refresh') == '1')
+                except Exception:
+                    _prompt_first = False
+                if _prompt_first:
+                    _prompt_seen = False
+                    _seen_end = time.time() + 3.0
+                    while time.time() < _seen_end:
+                        if kodi_abort_requested():
+                            return
+                        try:
+                            if xbmcgui.Window(10000).getProperty(
+                                    'tmdbmovies.post_stop_prompt_open'):
+                                _prompt_seen = True
+                                break
+                        except Exception:
+                            break
+                        _nap(100)
+                    if not _prompt_seen:
+                        log("[PLAYER-MONITOR] Safety pass: promptul nu a pornit - refresh normal")
+                        _prompt_first = False
+                if _prompt_first:
+                    _closed_end = time.time() + 150.0
+                    while time.time() < _closed_end:
+                        if kodi_abort_requested():
+                            return
+                        try:
+                            if not xbmcgui.Window(10000).getProperty(
+                                    'tmdbmovies.post_stop_prompt_open'):
+                                break
+                        except Exception:
+                            break
+                        _nap(200)
+                    try:
+                        _choice = (xbmcgui.Window(10000).getProperty(
+                            'tmdbmovies.binge_choice') or '').strip()
+                    except Exception:
+                        _choice = ''
+                    if _choice:
+                        log("[PLAYER-MONITOR] Safety refresh sarit (episod urmator ales: %s)"
+                            % _choice)
+                        return
+                    log("[PLAYER-MONITOR] Safety pass: dialog inchis fara episod - refresh lista")
+                    _budget_end = time.time() + POST_STOP_BUDGET
+                # Budget counted from the stop; keep at least 1s settle.
+                _elapsed = max(0.0, time.time() - _stopped_at)
+                if _prompt_first:
+                    # Dialog already sat over the re-initialized window.
+                    _wait_budget = _left(0.3)
+                else:
+                    _wait_budget = _left(max(0.0, 3.0 - _elapsed))
+                _settle_end = time.time() + _wait_budget
+                while time.time() < _settle_end:
+                    if kodi_abort_requested():
+                        return
+                    _nap(250)
+                # Wait out the pre-render build; refresh during it shows old cache.
+                _pb_end = time.time() + _left(POST_STOP_WAIT)
+                while time.time() < _pb_end:
+                    try:
+                        if xbmcgui.Window(10000).getProperty('tmdbmovies.prebuild_busy') != 'true':
+                            break
+                    except Exception:
+                        break
+                    if kodi_abort_requested():
+                        return
+                    _nap(250)
+                # PluginName iese gol cit se re-initializeaza fereastra dupa stop (00:42:41) - reincercam in buget.
+                _label_end = time.time() + _left(1.5)
+                while True:
+                    try:
+                        _plugin_now = (xbmc.getInfoLabel('Container.PluginName') or '').lower()
+                    except Exception:
+                        return
+                    if _plugin_now or time.time() >= _label_end:
+                        break
+                    if kodi_abort_requested():
+                        return
+                    _nap(250)
+                if 'tmdbmovies' not in _plugin_now:
+                    log("[PLAYER-MONITOR] Safety refresh sarit (container: %s)" % (_plugin_now or 'gol'))
+                    return
+                try:
+                    # New playback already started: skip refresh now.
+                    if xbmc.getCondVisibility('Window.IsActive(fullscreenvideo)'):
+                        log("[PLAYER-MONITOR] Safety refresh sarit (player activ)")
+                        return
+                except Exception:
+                    return
+                if _folder_at_stop:
+                    try:
+                        if (xbmc.getInfoLabel('Container.FolderPath') or '') != _folder_at_stop:
+                            log("[PLAYER-MONITOR] Safety refresh sarit (alta lista)")
+                            return
+                    except Exception:
+                        return
+                # Own stamp (the shared one is written by dropped mark refreshes).
+                try:
+                    _s = float(xbmcgui.Window(10000).getProperty('tmdbmovies.last_stop_refresh') or 0)
+                except Exception:
+                    _s = 0.0
+                if time.time() - _s < 5.0:
+                    log("[PLAYER-MONITOR] Safety refresh sarit (refresh recent)")
+                    return
+                # Only post-stop refresh; waits out modal dialogs within budget.
+                _dlg_end = time.time() + _left(POST_STOP_WAIT)
+                while time.time() < _dlg_end:
+                    try:
+                        if not xbmc.getCondVisibility('System.HasModalDialog'):
+                            break
+                    except Exception:
+                        break
+                    if kodi_abort_requested():
+                        return
+                    _nap(500)
+                try:
+                    if xbmc.getCondVisibility('System.HasModalDialog'):
+                        log("[PLAYER-MONITOR] Safety refresh amanat (dialog modal deschis)")
+                        return
+                except Exception:
+                    pass
+                # Wait for the post-mark pre-render within the stop budget.
+                try:
+                    from resources.lib.core.cache import upnext_stale_since as _read_stale, \
+                        upnext_built_for as _built_for
+                except Exception:
+                    _read_stale = None
+                    _built_for = None
+                try:
+                    _stale_target = _read_stale() if _read_stale else 0.0
+                except Exception:
+                    _stale_target = 0.0
+
+                # 0.5s tolerance: mark-chain stamps land ms apart, inverted.
+                _stale_ok = max(0.0, _stale_target - 0.5) if _stale_target > 0 else 0.0
+
+                def _visible_variant():
+                    """Varianta Up Next de pe ecran: (varianta, sursa).
+
+                    Ordinea surselor: calea CAPTURATA la stop (cea mai buna
+                    dovada - a fost citita dupa ce fereastra media s-a
+                    inchis, deci e exact lista in care userul se intoarce),
+                    calea LIVE (poate lipsi cit Kodi re-initializeaza
+                    containerul), amintirea ultimei randari reale.
+
+                    Tokenii de folder vin din list_render
+                    (upnext_variant_from_path): acolo sint toate modurile,
+                    inclusiv mdblist_upnext / simkl_upnext / punchplay_upnext,
+                    pe care vechea verificare (doar 'mode=tmdb_up_next' si
+                    'mode=next_episodes') nu le stia. De aici a pornit
+                    bugul de la 19:34: varianta cadea pe amintire (otravita de
+                    un build de fundal) si pass-ul randa cache-ul vechi.
+                    """
+                    try:
+                        from resources.lib.core.list_render import upnext_variant_from_path as _from_path
+                    except Exception:
+                        _from_path = None
+                    if _from_path:
+                        try:
+                            _v = _from_path(_folder_at_stop)
+                            if _v:
+                                return _v, 'calea de la stop'
+                        except Exception:
+                            pass
+                        try:
+                            _v = _from_path(xbmc.getInfoLabel('Container.FolderPath') or '')
+                            if _v:
+                                return _v, 'calea live'
+                        except Exception:
+                            pass
+                    try:
+                        _vw = (xbmcgui.Window(10000).getProperty(
+                            'tmdbmovies.upnext_view') or '').strip()
+                        if _vw in ('tmdb', 'provider'):
+                            return _vw, 'amintirea ultimei randari'
+                    except Exception:
+                        pass
+                    return '', 'nerezolvata'
+
+                # Captured once (re-resolving per poll caused variant mixups).
+                _vv, _vv_src = _visible_variant()
+                log(f"[PLAYER-MONITOR] Safety pass: varianta vizibila "
+                    f"'{_vv or '?'}' ({_vv_src}), tinta={_stale_target:.2f}, "
+                    f"asteptare={_wait_budget:.1f}s dupa {_elapsed:.1f}s de la stop")
+
+                # Nothing changed at stop: skip the (crash-prone) free refresh.
+                if _stale_target <= 0:
+                    try:
+                        _chg = (xbmcgui.Window(10000).getProperty(
+                            'tmdbmovies.stop_change') or '').lower()
+                    except Exception:
+                        _chg = ''
+                    if _chg == 'none':
+                        log("[PLAYER-MONITOR] Safety refresh sarit "
+                            "(nimic modificat la stop)")
+                        return
+
+                def _upnext_built_now():
+                    try:
+                        return _built_for(_vv) if _built_for else 0.0
+                    except Exception:
+                        return 0.0
+
+                # Gate on the visible variant's build stamp, not the pending flag.
+                _pend_end = time.time() + _left(POST_STOP_WAIT)
+                while time.time() < _pend_end:
+                    if _stale_target <= 0:
+                        # Nothing marked: resume/tick refresh below still runs.
+                        break
+                    if _upnext_built_now() >= _stale_ok:
+                        break
+                    if kodi_abort_requested():
+                        return
+                    _nap(250)
+                else:
+                    # Cap reached; a just-finished build still refreshes.
+                    if _upnext_built_now() >= _stale_ok:
+                        pass
+                    else:
+                        # Never render old cache; the late build re-renders itself.
+                        try:
+                            log(f"[PLAYER-MONITOR] Safety refresh amanat (varianta vizibila "
+                                f"inca nescrisa: '{_vv or '?'}' stamp="
+                                f"{_upnext_built_now():.2f}, prag={_stale_ok:.2f}, "
+                                f"tinta={_stale_target:.2f})")
+                        except Exception:
+                            log("[PLAYER-MONITOR] Safety refresh amanat "
+                                "(varianta vizibila inca nescrisa)")
+                        return
+                _upd_budget = _left(2.0)
+                if _upd_budget <= 0.05:
+                    log("[PLAYER-MONITOR] Safety refresh amanat (buget epuizat)")
+                    return
+                _upd_end = time.time() + _upd_budget
+                while time.time() < _upd_end:
+                    try:
+                        if not xbmc.getCondVisibility('Container.IsUpdating'):
+                            break
+                    except Exception:
+                        return
+                    if kodi_abort_requested():
+                        return
+                    _nap(100)
+                else:
+                    log("[PLAYER-MONITOR] Safety refresh amanat (container tot se actualizeaza)")
+                    return
+                def _still_in_same_list():
+                    """Suntem inca in lista de la stop?
+
+                    Garda de la intrarea in pass se face o singura data,
+                    iar intre ea si refresh pot trece citiva secunde de
+                    asteptari (dialog modal, build, Container.IsUpdating,
+                    asezare). Un Back in acel interval schimba containerul,
+                    iar Container.Refresh aruncat atunci navigheaza peste ce
+                    face userul - de acolo iesirea din addon. Re-verificam
+                    imediat inainte de builtin, citirea e ieftina.
+                    """
+                    try:
+                        _pl = (xbmc.getInfoLabel('Container.PluginName') or '').lower()
+                        if 'tmdbmovies' not in _pl:
+                            return False
+                        if _folder_at_stop:
+                            return ((xbmc.getInfoLabel('Container.FolderPath') or '')
+                                    == _folder_at_stop)
+                        return True
+                    except Exception:
+                        return False
+
+                def _drop_stale_marker_if_fresh():
+                    """Un build a scris lista dupa marcaj -> markerul nu mai apara nimic.
+
+                    Il stingem si cind renuntam la refresh (userul a iesit din
+                    lista), altfel urmatoarea randare ar servi cache-ul vechi
+                    pina la carpe-ul de 30s din tmdb_api.
+                    """
+                    try:
+                        if _stale_target > 0 and _upnext_built_now() >= _stale_ok:
+                            xbmcgui.Window(10000).clearProperty('tmdbmovies.upnext_stale_since')
+                    except Exception:
+                        pass
+
+                # Settle 0.8s after build, rechecking the list each step.
+                _settle_end = time.time() + _left(0.8)
+                while time.time() < _settle_end:
+                    if kodi_abort_requested():
+                        return
+                    _nap(200)
+                # One list check after settling (each call can stall seconds).
+                if not _still_in_same_list():
+                    _drop_stale_marker_if_fresh()
+                    log("[PLAYER-MONITOR] Safety refresh sarit (alta lista)")
+                    return
+                # Keep pending unless a post-mark build wrote the cache.
+                _drop_stale_marker_if_fresh()
+                # Last check same-frame as the builtin (user may have left).
+                if not _still_in_same_list():
+                    log("[PLAYER-MONITOR] Safety refresh sarit (alta lista)")
+                    return
+                xbmc.executebuiltin('Container.Refresh')
+                try:
+                    xbmcgui.Window(10000).setProperty('tmdbmovies.last_stop_refresh', str(time.time()))
+                except Exception:
+                    pass
+                log("[PLAYER-MONITOR] Container refreshed (dupa stop, fereastra asezata)")
+            except Exception:
+                pass
+            finally:
+                try:
+                    _w_end = xbmcgui.Window(10000)
+                    _w_end.clearProperty('tmdbmovies.stop_refresh_pending')
+                    _w_end.clearProperty('tmdbmovies.prompt_owns_refresh')
+                    _w_end.clearProperty('tmdbmovies.binge_choice')
+                except Exception:
+                    pass
+        _spawn_thread(target=_safety_refresh, daemon=True).start()
+        # Skin widgets refresh via UpdateLibrary, after the container update.
+        def _widget_refresh_later():
+            try:
+                # Modern skins only (widget reload needs library update).
+                try:
+                    from resources.lib.providers.watched_provider import widget_refresh_enabled as _wr_on
+                    if not _wr_on():
+                        return
+                except Exception:
+                    pass
+                _widget_end = time.time() + _left(3.0)
+                while time.time() < _widget_end:
+                    if kodi_abort_requested():
+                        return
+                    _nap(250)
+                try:
+                    if xbmc.getCondVisibility('Window.IsActive(fullscreenvideo)'):
+                        return
+                    if xbmc.getCondVisibility('System.HasModalDialog'):
+                        log("[PLAYER-MONITOR] Widget refresh amanat (dialog modal deschis)")
+                        return
+                except Exception:
+                    return
+                _upd_end = time.time() + _left(3.0)
+                while time.time() < _upd_end:
+                    if kodi_abort_requested():
+                        return
+                    try:
+                        if not xbmc.getCondVisibility('Container.IsUpdating'):
+                            break
+                    except Exception:
+                        return
+                    _nap(100)
+                else:
+                    return
+                try:
+                    _stamp = float(xbmcgui.Window(10000).getProperty('tmdbmovies.last_widget_refresh') or 0)
+                except Exception:
+                    _stamp = 0.0
+                if time.time() - _stamp < 20.0:
+                    return
+                try:
+                    xbmcgui.Window(10000).setProperty('tmdbmovies.last_widget_refresh', str(time.time()))
+                except Exception:
+                    pass
+                from resources.lib.providers.watched_provider import widget_refresh
+                if widget_refresh():
+                    log("[PLAYER-MONITOR] Widget refresh triggered (UpdateLibrary, dupa stop)")
+            except Exception as e:
+                log(f"[PLAYER-MONITOR] Widget refresh error: {e}")
+        _spawn_thread(target=_widget_refresh_later, daemon=True).start()
+
+    try:
+        from resources.lib.cloud import debrid as _debrid_post
+        _debrid_post.invalidate_playback_cache(getattr(player_instance, 'prev_debrid', ''))
+    except Exception:
+        pass
+    threading.Thread(target=_post_playback_dialogs, daemon=True).start()
+    # Playback ended: Up Next may empty normally again.
+    try:
+        from resources.lib.core.cache import set_playback_active as _spa0
+        _spa0(False)
+    except Exception:
+        pass
+
+
 def start_playback_monitor(player_instance, dialog=None):
     """Monitor thread care verifica periodic si salveaza la oprire."""
     global _player_monitor
@@ -3685,6 +4588,13 @@ def start_playback_monitor(player_instance, dialog=None):
     
     def monitor_loop():
         log("[PLAYER-MONITOR] Monitor thread started")
+
+        # Next episode info belongs to one playback (the ghost scrape in the
+        # service writes it): never reuse the previous episode's value.
+        try:
+            xbmcgui.Window(10000).clearProperty(NEXT_EP_INFO_PROP)
+        except Exception:
+            pass
 
         # While playing, Up Next must not be emptied (see cache._playback_active).
         try:
@@ -3803,56 +4713,52 @@ def start_playback_monitor(player_instance, dialog=None):
                     progress = (curr / total) * 100
                     
                     # --- START INVISIBLE AUTO SCRAPE (Declansat la 80% ca sa aiba timp sa caute) ---
+                    # Both the ghost scrape and the next-episode prep run in the
+                    # service, starting at 80%: with Skip Outro the player jumps
+                    # straight to the end of the episode, so a 90% prep had no
+                    # time to prepare the next source before the binge prompt.
                     is_ep = (player_instance.content_type in ['tv', 'episode']) and (player_instance.season is not None) and (player_instance.episode is not None)
                     if is_ep and progress >= 80:
-                        if not getattr(player_instance, 'next_episode_scraped', False):
-                            if ADDON.getSetting('auto_scrape_next_episode') != 'false':
+                        if ADDON.getSetting('auto_scrape_next_episode') != 'false':
+                            _ne_payload = None
+                            if not getattr(player_instance, 'next_episode_scraped', False):
                                 player_instance.next_episode_scraped = True
                                 log("[PLAYER-MONITOR] 80% reached. Triggering Ghost Scraper.")
-                                threading.Thread(target=_silent_scrape_next_episode, args=(player_instance,), daemon=True).start()
+                                _ne_payload = _next_episode_job_payload(player_instance)
+                                if not _submit_next_episode_job('scrape', _ne_payload):
+                                    threading.Thread(target=_silent_scrape_next_episode, args=(player_instance,), daemon=True).start()
+                            if not getattr(player_instance, 'next_prep_started', False):
+                                player_instance.next_prep_started = True
+                                log("[PLAYER-MONITOR] 80% reached. Preparing the next episode in the background.")
+                                if _ne_payload is None:
+                                    _ne_payload = _next_episode_job_payload(player_instance)
+                                if not _submit_next_episode_job('prep', _ne_payload):
+                                    threading.Thread(target=_preprepare_next_episode, args=(player_instance,),
+                                                     daemon=True, name='tmdbmovies-next-prep').start()
                     # ------------------------------------------------------------------------------
-
-                    if is_ep and progress >= 90 and not getattr(player_instance, 'next_prep_started', False):
-                        if ADDON.getSetting('auto_scrape_next_episode') != 'false':
-                            player_instance.next_prep_started = True
-                            log("[PLAYER-MONITOR] 90% reached. Preparing the next episode in the background.")
-                            threading.Thread(target=_preprepare_next_episode, args=(player_instance,),
-                                             daemon=True, name='tmdbmovies-next-prep').start()
 
                     if not player_instance.watched_marked and progress >= 90:
                         log(f"[PLAYER-MONITOR] 90% reached. Will mark on stop.")
                         player_instance.watched_marked = True
                         if not getattr(player_instance, 'next_episode_scraped', False):
-                            threading.Thread(target=_warmup_next_season, args=(player_instance,), daemon=True).start()
-                        # Full Up Next pre-render ~35s before stop (import cost dominated).
+                            if not _submit_next_episode_job('season', _next_episode_job_payload(player_instance)):
+                                threading.Thread(target=_warmup_next_season, args=(player_instance,), daemon=True).start()
+                        # Full Up Next pre-render ~35s before stop (import cost
+                        # dominated). Runs in the service: a prebuild thread in
+                        # this invocation kept the reusable invoker busy for
+                        # ~8 s around 90% (a stop in that window delayed the
+                        # list re-list). Local thread only if the service
+                        # request cannot be written.
                         if not getattr(player_instance, 'upnext_warmed', False):
                             player_instance.upnext_warmed = True
-                            def _warm_upnext_list():
-                                # Both lists (provider + TMDb) so whichever one is opened
-                                # after the film is already in cache; the visible one first.
-                                try:
-                                    from resources.lib.providers.watched_provider import _prebuild_upnext_cache
-                                    _variants = ['provider']
-                                    try:
-                                        if (ADDON.getSetting('tmdb_upnext_enabled') or 'true') != 'false':
-                                            _variants.append('tmdb')
-                                    except Exception:
-                                        _variants.append('tmdb')
-                                    try:
-                                        from resources.lib.core.list_render import get_last_upnext_variant
-                                        _vis = get_last_upnext_variant()
-                                    except Exception:
-                                        _vis = ''
-                                    if _vis in _variants:
-                                        _variants = [_vis] + [v for v in _variants if v != _vis]
-                                    for _v in _variants:
-                                        try:
-                                            _prebuild_upnext_cache('', 0.0, warm_only=False, variant=_v)
-                                        except Exception:
-                                            pass
-                                except Exception:
-                                    pass
-                            threading.Thread(target=_warm_upnext_list, daemon=True).start()
+                            _warm_ok = False
+                            try:
+                                from resources.lib.playback import post_stop_prompt as _post_stop_warm
+                                _warm_ok = bool(_post_stop_warm.submit_upnext_job(0.0, watch=False))
+                            except Exception:
+                                _warm_ok = False
+                            if not _warm_ok:
+                                threading.Thread(target=_warm_upnext_lists, daemon=True).start()
                     
                     if abs(progress - player_instance.last_progress_sent) >= player_instance.scrobble_threshold:
                         player_instance._send_trakt_scrobble('scrobble', progress, duration_seconds=total, position_seconds=curr)
@@ -4006,668 +4912,24 @@ def start_playback_monitor(player_instance, dialog=None):
         # ============================================================
 
         # SALVARE PROGRES (LOGICA NOUA)
+        # Post-stop work runs in the service, not in this invocation: Kodi's
+        # reusable invoker waits at script end for every Python thread of this
+        # interpreter, so threads left here block the next plugin call (the
+        # list re-list after stop) until they finish -> blank window, BusyDialog
+        # and Back cancels the listing (GetDirectory failed -> empty root).
         try:
-            xbmcgui.Window(10000).setProperty('tmdbmovies.binge_open', str(time.time()))
-        except:
-            pass
-        # What this stop changed (drives the safety-pass refresh).
-        try:
-            xbmcgui.Window(10000).setProperty('tmdbmovies.stop_change', 'none')
-        except Exception:
-            pass
-        try:
-            from resources.lib.providers import trakt_sync
-
-            if (player_instance.watched_marked or last_known_progress >= 90) and last_known_total >= MIN_REAL_VIDEO_SECONDS:
-                log(f"[PLAYER-MONITOR] Marking as WATCHED ({last_known_progress:.2f}%)")
-                try:
-                    xbmcgui.Window(10000).setProperty('tmdbmovies.stop_change', 'watched')
-                except Exception:
-                    pass
-                from resources.lib.providers.watched_provider import dispatch_mark_watched
-                dispatch_mark_watched(
-                    player_instance.tmdb_id, player_instance.content_type,
-                    player_instance.season, player_instance.episode,
-                    notify=True, do_refresh=False, async_tmdb=True, skip_library_hack=True,
-                    defer_cache_clear=True
-                )
-                # Background pre-render while the binge dialog is up.
-                try:
-                    import xbmcgui as _xg2
-                    _xg2.Window(10000).setProperty('tmdbmovies.upnext_rerender_pending', 'true')
-                except Exception:
-                    pass
-
-                def _prebuild_upnext_after_stop(_min_ts):
-                    try:
-                        from resources.lib.providers.watched_provider import _prebuild_upnext_cache
-                        # Mark already builds both variants; don't duplicate.
-                        _prebuild_upnext_cache('', _min_ts, allow_pending=False)
-                    except Exception:
-                        pass
-                    finally:
-                        # Signal cleared wherever pre-render ended.
-                        try:
-                            import xbmcgui as _xg3
-                            _xg3.Window(10000).clearProperty('tmdbmovies.upnext_rerender_pending')
-                        except Exception:
-                            pass
-                try:
-                    _is_movie_stop = str(getattr(player_instance, 'content_type', '') or '').lower() in ('movie', 'movies', 'film')
-                except Exception:
-                    _is_movie_stop = False
-                if _is_movie_stop:
-                    # Up Next lists episodes only: a movie mark keeps its cache
-                    # (keep_upnext), so the prebuild would wait 8s for a row stamp
-                    # that never comes and rebuild the same list (11s on a Mi Box).
-                    try:
-                        import xbmcgui as _xg_mv
-                        _xg_mv.Window(10000).clearProperty('tmdbmovies.upnext_rerender_pending')
-                    except Exception:
-                        pass
-                else:
-                    _prebuild_thread = threading.Thread(target=_prebuild_upnext_after_stop, args=(time.time() - 0.05,), daemon=True)
-                    _prebuild_thread.start()
-                # Stergem punctul de resume
-                trakt_sync.update_local_playback_progress(
-                    player_instance.tmdb_id, player_instance.content_type, 
-                    player_instance.season, player_instance.episode, 
-                    100, player_instance.title, player_instance.year
-                )
-                _stop_net_thread = threading.Thread(target=player_instance._send_trakt_scrobble, args=('stop', 100), kwargs={'duration_seconds': last_known_total, 'position_seconds': last_known_position, 'watched': True, 'watched_threshold': 0.90}, daemon=True)
-                _stop_net_thread.start()
-                
-                # BIFAM CA E ELIGIBIL PENTRU RATING LA FINAL
-                player_instance.should_prompt_rating = True
-                
-            elif watched_duration > 180 or last_known_position > 180:  # Salvam progresul daca vizionarea curenta > 3m SAU pozitia in film e deja avansata
-                # Magic offset: +1000000 separates seconds from percents.
-                exact_seconds_value = last_known_position + 1000000
-
-                try:
-                    xbmcgui.Window(10000).setProperty('tmdbmovies.stop_change', 'resume')
-                except Exception:
-                    pass
-                trakt_sync.update_local_playback_progress(
-                    player_instance.tmdb_id, player_instance.content_type, 
-                    player_instance.season, player_instance.episode, 
-                    exact_seconds_value,  # Trimitem numarul magic la DB
-                    player_instance.title, player_instance.year
-                )
-                
-                _stop_net_thread = threading.Thread(target=player_instance._send_trakt_scrobble, args=('pause', last_known_progress), kwargs={'duration_seconds': last_known_total, 'position_seconds': last_known_position}, daemon=True)
-                _stop_net_thread.start()
-                log(f"[PLAYER-MONITOR] ✓ Resume saved locally (Exact Seconds stored as {exact_seconds_value})")
-                
+            from resources.lib.playback import post_stop_prompt as _post_stop
+            _ps_payload = _post_stop.build_stop_payload(
+                player_instance, stopped_at=_stopped_at,
+                progress=last_known_progress, position=last_known_position,
+                total=last_known_total, watched_duration=watched_duration)
+            if _post_stop.submit_stop(_ps_payload):
+                log("[PLAYER-MONITOR] post-stop trimis la service")
             else:
-                # FIX RESUME: Verificam daca exista deja un resume valid (>3min) inainte de a-l sterge
-                try:
-                    from resources.lib.providers import trakt_sync
-                    conn = trakt_sync.get_connection()
-                    c = conn.cursor()
-                    c.execute("SELECT progress FROM playback_progress WHERE tmdb_id=? AND season=? AND episode=?", 
-                                 (str(player_instance.tmdb_id), player_instance.season or 0, player_instance.episode or 0))
-                    row = c.fetchone()
-                    
-                    old_resume_seconds = 0
-                    if row:
-                        val = float(row[0])
-                        if val >= 1000000:
-                            old_resume_seconds = val - 1000000
-                        elif val > 0 and val < 100 and last_known_total > 0:
-                            old_resume_seconds = (val / 100.0) * last_known_total
-                    
-                    if old_resume_seconds > 180:
-                        # Pastram resume-ul vechi valid - nu-l stergem!
-                        log(f"[PLAYER-MONITOR] Watched <3min, dar exista resume vechi valid ({int(old_resume_seconds)}s). Il PASTRAM!")
-                        old_pct = (old_resume_seconds / last_known_total * 100) if last_known_total > 0 else 0
-                        _stop_net_thread = threading.Thread(target=player_instance._send_trakt_scrobble, args=('pause', old_pct), kwargs={'duration_seconds': last_known_total, 'position_seconds': old_resume_seconds}, daemon=True)
-                        _stop_net_thread.start()
-                    else:
-                        # Nu exista resume valid sau era si el sub 3 min -> stergem tot
-                        log(f"[PLAYER-MONITOR] Watched <3min and near start ({int(watched_duration)}s). Deleting ghost session.")
-                        _stop_net_thread = threading.Thread(target=player_instance._send_trakt_scrobble, args=('stop', 0), kwargs={'watched': False}, daemon=True)
-                        _stop_net_thread.start()
-                        if row:
-                            # Resume deleted: circle disappears, list must re-render.
-                            try:
-                                xbmcgui.Window(10000).setProperty('tmdbmovies.stop_change', 'resume')
-                            except Exception:
-                                pass
-                        conn.execute("DELETE FROM playback_progress WHERE tmdb_id=? AND season=? AND episode=?", 
-                                     (str(player_instance.tmdb_id), player_instance.season or 0, player_instance.episode or 0))
-                        if player_instance.content_type == 'movie':
-                            conn.execute("DELETE FROM playback_progress WHERE tmdb_id=? AND media_type='movie'", (str(player_instance.tmdb_id),))
-                    
-                    conn.commit()
-                    conn.close()
-                except Exception as e:
-                    log(f"[PLAYER-MONITOR] Error procesare resume scurt: {e}")
-                
-        except Exception as e:
-            log(f"[PLAYER-MONITOR] Error saving progress: {e}", xbmc.LOGERROR)
-        
-        # REFRESH CONTAINER
-        
-        # Post-playback dialogs + refresh (separate thread).
-        def _post_playback_dialogs():
-            log("[PLAYER-MONITOR] post-playback thread started")
-            # Kodi is closing: do not sit in sleeps while it waits for this script
-            if kodi_abort_requested():
-                return
-
-            class _NoStart(object):
-                """Stands in for a thread that must not run any more."""
-                def start(self):
-                    return None
-                def join(self, timeout=None):
-                    return None
-                def is_alive(self):
-                    return False
-
-            def _spawn_thread(*args, **kwargs):
-                """A thread that does not even start when Kodi is closing."""
-                if kodi_abort_requested():
-                    return _NoStart()
-                kwargs["daemon"] = True
-                return threading.Thread(*args, **kwargs)
-            def _nap(milliseconds):
-                """Sleep that gives up at once when Kodi is closing."""
-                if kodi_abort_requested():
-                    return False
-                xbmc.sleep(milliseconds)
-                return not kodi_abort_requested()
-            # List refresh is ours until the safety pass (single refresh after build).
-            try:
-                xbmcgui.Window(10000).setProperty('tmdbmovies.stop_refresh_pending', str(time.time()))
-            except Exception:
-                pass
-            is_ep = (player_instance.content_type in ['tv', 'episode']) and (player_instance.season is not None) and (player_instance.episode is not None)
-
-            # Post-stop prompts are shown by the service, not this invocation.
-            _binge_payload = None
-            if (is_ep and getattr(player_instance, 'next_ep_info', None)
-                    and ADDON.getSetting('auto_scrape_next_episode') != 'false'
-                    and (player_instance.watched_marked or last_known_progress >= 90)):
-                _binge_payload = {
-                    'n_info': dict(player_instance.next_ep_info),
-                    'tmdb_id': player_instance.tmdb_id,
-                    'prev': {
-                        'quality': getattr(player_instance, 'prev_quality', ''),
-                        'group': getattr(player_instance, 'prev_group', ''),
-                        'is_sdr': getattr(player_instance, 'prev_is_sdr', True),
-                        'debrid': getattr(player_instance, 'prev_debrid', ''),
-                        'provider': getattr(player_instance, 'prev_provider', ''),
-                        'codec': getattr(player_instance, 'prev_codec', ''),
-                        'source': getattr(player_instance, 'prev_source', ''),
-                        'ctx': getattr(player_instance, 'prev_ctx', None) or {},
-                    },
-                }
-            _rating_payload = None
-            if getattr(player_instance, 'should_prompt_rating', False):
-                try:
-                    if ((player_instance.content_type == 'movie'
-                         and ADDON.getSetting('trakt_rate_movies') == 'true')
-                            or (is_ep and ADDON.getSetting('trakt_rate_episodes') == 'true')):
-                        _rating_payload = {
-                            'tmdb_id': player_instance.tmdb_id,
-                            'content_type': player_instance.content_type,
-                            'season': player_instance.season,
-                            'episode': player_instance.episode,
-                            'title': player_instance.title,
-                        }
-                except Exception:
-                    _rating_payload = None
-            _prompt_sent = False
-            if _binge_payload or _rating_payload:
-                try:
-                    from resources.lib.playback.post_stop_prompt import submit as _submit_prompt
-                    _prompt_sent = _submit_prompt(binge=_binge_payload, rating=_rating_payload)
-                except Exception as _prompt_error:
-                    log(f"[PLAYER-MONITOR] Prompt spre service eroare: {_prompt_error}")
-            # binge_open guard: service prompt clears it; clear here if unsent.
-            if not _prompt_sent:
-                try:
-                    xbmcgui.Window(10000).clearProperty('tmdbmovies.binge_open')
-                except Exception:
-                    pass
-            # Classic: the binge dialog owns the list refresh - it opens first,
-            # and the safety pass refreshes the list after it closes.
-            try:
-                _w_prompt = xbmcgui.Window(10000)
-                _w_prompt.clearProperty('tmdbmovies.prompt_owns_refresh')
-                _w_prompt.clearProperty('tmdbmovies.binge_choice')
-                if _prompt_sent and _binge_payload:
-                    try:
-                        from resources.lib.tvui import alive as _tv_alive_now
-                        _tv_prompt = _tv_alive_now()
-                    except Exception:
-                        _tv_prompt = False
-                    if not _tv_prompt:
-                        _w_prompt.setProperty('tmdbmovies.prompt_owns_refresh', '1')
-            except Exception:
-                pass
-
-            if (player_instance.watched_marked or last_known_progress >= 90) and last_known_total >= MIN_REAL_VIDEO_SECONDS:
-                try:
-                    from resources.lib.providers.trakt_sync import update_kodi_library_watchstatus as _update_lib_watch
-                    _lib_title = player_instance.title
-                    if player_instance.season is not None and player_instance.episode is not None:
-                        _lib_title = f"{_lib_title} - S{int(player_instance.season):02d}E{int(player_instance.episode):02d}"
-                    _spawn_thread(target=_update_lib_watch, args=(player_instance.content_type, 'mark_as_watched', _lib_title, player_instance.tmdb_id, player_instance.season, player_instance.episode), daemon=True).start()
-                except:
-                    pass
-            # No GUI queries here (they can stall 5s during window re-init).
-            _fs_started = time.time()
-            time.sleep(0.2)
-            log("[PLAYER-MONITOR] post-playback settle %.1fs"
-                % (time.time() - _fs_started))
-            # No refresh here (media window re-init crash risk); safety pass only.
-            log("[PLAYER-MONITOR] Container refresh amanat (fereastra media se initializeaza) - preia safety pass")
-            # Safety net (3s): the only post-stop list refresh, fully guarded.
-            _folder_at_stop = ''
-            try:
-                _folder_at_stop = xbmc.getInfoLabel('Container.FolderPath') or ''
-            except Exception:
-                _folder_at_stop = ''
-
-            # Single stop budget shared by all waits below.
-            _budget_end = _stopped_at + POST_STOP_BUDGET
-
-            def _left(cap):
-                return max(0.0, min(cap, _budget_end - time.time()))
-
-            def _safety_refresh():
-                nonlocal _budget_end
-                try:
-                    try:
-                        from resources.lib.tvui import alive as _tv_alive
-                        if _tv_alive():
-                            log("[PLAYER-MONITOR] Safety refresh sarit (TV interface)")
-                            return
-                    except Exception:
-                        pass
-                    # Classic with a post-stop prompt: the dialog opens first and
-                    # this pass refreshes the list only after it closes. If the
-                    # user picked the next episode, skip the refresh - the next
-                    # stop brings its own pass.
-                    _prompt_first = False
-                    try:
-                        _prompt_first = (xbmcgui.Window(10000).getProperty(
-                            'tmdbmovies.prompt_owns_refresh') == '1')
-                    except Exception:
-                        _prompt_first = False
-                    if _prompt_first:
-                        _prompt_seen = False
-                        _seen_end = time.time() + 3.0
-                        while time.time() < _seen_end:
-                            if kodi_abort_requested():
-                                return
-                            try:
-                                if xbmcgui.Window(10000).getProperty(
-                                        'tmdbmovies.post_stop_prompt_open'):
-                                    _prompt_seen = True
-                                    break
-                            except Exception:
-                                break
-                            _nap(100)
-                        if not _prompt_seen:
-                            log("[PLAYER-MONITOR] Safety pass: promptul nu a pornit - refresh normal")
-                            _prompt_first = False
-                    if _prompt_first:
-                        _closed_end = time.time() + 150.0
-                        while time.time() < _closed_end:
-                            if kodi_abort_requested():
-                                return
-                            try:
-                                if not xbmcgui.Window(10000).getProperty(
-                                        'tmdbmovies.post_stop_prompt_open'):
-                                    break
-                            except Exception:
-                                break
-                            _nap(200)
-                        try:
-                            _choice = (xbmcgui.Window(10000).getProperty(
-                                'tmdbmovies.binge_choice') or '').strip()
-                        except Exception:
-                            _choice = ''
-                        if _choice:
-                            log("[PLAYER-MONITOR] Safety refresh sarit (episod urmator ales: %s)"
-                                % _choice)
-                            return
-                        log("[PLAYER-MONITOR] Safety pass: dialog inchis fara episod - refresh lista")
-                        _budget_end = time.time() + POST_STOP_BUDGET
-                    # Budget counted from the stop; keep at least 1s settle.
-                    _elapsed = max(0.0, time.time() - _stopped_at)
-                    if _prompt_first:
-                        # Dialog already sat over the re-initialized window.
-                        _wait_budget = _left(0.3)
-                    else:
-                        _wait_budget = _left(max(1.0, 3.0 - _elapsed))
-                    _settle_end = time.time() + _wait_budget
-                    while time.time() < _settle_end:
-                        if kodi_abort_requested():
-                            return
-                        _nap(250)
-                    # Wait out the pre-render build; refresh during it shows old cache.
-                    _pb_end = time.time() + _left(POST_STOP_WAIT)
-                    while time.time() < _pb_end:
-                        try:
-                            if xbmcgui.Window(10000).getProperty('tmdbmovies.prebuild_busy') != 'true':
-                                break
-                        except Exception:
-                            break
-                        if kodi_abort_requested():
-                            return
-                        _nap(250)
-                    # PluginName iese gol cit se re-initializeaza fereastra dupa stop (00:42:41) - reincercam in buget.
-                    _label_end = time.time() + _left(1.5)
-                    while True:
-                        try:
-                            _plugin_now = (xbmc.getInfoLabel('Container.PluginName') or '').lower()
-                        except Exception:
-                            return
-                        if _plugin_now or time.time() >= _label_end:
-                            break
-                        if kodi_abort_requested():
-                            return
-                        _nap(250)
-                    if 'tmdbmovies' not in _plugin_now:
-                        log("[PLAYER-MONITOR] Safety refresh sarit (container: %s)" % (_plugin_now or 'gol'))
-                        return
-                    try:
-                        # New playback already started: skip refresh now.
-                        if xbmc.getCondVisibility('Window.IsActive(fullscreenvideo)'):
-                            log("[PLAYER-MONITOR] Safety refresh sarit (player activ)")
-                            return
-                    except Exception:
-                        return
-                    if _folder_at_stop:
-                        try:
-                            if (xbmc.getInfoLabel('Container.FolderPath') or '') != _folder_at_stop:
-                                log("[PLAYER-MONITOR] Safety refresh sarit (alta lista)")
-                                return
-                        except Exception:
-                            return
-                    # Own stamp (the shared one is written by dropped mark refreshes).
-                    try:
-                        _s = float(xbmcgui.Window(10000).getProperty('tmdbmovies.last_stop_refresh') or 0)
-                    except Exception:
-                        _s = 0.0
-                    if time.time() - _s < 5.0:
-                        log("[PLAYER-MONITOR] Safety refresh sarit (refresh recent)")
-                        return
-                    # Only post-stop refresh; waits out modal dialogs within budget.
-                    _dlg_end = time.time() + _left(POST_STOP_WAIT)
-                    while time.time() < _dlg_end:
-                        try:
-                            if not xbmc.getCondVisibility('System.HasModalDialog'):
-                                break
-                        except Exception:
-                            break
-                        if kodi_abort_requested():
-                            return
-                        _nap(500)
-                    try:
-                        if xbmc.getCondVisibility('System.HasModalDialog'):
-                            log("[PLAYER-MONITOR] Safety refresh amanat (dialog modal deschis)")
-                            return
-                    except Exception:
-                        pass
-                    # Wait for the post-mark pre-render within the stop budget.
-                    try:
-                        from resources.lib.core.cache import upnext_stale_since as _read_stale, \
-                            upnext_built_for as _built_for
-                    except Exception:
-                        _read_stale = None
-                        _built_for = None
-                    try:
-                        _stale_target = _read_stale() if _read_stale else 0.0
-                    except Exception:
-                        _stale_target = 0.0
-
-                    # 0.5s tolerance: mark-chain stamps land ms apart, inverted.
-                    _stale_ok = max(0.0, _stale_target - 0.5) if _stale_target > 0 else 0.0
-
-                    def _visible_variant():
-                        """Varianta Up Next de pe ecran: (varianta, sursa).
-
-                        Ordinea surselor: calea CAPTURATA la stop (cea mai buna
-                        dovada - a fost citita dupa ce fereastra media s-a
-                        inchis, deci e exact lista in care userul se intoarce),
-                        calea LIVE (poate lipsi cit Kodi re-initializeaza
-                        containerul), amintirea ultimei randari reale.
-
-                        Tokenii de folder vin din list_render
-                        (upnext_variant_from_path): acolo sint toate modurile,
-                        inclusiv mdblist_upnext / simkl_upnext / punchplay_upnext,
-                        pe care vechea verificare (doar 'mode=tmdb_up_next' si
-                        'mode=next_episodes') nu le stia. De aici a pornit
-                        bugul de la 19:34: varianta cadea pe amintire (otravita de
-                        un build de fundal) si pass-ul randa cache-ul vechi.
-                        """
-                        try:
-                            from resources.lib.core.list_render import upnext_variant_from_path as _from_path
-                        except Exception:
-                            _from_path = None
-                        if _from_path:
-                            try:
-                                _v = _from_path(_folder_at_stop)
-                                if _v:
-                                    return _v, 'calea de la stop'
-                            except Exception:
-                                pass
-                            try:
-                                _v = _from_path(xbmc.getInfoLabel('Container.FolderPath') or '')
-                                if _v:
-                                    return _v, 'calea live'
-                            except Exception:
-                                pass
-                        try:
-                            _vw = (xbmcgui.Window(10000).getProperty(
-                                'tmdbmovies.upnext_view') or '').strip()
-                            if _vw in ('tmdb', 'provider'):
-                                return _vw, 'amintirea ultimei randari'
-                        except Exception:
-                            pass
-                        return '', 'nerezolvata'
-
-                    # Captured once (re-resolving per poll caused variant mixups).
-                    _vv, _vv_src = _visible_variant()
-                    log(f"[PLAYER-MONITOR] Safety pass: varianta vizibila "
-                        f"'{_vv or '?'}' ({_vv_src}), tinta={_stale_target:.2f}, "
-                        f"asteptare={_wait_budget:.1f}s dupa {_elapsed:.1f}s de la stop")
-
-                    # Nothing changed at stop: skip the (crash-prone) free refresh.
-                    if _stale_target <= 0:
-                        try:
-                            _chg = (xbmcgui.Window(10000).getProperty(
-                                'tmdbmovies.stop_change') or '').lower()
-                        except Exception:
-                            _chg = ''
-                        if _chg == 'none':
-                            log("[PLAYER-MONITOR] Safety refresh sarit "
-                                "(nimic modificat la stop)")
-                            return
-
-                    def _upnext_built_now():
-                        try:
-                            return _built_for(_vv) if _built_for else 0.0
-                        except Exception:
-                            return 0.0
-
-                    # Gate on the visible variant's build stamp, not the pending flag.
-                    _pend_end = time.time() + _left(POST_STOP_WAIT)
-                    while time.time() < _pend_end:
-                        if _stale_target <= 0:
-                            # Nothing marked: resume/tick refresh below still runs.
-                            break
-                        if _upnext_built_now() >= _stale_ok:
-                            break
-                        if kodi_abort_requested():
-                            return
-                        _nap(250)
-                    else:
-                        # Cap reached; a just-finished build still refreshes.
-                        if _upnext_built_now() >= _stale_ok:
-                            pass
-                        else:
-                            # Never render old cache; the late build re-renders itself.
-                            try:
-                                log(f"[PLAYER-MONITOR] Safety refresh amanat (varianta vizibila "
-                                    f"inca nescrisa: '{_vv or '?'}' stamp="
-                                    f"{_upnext_built_now():.2f}, prag={_stale_ok:.2f}, "
-                                    f"tinta={_stale_target:.2f})")
-                            except Exception:
-                                log("[PLAYER-MONITOR] Safety refresh amanat "
-                                    "(varianta vizibila inca nescrisa)")
-                            return
-                    _upd_end = time.time() + _left(2.0)
-                    while time.time() < _upd_end:
-                        try:
-                            if not xbmc.getCondVisibility('Container.IsUpdating'):
-                                break
-                        except Exception:
-                            return
-                        if kodi_abort_requested():
-                            return
-                        _nap(100)
-                    else:
-                        log("[PLAYER-MONITOR] Safety refresh amanat (container tot se actualizeaza)")
-                        return
-                    def _still_in_same_list():
-                        """Suntem inca in lista de la stop?
-
-                        Garda de la intrarea in pass se face o singura data,
-                        iar intre ea si refresh pot trece citiva secunde de
-                        asteptari (dialog modal, build, Container.IsUpdating,
-                        asezare). Un Back in acel interval schimba containerul,
-                        iar Container.Refresh aruncat atunci navigheaza peste ce
-                        face userul - de acolo iesirea din addon. Re-verificam
-                        imediat inainte de builtin, citirea e ieftina.
-                        """
-                        try:
-                            _pl = (xbmc.getInfoLabel('Container.PluginName') or '').lower()
-                            if 'tmdbmovies' not in _pl:
-                                return False
-                            if _folder_at_stop:
-                                return ((xbmc.getInfoLabel('Container.FolderPath') or '')
-                                        == _folder_at_stop)
-                            return True
-                        except Exception:
-                            return False
-
-                    def _drop_stale_marker_if_fresh():
-                        """Un build a scris lista dupa marcaj -> markerul nu mai apara nimic.
-
-                        Il stingem si cind renuntam la refresh (userul a iesit din
-                        lista), altfel urmatoarea randare ar servi cache-ul vechi
-                        pina la carpe-ul de 30s din tmdb_api.
-                        """
-                        try:
-                            if _stale_target > 0 and _upnext_built_now() >= _stale_ok:
-                                xbmcgui.Window(10000).clearProperty('tmdbmovies.upnext_stale_since')
-                        except Exception:
-                            pass
-
-                    # Settle 0.8s after build, rechecking the list each step.
-                    _settle_end = time.time() + _left(0.8)
-                    while time.time() < _settle_end:
-                        if kodi_abort_requested():
-                            return
-                        _nap(200)
-                    # One list check after settling (each call can stall seconds).
-                    if not _still_in_same_list():
-                        _drop_stale_marker_if_fresh()
-                        log("[PLAYER-MONITOR] Safety refresh sarit (alta lista)")
-                        return
-                    # Keep pending unless a post-mark build wrote the cache.
-                    _drop_stale_marker_if_fresh()
-                    # Last check same-frame as the builtin (user may have left).
-                    if not _still_in_same_list():
-                        log("[PLAYER-MONITOR] Safety refresh sarit (alta lista)")
-                        return
-                    xbmc.executebuiltin('Container.Refresh')
-                    try:
-                        xbmcgui.Window(10000).setProperty('tmdbmovies.last_stop_refresh', str(time.time()))
-                    except Exception:
-                        pass
-                    log("[PLAYER-MONITOR] Container refreshed (dupa stop, fereastra asezata)")
-                except Exception:
-                    pass
-                finally:
-                    try:
-                        _w_end = xbmcgui.Window(10000)
-                        _w_end.clearProperty('tmdbmovies.stop_refresh_pending')
-                        _w_end.clearProperty('tmdbmovies.prompt_owns_refresh')
-                        _w_end.clearProperty('tmdbmovies.binge_choice')
-                    except Exception:
-                        pass
-            _spawn_thread(target=_safety_refresh, daemon=True).start()
-            # Skin widgets refresh via UpdateLibrary, after the container update.
-            def _widget_refresh_later():
-                try:
-                    # Modern skins only (widget reload needs library update).
-                    try:
-                        from resources.lib.providers.watched_provider import widget_refresh_enabled as _wr_on
-                        if not _wr_on():
-                            return
-                    except Exception:
-                        pass
-                    _widget_end = time.time() + _left(3.0)
-                    while time.time() < _widget_end:
-                        if kodi_abort_requested():
-                            return
-                        _nap(250)
-                    try:
-                        if xbmc.getCondVisibility('Window.IsActive(fullscreenvideo)'):
-                            return
-                        if xbmc.getCondVisibility('System.HasModalDialog'):
-                            log("[PLAYER-MONITOR] Widget refresh amanat (dialog modal deschis)")
-                            return
-                    except Exception:
-                        return
-                    _upd_end = time.time() + _left(3.0)
-                    while time.time() < _upd_end:
-                        if kodi_abort_requested():
-                            return
-                        try:
-                            if not xbmc.getCondVisibility('Container.IsUpdating'):
-                                break
-                        except Exception:
-                            return
-                        _nap(100)
-                    else:
-                        return
-                    try:
-                        _stamp = float(xbmcgui.Window(10000).getProperty('tmdbmovies.last_widget_refresh') or 0)
-                    except Exception:
-                        _stamp = 0.0
-                    if time.time() - _stamp < 20.0:
-                        return
-                    try:
-                        xbmcgui.Window(10000).setProperty('tmdbmovies.last_widget_refresh', str(time.time()))
-                    except Exception:
-                        pass
-                    from resources.lib.providers.watched_provider import widget_refresh
-                    if widget_refresh():
-                        log("[PLAYER-MONITOR] Widget refresh triggered (UpdateLibrary, dupa stop)")
-                except Exception as e:
-                    log(f"[PLAYER-MONITOR] Widget refresh error: {e}")
-            _spawn_thread(target=_widget_refresh_later, daemon=True).start()
-        
-        try:
-            from resources.lib.cloud import debrid as _debrid_post
-            _debrid_post.invalidate_playback_cache(getattr(player_instance, 'prev_debrid', ''))
-        except Exception:
-            pass
-        threading.Thread(target=_post_playback_dialogs, daemon=True).start()
-        # Playback ended: Up Next may empty normally again.
-        try:
-            from resources.lib.core.cache import set_playback_active as _spa0
-            _spa0(False)
-        except Exception:
-            pass
+                log("[PLAYER-MONITOR] post-stop submit esuat - rulez local")
+                run_post_stop(_ps_payload)
+        except Exception as _ps_error:
+            log(f"[PLAYER-MONITOR] post-stop handoff error: {_ps_error}")
         log("[PLAYER-MONITOR] Monitor thread finished")
     
     def _monitor_entry():
@@ -4807,6 +5069,9 @@ def play_with_rollover(*args, **kwargs):
     finally:
         # Loading dialog spans all attempts; watchdog closes it.
         _loading_dialog['done'] = True
+        # The "Testing source..." bar must never outlive the attempt loop
+        # (viewer cancel / stale attempt / error return before playback).
+        _close_progress_bg()
 
 
 def _play_with_rollover_inner(streams, start_index, tmdb_id, c_type, season, episode, info_tag, unique_ids, art, properties, resume_time=0, from_resolve=False, resolve_only=False, native_resume_mode=False, seek_override=None):
@@ -5047,7 +5312,7 @@ def _play_with_rollover_inner(streams, start_index, tmdb_id, c_type, season, epi
                 if (is_aio and str(stream.get('provider_id', '')) != 'easynews_direct'
                         and ADDON.getSetting('aio_verify_links') == 'true'):
                     if p_dialog is None:
-                        p_dialog = xbmcgui.DialogProgressBG()
+                        p_dialog = _track_progress_bg(xbmcgui.DialogProgressBG())
                         p_dialog.create("[B][COLOR FF00CED1]TMDb [COLOR FFCCCCFF]Movies[/COLOR][/B]", "Testing source...")
                     counter_str = f"[B][COLOR yellow]{i+1}[/COLOR][COLOR gray]/[/COLOR][COLOR FF6AFB92]{total_streams}[/COLOR][/B]"
                     display_name = clean_text(stream.get('name', 'Unknown')).replace('\n', ' ')[:50]
@@ -5236,7 +5501,7 @@ def _play_with_rollover_inner(streams, start_index, tmdb_id, c_type, season, epi
             
             # Show progress dialog for ALL sources (AIO/Stremio included)
             if p_dialog is None:
-                p_dialog = xbmcgui.DialogProgressBG()
+                p_dialog = _track_progress_bg(xbmcgui.DialogProgressBG())
                 p_dialog.create("[B][COLOR FF00CED1]TMDb [COLOR FFCCCCFF]Movies[/COLOR][/B]", "Testing source...")
                 
             counter_str = f"[B][COLOR yellow]{i+1}[/COLOR][COLOR gray]/[/COLOR][COLOR FF6AFB92]{total_streams}[/COLOR][/B]"
@@ -5625,14 +5890,12 @@ def _play_with_rollover_inner(streams, start_index, tmdb_id, c_type, season, epi
             # TMDb Helper: doar resolve prin setResolvedUrl, fara player.play()
             xbmcplugin.setResolvedUrl(_current_handle(), True, li)
             if p_dialog:
-                try: p_dialog.close()
-                except: pass
+                _close_progress_bg(p_dialog)
                 p_dialog = None
         elif native_resume_mode:
             # Native Resume: seek from local DB; never player.play() here.
             if p_dialog:
-                try: p_dialog.close()
-                except: pass
+                _close_progress_bg(p_dialog)
                 p_dialog = None
             xbmcplugin.setResolvedUrl(_current_handle(), True, li)
             start_playback_monitor(player, dialog=None)
@@ -5642,8 +5905,7 @@ def _play_with_rollover_inner(streams, start_index, tmdb_id, c_type, season, epi
         else:
             # Un singur PlayFile: player.play separat ar deschide inca o sesiune si codecul o data.
             if p_dialog:
-                try: p_dialog.close()
-                except: pass
+                _close_progress_bg(p_dialog)
                 p_dialog = None
             li.setPath(valid_url)
             _play_handle = _current_handle()
@@ -5662,7 +5924,7 @@ def _play_with_rollover_inner(streams, start_index, tmdb_id, c_type, season, epi
         
     else:
         if p_dialog:
-            p_dialog.close()
+            _close_progress_bg(p_dialog)
             p_dialog = None
         log(f"[PLAYER] FAIL - No valid source din {total_streams}")
         if total_streams == 1 and streams and streams[0].get('_continue_pack'):

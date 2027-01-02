@@ -570,10 +570,10 @@ def mark_as_watched_internal(tmdb_id, content_type, season=None, episode=None, n
     title_val = 'Unknown'
     try:
         if content_type == 'movie':
-            details = tmdb_api.get_tmdb_item_details(tid, 'movie') or {}
+            details = tmdb_api.get_mark_details(tid, 'movie')
             title_val = details.get('title', 'Unknown Movie')
         elif content_type in ('tv', 'episode', 'show', 'season'):
-            show_details = tmdb_api.get_tmdb_item_details(tid, 'tv') or {}
+            show_details = tmdb_api.get_mark_details(tid, 'tv')
             show_name = show_details.get('name', 'Unknown Show')
             if season is not None and episode is not None:
                 title_val = f'{show_name} - S{int(season):02d}E{int(episode):02d}'

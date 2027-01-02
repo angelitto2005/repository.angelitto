@@ -180,6 +180,94 @@ def _notify(message, duration=3500):
         pass
 
 
+def _notify_playing(message, duration=3500):
+    """End-of-sync toast only while the film is still playing.
+
+    The background sync can finish after the user stopped the player; a toast
+    about a sync for a video that is no longer on screen is just noise.
+    """
+    try:
+        if not xbmc.Player().isPlaying():
+            return
+    except Exception:
+        return
+    _notify(message, duration)
+
+
+_alive_miss = {'at': 0.0}
+ALIVE_GRACE_SECONDS = 0.6
+
+
+def _mask_link(link):
+    """URL without credentials, for the log."""
+    text = str(link or '')
+    if '@' in text.split('|', 1)[0]:
+        head, tail = text.split('@', 1)
+        scheme = head.split('://', 1)[0] + '://' if '://' in head else ''
+        text = scheme + '***@' + tail
+    return text[:120]
+
+
+def _playback_alive(raw_link, grace=False):
+    """True while the player is still on the same file (auto sync runs for it).
+
+    Kodi can report "not playing" or an unexpected playing file for a few ms
+    while it switches the subtitle stream (setSubtitles) - exactly when the
+    sync starts right after the subtitle is applied. So a negative answer is
+    only trusted when it persists for ALIVE_GRACE_SECONDS (grace=True, the
+    abort checks inside a running alignment); the start checks stay strict.
+    """
+    try:
+        player = xbmc.Player()
+        cur = ''
+        try:
+            cur = str(player.getPlayingFile() or '')
+        except Exception:
+            cur = ''
+        playing = False
+        try:
+            playing = bool(player.isPlaying())
+        except Exception:
+            playing = False
+        base = str(raw_link or '').split('|', 1)[0]
+        cur_base = cur.split('|', 1)[0]
+        alive = False
+        if base and cur_base:
+            alive = (cur_base == base)
+            if not alive:
+                # VFS links: same token is enough (the URL text may differ slightly).
+                try:
+                    token = mkv_live.link_token(raw_link) if mkv_live is not None else ''
+                except Exception:
+                    token = ''
+                alive = bool(token and token in cur)
+        elif not base:
+            alive = playing
+        else:
+            # File could not be read (player switching subtitle stream or stopped):
+            # isPlaying decides.
+            alive = playing
+        if alive:
+            _alive_miss['at'] = 0.0
+            return True
+        if not grace:
+            return False
+        now = time.time()
+        if not _alive_miss['at']:
+            _alive_miss['at'] = now
+            return True
+        if now - _alive_miss['at'] < ALIVE_GRACE_SECONDS:
+            return True
+        try:
+            xbmc.log('### [service.subtitles.subsro] - [AUTO_SYNC] playback gone: playing=%s cur=%s want=%s'
+                     % (playing, _mask_link(cur), _mask_link(raw_link)), xbmc.LOGINFO)
+        except Exception:
+            pass
+        return False
+    except Exception:
+        return False
+
+
 def _log(log_fn, message):
     try:
         log_fn(__name__, "[AUTO_SYNC] %s" % message)
@@ -629,16 +717,32 @@ def _best_log(result):
             return ''
         score = float(result.get('best_score') or 0.0)
         if score > 0:
-            return ' best=%.3f@%+.0fms' % (score, float(result.get('best_shift_ms') or 0.0))
+            out = ' best=%.3f@%+.0fms' % (score, float(result.get('best_shift_ms') or 0.0))
+            reason = result.get('reason') or ''
+            if reason:
+                out += ' reason=%s' % reason
+            try:
+                out += ' oT=%.2f oR=%.2f sA=%.2f mT=%.2f med=%.0fms refCues=%s' % (
+                    float(result.get('best_overlap_target')),
+                    float(result.get('best_overlap_reference')),
+                    float(result.get('best_start_agree_target')),
+                    float(result.get('best_matched_target')),
+                    float(result.get('best_median_residual_ms')),
+                    result.get('best_reference_cues') or '?')
+            except (TypeError, ValueError):
+                pass
+            return out
     except Exception:
         pass
     return ''
 
 
-def _cross_srt(path, raw_link, exclude_lang, log_fn):
+def _cross_srt(path, raw_link, exclude_lang, log_fn, abort_fn=None):
     mode = _alt_mode()
     if mode == 'off':
         return 'alt_off'
+    if abort_fn is not None and abort_fn():
+        return 'aborted'
     target_text = _read_text(path)
     if not target_text or '-->' not in target_text:
         return 'invalid'
@@ -653,12 +757,16 @@ def _cross_srt(path, raw_link, exclude_lang, log_fn):
     _log(log_fn, 'alternative SRT: %d candidate(s), mode=%s' % (len(candidates), mode))
     told_trying = False
     for candidate in candidates[:4]:
+        if abort_fn is not None and abort_fn():
+            return 'aborted'
         if not told_trying:
             told_trying = True
-            _notify('Auto Sync: no embedded SRT. Trying another SRT...', 3500)
+            _notify_playing('Auto Sync: no embedded SRT. Trying another SRT...', 3500)
         ref_text = _download_ref(candidate['url'])
         if not ref_text or '-->' not in ref_text:
             continue
+        if abort_fn is not None and abort_fn():
+            return 'aborted'
         try:
             ref_cues = subtitle_sync.parse_srt(ref_text)
         except Exception:
@@ -670,7 +778,8 @@ def _cross_srt(path, raw_link, exclude_lang, log_fn):
             continue
         try:
             result = subtitle_sync.sync_srt(
-                target_text, ref_text, tolerance_ms=_tolerance_ms(), strict=True)
+                target_text, ref_text, tolerance_ms=_tolerance_ms(), strict=True,
+                abort_fn=abort_fn)
         except Exception as exc:
             _log(log_fn, 'alternative SRT align error: %s' % exc)
             continue
@@ -678,6 +787,8 @@ def _cross_srt(path, raw_link, exclude_lang, log_fn):
             candidate['lang'], len(ref_cues), result.get('status'),
             float(result.get('scale', 1.0)), float(result.get('shift_ms', 0.0)),
             float(result.get('score', 0.0)), _variable_log(result)))
+        if result.get('status') == 'aborted':
+            return 'aborted'
         if result.get('status') == 'synced':
             try:
                 _write_text(path, result.get('srt') or target_text)
@@ -691,18 +802,34 @@ def _cross_srt(path, raw_link, exclude_lang, log_fn):
                        % candidate['lang'].upper())
             if detail_color:
                 message += ' (%s)' % detail_color
-            _notify(message, 3500)
+            _notify_playing(message, 3500)
             _log(log_fn, 'applied from %s SRT %s' % (candidate['lang'], detail))
             return 'synced_from_srt'
         if result.get('status') == 'not_needed':
-            _notify('Auto Sync: timing matches [B][COLOR orange]%s[/COLOR][/B] SRT'
-                    % candidate['lang'].upper(), 2500)
+            _notify_playing('Auto Sync: timing matches [B][COLOR orange]%s[/COLOR][/B] SRT'
+                            % candidate['lang'].upper(), 2500)
             return 'not_needed_from_srt'
-    _notify('Auto Sync: no confident match. Original timing kept.', 3500)
+    if abort_fn is not None and abort_fn():
+        return 'aborted'
+    _notify_playing('Auto Sync: no confident match. Original timing kept.', 3500)
     return 'no_fit'
 
 
 # ── embedded subtitle sync ─────────────────────────────────────────
+def _is_sdh_name(name):
+    """SDH / hearing-impaired tracks are a weak sync reference: they split
+    dialogue into extra cues and add [SOUND] events, so the aligner's
+    consecutive-cue pairing degrades (validated: the non-SDH track of a file
+    synced from a 40-cue window where the SDH track failed, median residual
+    634 ms vs a clean fit). Deprioritize them hard, but keep them usable as a
+    last resort when they are the only embedded tracks."""
+    low = str(name or '').lower()
+    if 'hearing impaired' in low or 'hearing-impaired' in low:
+        return True
+    tokens = set(re.findall(r'[a-z0-9]+', low))
+    return bool(tokens & {'sdh', 'cc', 'ccs', 'hi', 'deaf'})
+
+
 def _track_score(track):
     name = str(track.get('name') or '').lower()
     if 'forced' in name or 'commentary' in name:
@@ -713,7 +840,7 @@ def _track_score(track):
         cues = 0
     if cues and cues < 8:
         return -1
-    score = 100000 if 'sdh' not in name else 0
+    score = 100000 if not _is_sdh_name(name) else 0
     score += min(cues, 10000)
     return score
 
@@ -744,7 +871,9 @@ def _pick_tracks(tracks, require_index=False, limit=2):
 
 
 def _embedded_http_cache_path(link, track_num):
-    return os.path.join(_cache_folder(), 'http_%s_t%s.srt' % (_link_key(link), track_num))
+    # wb = contiguous-window reference (v2): files from the even-sampled
+    # era must never be served (they break the sync fit).
+    return os.path.join(_cache_folder(), 'http_%s_t%s.wb.srt' % (_link_key(link), track_num))
 
 
 def _embedded_vfs_srt_cache_path(link, track_num):
@@ -770,17 +899,29 @@ def _embedded_vfs_json_cache_path(link, track_num):
 
 
 def _extract_http(link, track_num, log_fn):
+    # The sync fit needs CONSECUTIVE cues (the aligner pairs adjacent timing
+    # patterns; evenly spaced samples broke it - best found the right shift
+    # but scored below the threshold). Read one contiguous block around the
+    # playback position instead: full-file servers (EasyNews, AIO, debrid)
+    # answer range reads freely, so the block can be wide.
     cache = _embedded_http_cache_path(link, track_num)
     cached = _read_cache(cache)
     if cached:
-        _log(log_fn, 'HTTP cache hit for track %s' % track_num)
-        return cached
+        # Only usable when the cached block covers the current position.
+        if _cache_near_playback(cached, margin_s=600.0):
+            _log(log_fn, 'HTTP cache hit for track %s' % track_num)
+            return cached
+        _log(log_fn, 'HTTP cache ignored for track %s (window from another position)' % track_num)
     try:
-        _log(log_fn, 'track %s: reading from the video...' % track_num)
+        now_ms = _p2p_playback_ms()
+        window = (max(0, now_ms - HTTP_SYNC_BACK_MS), now_ms + HTTP_SYNC_AHEAD_MS)
+        _log(log_fn, 'track %s: reading %.0f..%.0f s (max %s cues)' % (
+            track_num, window[0] / 1000.0, window[1] / 1000.0, HTTP_SYNC_MAX_CUES))
         mkv = mkv_remote.RemoteMkv(link)
         mkv.wait_rate_limit = True
         mkv.load()
-        text = mkv.extract_track(track_num)
+        text = mkv.extract_track(track_num, time_window=window,
+                                 max_cues=HTTP_SYNC_MAX_CUES)
         _log(log_fn, 'track %s read: chars=%s, stats=%s' % (track_num, len(text or ''), mkv.last_stats))
         if text and '-->' in text:
             _write_text(cache, text)
@@ -788,6 +929,13 @@ def _extract_http(link, track_num, log_fn):
     except Exception as exc:
         _log(log_fn, 'extraction failed: %s' % exc)
     return ''
+
+
+# Contiguous reference block for the auto-sync on full-file HTTP servers
+# (EasyNews direct, AIO, debrid): wide window around the playback position.
+HTTP_SYNC_BACK_MS = 2 * 60 * 1000
+HTTP_SYNC_AHEAD_MS = 10 * 60 * 1000
+HTTP_SYNC_MAX_CUES = 250
 
 
 # An auto-sync offset needs a sample of cues, not the whole subtitle track:
@@ -891,9 +1039,141 @@ def _extract_vfs(link, track_num, log_fn, plan=None, start_cue=None, max_cues=No
     return ''
 
 
-def _embedded_sync(path, raw_link, log_fn):
+# ── windowed embedded sync on P2P (TorrServer) HTTP streams ────────
+# TorrServer assembles the file from torrent pieces: reading the whole
+# subtitle track would pull pieces across the entire file and stall playback.
+# Read only the cues near the playback position instead — those pieces are
+# already warm in TorrServer's cache, so P2P traffic does not grow.
+P2P_SYNC_BACK_MS = 60 * 1000
+# Small ahead window: every cue read forces TorrServer to fetch the torrent
+# piece holding it, so a wide window (6min) spread downloads across the file
+# and starved the player's sequential buffer (repeated buffering). 90s ahead
+# stays inside the region TorrServer preloads anyway.
+P2P_SYNC_AHEAD_MS = 90 * 1000
+P2P_SYNC_MAX_CUES = 40
+# Second chance: 40 cues over ~150 s are often too few for the strict
+# validation (median residual, start agreement) — the same file synced fine
+# from the VFS reference with many more cues. On no_fit retry once with a
+# wider window. The retry is one-shot and stays 3 min ahead of playback, so
+# TorrServer only fetches pieces the player needs soon anyway.
+P2P_RETRY_BACK_MS = 120 * 1000
+P2P_RETRY_AHEAD_MS = 180 * 1000
+P2P_RETRY_MAX_CUES = 120
+
+
+def _p2p_playback_ms():
+    try:
+        return int(max(0.0, float(xbmc.Player().getTime() or 0.0)) * 1000.0)
+    except Exception:
+        return 0
+
+
+def _embedded_sync_p2p(path, raw_link, log_fn, abort_fn=None):
+    link_http = _http_link(raw_link)
+    if not link_http:
+        return 'p2p_no_embedded'
+    target_text = _read_text(path)
+    if not target_text or '-->' not in target_text:
+        return 'invalid'
+    try:
+        mkv = mkv_remote.RemoteMkv(link_http)
+        mkv.wait_rate_limit = True
+        mkv.load()
+        tracks = [{'num': t.get('num'), 'name': t.get('name') or '',
+                   'cues': t.get('cue_count') or 0}
+                  for t in mkv.text_tracks()]
+    except Exception as exc:
+        _log(log_fn, 'P2P probe failed: %s' % exc)
+        return 'p2p_no_embedded'
+    candidates = _pick_tracks(tracks, require_index=False, limit=3)
+    if not candidates:
+        _log(log_fn, 'P2P: no readable embedded SRT track')
+        return 'p2p_no_embedded'
+    by_num = {}
+    for t in tracks:
+        try:
+            by_num[int(t.get('num') or 0)] = t
+        except Exception:
+            pass
+    _log(log_fn, 'P2P track order: %s' % ', '.join(
+        '%s "%s" (%s cues%s)' % (
+            n, (by_num.get(n) or {}).get('name') or '?',
+            (by_num.get(n) or {}).get('cues') or '?',
+            ', sdh' if _is_sdh_name((by_num.get(n) or {}).get('name')) else '')
+        for n in candidates))
+    if abort_fn is not None and abort_fn():
+        return 'aborted'
+    # First the best track with the light window; then the wide window over
+    # every candidate track — a lower-ranked embedded track can segment cues
+    # far better for the aligner than the top pick.
+    attempts = [(candidates[0], P2P_SYNC_BACK_MS, P2P_SYNC_AHEAD_MS,
+                 P2P_SYNC_MAX_CUES, '')]
+    for track in candidates:
+        attempts.append((track, P2P_RETRY_BACK_MS, P2P_RETRY_AHEAD_MS,
+                         P2P_RETRY_MAX_CUES, 'retry-wide'))
+    result = None
+    for track_num, back_ms, ahead_ms, max_cues, tag in attempts:
+        if abort_fn is not None and abort_fn():
+            return 'aborted'
+        now_ms = _p2p_playback_ms()
+        window = (max(0, now_ms - back_ms), now_ms + ahead_ms)
+        suffix = ' (%s)' % tag if tag else ''
+        _notify_playing('Auto Sync: reading subtitle from video...', 2500)
+        _log(log_fn, 'P2P track %s: window read %.0f..%.0f ms (max %s cues)%s' % (
+            track_num, window[0], window[1], max_cues, suffix))
+        try:
+            reference_text = mkv.extract_track(track_num, time_window=window,
+                                               max_cues=max_cues)
+            _log(log_fn, 'P2P track %s read: chars=%s, stats=%s' % (
+                track_num, len(reference_text or ''), mkv.last_stats))
+        except Exception as exc:
+            _log(log_fn, 'P2P track %s window read failed: %s' % (track_num, exc))
+            continue
+        if abort_fn is not None and abort_fn():
+            return 'aborted'
+        if not reference_text or '-->' not in reference_text:
+            continue
+        try:
+            result = subtitle_sync.sync_srt(target_text, reference_text,
+                                            tolerance_ms=_tolerance_ms(),
+                                            abort_fn=abort_fn)
+        except Exception as exc:
+            _log(log_fn, 'P2P align failed on track %s: %s' % (track_num, exc))
+            continue
+        _log(log_fn, 'P2P track=%s status=%s scale=%.6f shift=%.0fms score=%.3f cues=%s%s%s' % (
+            track_num, result.get('status'), float(result.get('scale', 1.0)),
+            float(result.get('shift_ms', 0.0)), float(result.get('score', 0.0)),
+            result.get('cues', 0), _variable_log(result), _best_log(result)))
+        if result.get('status') in ('synced', 'not_needed', 'aborted'):
+            break
+    if result is None:
+        # every attempt failed before reaching the aligner (read errors)
+        return 'p2p_no_embedded'
+    if result.get('status') == 'aborted':
+        return 'aborted'
+    if result.get('status') == 'synced':
+        try:
+            _write_text(path, result.get('srt') or target_text)
+        except Exception as exc:
+            _log(log_fn, 'could not write synced subtitle: %s' % exc)
+            return 'write_failed'
+        _reload_if_same(raw_link, path)
+        detail = _summary(result)
+        detail_color = _summary(result, color=True)
+        _notify_playing('Auto Sync: synced' + (' (%s)' % detail_color if detail_color else ''), 3500)
+        _log(log_fn, 'applied P2P track=%s detail=%s' % (track_num, detail))
+        return 'synced'
+    if result.get('status') == 'not_needed':
+        _notify_playing('Auto Sync: timing already matches', 2500)
+        return 'not_needed'
+    return 'p2p_no_fit'
+
+
+def _embedded_sync(path, raw_link, log_fn, abort_fn=None):
     if not path or not os.path.exists(path):
         return 'invalid'
+    if abort_fn is not None and abort_fn():
+        return 'aborted'
     target_text = _read_text(path)
     if not target_text or '-->' not in target_text:
         return 'invalid'
@@ -906,8 +1186,7 @@ def _embedded_sync(path, raw_link, log_fn):
         _log(log_fn, 'no HTTP or Usenet VFS playing link; skipped')
         return 'no_video_link'
     if link_http and _is_p2p(link_http):
-        _log(log_fn, 'P2P stream skipped (no read-ahead)')
-        return 'p2p_skipped'
+        return _embedded_sync_p2p(path, raw_link, log_fn, abort_fn=abort_fn)
 
     candidates = []
     track_source = ''
@@ -965,9 +1244,11 @@ def _embedded_sync(path, raw_link, log_fn):
 
     told_reading = False
     for track_num in candidates:
+        if abort_fn is not None and abort_fn():
+            return 'aborted'
         if not told_reading:
             told_reading = True
-            _notify('Auto Sync: reading subtitle from video...', 2500)
+            _notify_playing('Auto Sync: reading subtitle from video...', 2500)
         # VFS: first the window near playback (byte-capped); the middle window
         # only if the article size makes it cheap; otherwise let the live
         # follower collect cues from the articles the player fetches anyway.
@@ -989,6 +1270,8 @@ def _embedded_sync(path, raw_link, log_fn):
             else:
                 passes = [('live', None)]
         for label, info in passes:
+            if abort_fn is not None and abort_fn():
+                return 'aborted'
             if label == 'live':
                 _log(log_fn, 'sync window not confident; following the playback live')
                 return 'live_vfs:%d' % track_num
@@ -999,11 +1282,14 @@ def _embedded_sync(path, raw_link, log_fn):
                 reference_text = _extract_vfs(vfs_link, track_num, log_fn, plan=plan_i,
                                               start_cue=start_i, max_cues=cues_i,
                                               use_cache=(label == 'near'))
+            if abort_fn is not None and abort_fn():
+                return 'aborted'
             if not reference_text or '-->' not in reference_text:
                 continue
             try:
                 result = subtitle_sync.sync_srt(
-                    target_text, reference_text, tolerance_ms=_tolerance_ms())
+                    target_text, reference_text, tolerance_ms=_tolerance_ms(),
+                    abort_fn=abort_fn)
             except Exception as exc:
                 _log(log_fn, 'align failed on track %s: %s' % (track_num, exc))
                 continue
@@ -1011,6 +1297,8 @@ def _embedded_sync(path, raw_link, log_fn):
                 track_num, result.get('status'), float(result.get('scale', 1.0)),
                 float(result.get('shift_ms', 0.0)), float(result.get('score', 0.0)),
                 result.get('cues', 0), _variable_log(result), _best_log(result)))
+            if result.get('status') == 'aborted':
+                return 'aborted'
             if result.get('status') == 'synced':
                 try:
                     _write_text(path, result.get('srt') or target_text)
@@ -1020,17 +1308,19 @@ def _embedded_sync(path, raw_link, log_fn):
                 _reload_if_same(raw_link, path)
                 detail = _summary(result)
                 detail_color = _summary(result, color=True)
-                _notify('Auto Sync: synced' + (' (%s)' % detail_color if detail_color else ''), 3500)
+                _notify_playing('Auto Sync: synced' + (' (%s)' % detail_color if detail_color else ''), 3500)
                 _log(log_fn, 'applied track=%s detail=%s' % (track_num, detail))
                 return 'synced'
             if result.get('status') == 'not_needed':
-                _notify('Auto Sync: timing already matches', 2500)
+                _notify_playing('Auto Sync: timing already matches', 2500)
                 return 'not_needed'
             if track_source == 'vfs' and label == 'near' and len(passes) > 1:
                 _log(log_fn, 'no confident match near playback; next step: %s' % passes[1][0])
         if track_source == 'vfs':
             break
-    _notify('Auto Sync: no confident match. Original timing kept.', 3500)
+    if abort_fn is not None and abort_fn():
+        return 'aborted'
+    _notify_playing('Auto Sync: no confident match. Original timing kept.', 3500)
     return 'no_fit'
 
 
@@ -1054,7 +1344,35 @@ def _live_vfs_worker(track_num, playing_link, path, log_fn):
     plan = mkv_live.plan_info(token)
     pos_state = {'last': None}
 
+    def _still_playing():
+        try:
+            cur = ''
+            try:
+                cur = str(player.getPlayingFile() or '')
+            except Exception:
+                cur = ''
+            if token and cur:
+                # Same VFS link is playing (even if isPlaying() blips during a
+                # subtitle switch): alive.
+                return token in cur
+            if not player.isPlaying():
+                return False
+            if token:
+                return False
+            return True
+        except Exception:
+            return False
+
+    def _sync_abort():
+        # sync_srt/subtitle_sync abort_fn contract: True = give up now.
+        return not _still_playing()
+
     def limit_fn():
+        # Stop reading ahead as soon as the player stops: otherwise the side
+        # reader keeps fetching articles after stop and holds the VFS stream
+        # open (network busy for 1-2 minutes, slowing the stop-time mark).
+        if not _still_playing():
+            return 0
         pos = mkv_live.read_position(token) if token else None
         if pos is not None:
             pos_state['last'] = pos
@@ -1085,6 +1403,9 @@ def _live_vfs_worker(track_num, playing_link, path, log_fn):
             return 0.0
 
     cache_file = _embedded_vfs_json_cache_path(link, track_num)
+    if not _still_playing():
+        # Playback already stopped: do not open the side reader at all.
+        return 'aborted'
     follower = mkv_live.Follower(link, track_num, plan=plan, limit_fn=limit_fn,
                                  player_time_fn=player_time_fn, total_time_fn=total_time_fn,
                                  cache_file=cache_file)
@@ -1195,13 +1516,7 @@ def _live_vfs_worker(track_num, playing_link, path, log_fn):
         _log(log_fn, 'live track %s: following from %.0fs (cached blocks=%s, prefetch=%dMB)' % (
             track_num, start_sec, seeded, int((plan.get('prefetch') or 0) / 1048576)))
         while True:
-            try:
-                if not player.isPlaying():
-                    break
-                cur = str(player.getPlayingFile() or '')
-                if token and token not in cur:
-                    break
-            except Exception:
+            if not _still_playing():
                 break
             play_t = player_time_fn()
             margin_sec = 15.0
@@ -1224,6 +1539,8 @@ def _live_vfs_worker(track_num, playing_link, path, log_fn):
                     _log(log_fn, 'live track %s: read problem, retrying (%s)' % (track_num, exc))
                 time.sleep(0.3)
                 continue
+            if not _still_playing():
+                break
             now = time.time()
             if follower.changed:
                 ref_srt = follower.srt()
@@ -1239,17 +1556,25 @@ def _live_vfs_worker(track_num, playing_link, path, log_fn):
                         pass
                 ready = (ref_srt and ref_cues >= subtitle_sync.PARTIAL_REF_MIN_CUES
                          and ref_span >= subtitle_sync.PARTIAL_REF_MIN_SPAN_MS)
+                # Re-align only when the reference grew noticeably: a full-film
+                # reference costs seconds on a Mi Box, and re-running it every
+                # 6 cues starved the UI (list Back / stop mark) during playback.
+                _step_cues = max(12, int(last_attempt_cues * 0.08)) if last_attempt else 0
                 due = (last_attempt == 0.0 or
-                       (now - last_attempt >= 6.0 and
-                        (ref_cues >= last_attempt_cues + 6 or
-                         ref_span >= last_attempt_span + 10000)))
+                       (now - last_attempt >= 8.0 and
+                        (ref_cues >= last_attempt_cues + _step_cues or
+                         ref_span >= last_attempt_span + 15000)))
                 if ready and due:
                     last_attempt = now
                     last_attempt_cues = ref_cues
                     last_attempt_span = ref_span
                     try:
+                        # abort_fn: at stop the alignment gives up at the next
+                        # check, the worker closes the side reader and the VFS
+                        # stream can close at once (no stream held open ~20s).
                         result = subtitle_sync.sync_srt(
-                            target_text, ref_srt, tolerance_ms=_tolerance_ms())
+                            target_text, ref_srt, tolerance_ms=_tolerance_ms(),
+                            abort_fn=_sync_abort)
                     except Exception as exc:
                         _log(log_fn, 'live align error: %s' % exc)
                         result = None
@@ -1273,9 +1598,14 @@ def _live_vfs_worker(track_num, playing_link, path, log_fn):
                 ref_cues = len(ref_parsed)
                 ref_span = (ref_parsed[-1]['end'] - ref_parsed[0]['start']) if ref_parsed else 0
                 if (ref_cues >= subtitle_sync.PARTIAL_REF_MIN_CUES and
-                        ref_span >= subtitle_sync.PARTIAL_REF_MIN_SPAN_MS):
+                        ref_span >= subtitle_sync.PARTIAL_REF_MIN_SPAN_MS and
+                        (last_attempt == 0.0 or ref_cues > last_attempt_cues)):
+                    # Same reference as the last attempt: nothing new to align,
+                    # skip the expensive full sync (it ran after stop and held
+                    # the stream open for another minute).
                     result = subtitle_sync.sync_srt(
-                        target_text, ref_srt, tolerance_ms=_tolerance_ms())
+                        target_text, ref_srt, tolerance_ms=_tolerance_ms(),
+                        abort_fn=_sync_abort)
                     apply_result(result, ref_cues, ref_span, final=True)
         except Exception as exc:
             _log(log_fn, 'live final align error: %s' % exc)
@@ -1290,7 +1620,7 @@ def _live_vfs_worker(track_num, playing_link, path, log_fn):
         count = follower.block_count()
         _log(log_fn, 'live track %s stopped: status=%s blocks=%s, completed=%s, elapsed=%.1fs' % (
             track_num, status, count, completed, round(time.time() - started_at, 1)))
-        if status == 'live_no_fit' and not first_fit_toast:
+        if status == 'live_no_fit' and not first_fit_toast and _still_playing():
             _notify('Auto Sync: no confident match. Original timing kept.', 3500)
     return status
 
@@ -1298,21 +1628,40 @@ def _live_vfs_worker(track_num, playing_link, path, log_fn):
 # ── public entry point ─────────────────────────────────────────────
 def _run_sync(path, raw_link, log_fn):
     status = 'error'
+
+    def _alive():
+        # grace: a brief "not playing" blip (subtitle stream switch) must not
+        # abort an alignment that is already running.
+        return _playback_alive(raw_link, grace=True)
+
+    def _abort():
+        # abort_fn contract (embedded/cross/sync): True = give up now.
+        return not _alive()
+
     try:
         if not _enabled():
             status = 'disabled'
+        elif not _playback_alive(raw_link):
+            # The player was stopped before the background sync began: no
+            # download, no sync, no toast for a video that is not on screen.
+            _log(log_fn, 'playback already stopped; auto sync skipped')
+            status = 'stopped'
         else:
             _log(log_fn, 'start link=%s' % str(raw_link or '').split('?', 1)[0])
-            status = _embedded_sync(path, raw_link, log_fn)
-            if status.startswith('live_vfs:'):
+            status = _embedded_sync(path, raw_link, log_fn, abort_fn=_abort)
+            if status == 'aborted' or (status not in ('synced', 'not_needed') and _abort()):
+                status = 'aborted'
+            elif status.startswith('live_vfs:'):
                 try:
                     track_num = int(status.split(':', 1)[1])
                 except Exception:
                     track_num = 0
                 status = _live_vfs_worker(track_num, raw_link, path, log_fn)
-            elif status in ('no_embedded', 'no_video_link', 'p2p_skipped', 'disabled_vfs'):
+            elif status in ('no_embedded', 'no_video_link', 'p2p_skipped',
+                            'p2p_no_embedded', 'p2p_no_fit', 'disabled_vfs',
+                            'no_fit'):
                 if _alt_mode() != 'off':
-                    status = _cross_srt(path, raw_link, 'ro', log_fn)
+                    status = _cross_srt(path, raw_link, 'ro', log_fn, abort_fn=_abort)
     except Exception as exc:
         _log(log_fn, 'background error: %s' % exc)
     _log(log_fn, 'background result=%s' % status)
@@ -1324,6 +1673,9 @@ def start_worker(path, raw_link, log_fn):
     if subtitle_sync is None or not _enabled():
         return False
     if not path:
+        return False
+    if not _playback_alive(raw_link):
+        _log(log_fn, 'start skipped (playback stopped)')
         return False
     try:
         thread = threading.Thread(target=_run_sync, args=(path, raw_link, log_fn),

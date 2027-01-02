@@ -399,16 +399,28 @@ def _evaluate_shift(reference, ref_starts, ref_merged, ref_merged_starts,
 
     matched_starts = 0
     residuals = []
-    for start in target_starts:
-        residual = _nearest_residual(start, ref_starts)
-        if residual is not None and residual <= START_TOLERANCE_MS:
-            matched_starts += 1
-            residuals.append(residual)
+    # Both lists are sorted: a two-pointer scan is much cheaper than a bisect
+    # per cue (this function runs dozens of times per sync on every live tick).
+    if ref_starts:
+        _j = 0
+        _nr = len(ref_starts)
+        for start in target_starts:
+            while _j + 1 < _nr and abs(ref_starts[_j + 1] - start) <= abs(ref_starts[_j] - start):
+                _j += 1
+            residual = abs(ref_starts[_j] - start)
+            if residual <= START_TOLERANCE_MS:
+                matched_starts += 1
+                residuals.append(residual)
     matched_ref_starts = 0
-    for ref_start in ref_starts:
-        residual = _nearest_residual(ref_start, all_mapped_starts)
-        if residual is not None and residual <= START_TOLERANCE_MS:
-            matched_ref_starts += 1
+    if all_mapped_starts:
+        _j = 0
+        _nm = len(all_mapped_starts)
+        for ref_start in ref_starts:
+            while _j + 1 < _nm and abs(all_mapped_starts[_j + 1] - ref_start) <= abs(all_mapped_starts[_j] - ref_start):
+                _j += 1
+            residual = abs(all_mapped_starts[_j] - ref_start)
+            if residual <= START_TOLERANCE_MS:
+                matched_ref_starts += 1
 
     start_agree_target = matched_starts / float(max(1, scored_target_count))
     start_agree_reference = matched_ref_starts / float(len(reference))
@@ -1062,17 +1074,45 @@ def _var_obs_chain(observations, keys, jump_pen, direction, tol=VAR_LEVEL_TOL_MS
     return levels, chain, score
 
 
-def _var_cue_dp(cues_ms, levels, reward_fn, jump_pen):
+def _abort_now(abort_fn):
+    """True when the caller asked to stop (live sync: playback ended).
+
+    The live worker passes a "still playing" check so a long alignment gives
+    up right after stop: the worker then exits and closes the VFS side reader,
+    which lets the stream close (and the usenet engine threads end) at once
+    instead of minutes later.
+    """
+    if abort_fn is None:
+        return False
+    try:
+        return bool(abort_fn())
+    except Exception:
+        return False
+
+
+def _aborted_result(fallback):
+    fallback['status'] = 'aborted'
+    fallback['reason'] = 'aborted'
+    return fallback
+
+
+def _var_cue_dp(cues_ms, levels, reward_fn, jump_pen, abort_fn=None):
     """Assign a shift level to every cue (monotone over cue index)."""
     count = len(levels)
     n = len(cues_ms)
     neg = -1e18
-    rewards = [[reward_fn(cues_ms[i], level) for level in levels] for i in range(n)]
+    rewards = []
+    for i in range(n):
+        if abort_fn is not None and (i & 63) == 0 and _abort_now(abort_fn):
+            return None, 0.0
+        rewards.append([reward_fn(cues_ms[i], level) for level in levels])
     dp = [[neg] * count for _ in range(n)]
     back = [[-1] * count for _ in range(n)]
     for k in range(count):
         dp[0][k] = rewards[0][k]
     for i in range(1, n):
+        if abort_fn is not None and (i & 31) == 0 and _abort_now(abort_fn):
+            return None, 0.0
         pref = [neg] * count
         pref_k = [0] * count
         best = neg
@@ -1154,7 +1194,7 @@ def _var_quality(mapped, ref_cues):
     }
 
 
-def find_variable_sync_srt(target_cues, ref_cues):
+def find_variable_sync_srt(target_cues, ref_cues, abort_fn=None):
     """Piecewise-constant shift mapping target cues onto a full SRT reference.
 
     Returns a dict with status 'ok' only when the variable mapping is clearly
@@ -1169,6 +1209,9 @@ def find_variable_sync_srt(target_cues, ref_cues):
     }
     if len(target_cues) < VAR_MIN_CUES or len(ref_cues) < VAR_MIN_CUES:
         result['reason'] = 'too few cues for variable sync'
+        return result
+    if _abort_now(abort_fn):
+        result['reason'] = 'aborted'
         return result
     ref_cov = render_audio_coverage(ref_cues, 1.0)
     ref_starts = render_audio_starts(ref_cues, 1.0)
@@ -1201,9 +1244,15 @@ def find_variable_sync_srt(target_cues, ref_cues):
     if len(observations) < 6:
         result['reason'] = 'too few windows for variable sync'
         return result
+    if _abort_now(abort_fn):
+        result['reason'] = 'aborted'
+        return result
 
     best = None
     for direction in (1, -1):
+        if _abort_now(abort_fn):
+            result['reason'] = 'aborted'
+            return result
         levels_all, chain, _obs_score = _var_obs_chain(
             observations, ('a', 'b'), VAR_SRT_OBS_JUMP_PEN, direction)
         levels = []
@@ -1212,7 +1261,11 @@ def find_variable_sync_srt(target_cues, ref_cues):
                 levels.append(center)
         if not levels:
             continue
-        states, total = _var_cue_dp(target_cues, levels, reward, VAR_SRT_CUE_JUMP_PEN)
+        states, total = _var_cue_dp(target_cues, levels, reward, VAR_SRT_CUE_JUMP_PEN,
+                                    abort_fn=abort_fn)
+        if states is None:
+            result['reason'] = 'aborted'
+            return result
         if best is None or total > best['total']:
             best = {'direction': direction, 'levels': levels, 'states': states,
                     'total': total, 'levels_all': levels_all}
@@ -1255,14 +1308,16 @@ def find_variable_sync_srt(target_cues, ref_cues):
     return result
 
 
-def _variable_details(target_srt, target, reference, tolerance_ms, min_score=None):
+def _variable_details(target_srt, target, reference, tolerance_ms, min_score=None,
+                      abort_fn=None):
     """Build a sync result dict from find_variable_sync_srt, or None if not clearly better."""
     if len(target) < VAR_MIN_CUES or len(reference) < VAR_MIN_CUES:
         return None
     try:
         var = find_variable_sync_srt(
             [(cue['start'], cue['end']) for cue in target],
-            [(cue['start'], cue['end']) for cue in reference])
+            [(cue['start'], cue['end']) for cue in reference],
+            abort_fn=abort_fn)
     except Exception:
         return None
     if not var or var.get('status') != 'ok':
@@ -1308,13 +1363,16 @@ def _variable_details(target_srt, target, reference, tolerance_ms, min_score=Non
     return details
 
 
-def sync_srt(target_srt, reference_srt, tolerance_ms=300, strict=False):
+def sync_srt(target_srt, reference_srt, tolerance_ms=300, strict=False, abort_fn=None):
     """Align target_srt to reference_srt.
 
     The reference can be the whole film or only a segment (live sync).
+    abort_fn: optional zero-arg callable; when it returns True the alignment
+    stops at the next check and returns status 'aborted' (live sync uses it to
+    let go at once when playback stops).
 
     Returns a dict with:
-      status: 'synced' | 'not_needed' | 'no_fit' | 'invalid'
+      status: 'synced' | 'not_needed' | 'no_fit' | 'invalid' | 'aborted'
       srt: the original text, or the retimed text when status == 'synced'
       scale, shift_ms, max_change_ms, score, coverage...
     """
@@ -1348,6 +1406,8 @@ def sync_srt(target_srt, reference_srt, tolerance_ms=300, strict=False):
         fallback['reason'] = 'too few cues'
         return fallback
     fallback['status'] = 'no_fit'
+    if _abort_now(abort_fn):
+        return _aborted_result(fallback)
 
     try:
         tolerance_ms = int(tolerance_ms)
@@ -1415,6 +1475,8 @@ def sync_srt(target_srt, reference_srt, tolerance_ms=300, strict=False):
     candidates = []
     scored_by_shift = {}
     for scale in scales:
+        if _abort_now(abort_fn):
+            return _aborted_result(fallback)
         _activity, target_bins = _build_activity(target, scale, COARSE_BIN_MS)
         if not target_bins:
             continue
@@ -1443,6 +1505,8 @@ def sync_srt(target_srt, reference_srt, tolerance_ms=300, strict=False):
             continue
         scale_best = None
         for seed_shift in seed_shifts:
+            if _abort_now(abort_fn):
+                return _aborted_result(fallback)
             result = _best_shift_for_peak(
                 reference, ref_starts, ref_merged, ref_merged_starts,
                 ref_duration, target, scale, seed_shift, partial, partial_ref)
@@ -1454,12 +1518,20 @@ def sync_srt(target_srt, reference_srt, tolerance_ms=300, strict=False):
                 scored_by_shift[key] = (scale, result)
             if scale_best is None or result['score'] > scale_best['score']:
                 scale_best = result
+            # A strong, tight match on the first peaks needs no other seeds
+            # (full references only: partial ones still need the margin check).
+            if (not partial_ref and result['score'] >= 0.78 and
+                    result['median_residual_ms'] <= 150 and
+                    _is_confident(result, target, reference, partial, partial_ref, strict)):
+                break
         if scale_best is None or not _is_confident(
                 scale_best, target, reference, partial, partial_ref, strict):
             continue
         rank = scale_best['score'] - (0.0 if scale == 1.0 else 0.005)
         candidates.append((rank, scale_best))
-        if scale_best['score'] >= 0.85 and not partial_ref:
+        if not partial_ref and (scale_best['score'] >= 0.85 or
+                                (scale == 1.0 and scale_best['score'] >= 0.78 and
+                                 scale_best['median_residual_ms'] <= 250)):
             break
 
     if not candidates:
@@ -1468,10 +1540,19 @@ def sync_srt(target_srt, reference_srt, tolerance_ms=300, strict=False):
             best_any = max(scored_by_shift.values(), key=lambda item: item[1]['score'])[1]
             fallback['best_score'] = best_any['score']
             fallback['best_shift_ms'] = best_any['shift']
+            fallback['best_overlap_target'] = best_any['overlap_target']
+            fallback['best_overlap_reference'] = best_any['overlap_reference']
+            fallback['best_start_agree_target'] = best_any['start_agree_target']
+            fallback['best_matched_target'] = best_any['matched_target']
+            fallback['best_median_residual_ms'] = best_any['median_residual_ms']
+            fallback['best_reference_cues'] = len(reference)
         # A full reference that no single shift can match may still match with a
         # piecewise-constant shift (subtitle made for another cut of the film).
         if not partial_ref:
-            variable = _variable_details(target_srt, target, reference, tolerance_ms)
+            variable = _variable_details(target_srt, target, reference, tolerance_ms,
+                                         abort_fn=abort_fn)
+            if _abort_now(abort_fn):
+                return _aborted_result(fallback)
             if variable is not None:
                 return variable
         return fallback
@@ -1522,6 +1603,13 @@ def sync_srt(target_srt, reference_srt, tolerance_ms=300, strict=False):
         'duration_skipped': skipped,
         'reason': '',
     }
+    if max_change == 0 or (tolerance_ms > 0 and max_change <= tolerance_ms):
+        # Already in sync within tolerance: the variable pass would only burn
+        # CPU (seconds on a Mi Box) to change nothing.
+        details['status'] = 'not_needed'
+        details['srt'] = target_srt
+        details['reason'] = 'correction within tolerance'
+        return details
     # A single shift that barely passes the thresholds can be a compromise
     # between several steps (another cut of the film). For a full reference
     # with scale 1.0, try the variable mapping and keep it only if it is
@@ -1531,13 +1619,12 @@ def sync_srt(target_srt, reference_srt, tolerance_ms=300, strict=False):
              best['median_residual_ms'] > VAR_TRIGGER_RESIDUAL_MS)):
         variable = _variable_details(
             target_srt, target, reference, tolerance_ms,
-            min_score=float(best['score']) + VAR_IMPROVE_MARGIN)
+            min_score=float(best['score']) + VAR_IMPROVE_MARGIN,
+            abort_fn=abort_fn)
+        if _abort_now(abort_fn):
+            return _aborted_result(fallback)
         if variable is not None:
             return variable
-    if max_change == 0 or (tolerance_ms > 0 and max_change <= tolerance_ms):
-        details['status'] = 'not_needed'
-        details['srt'] = target_srt
-        details['reason'] = 'correction within tolerance'
     return details
 
 

@@ -20,7 +20,7 @@ import threading
 import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
-from urllib.parse import unquote_plus
+from urllib.parse import unquote, unquote_plus
 
 import simple_http as requests
 
@@ -104,6 +104,40 @@ RETRIES = 2
 REQUEST_TIMEOUT = 20.0
 
 
+def split_url_auth(url):
+    """'https://user:pass@host/path' -> ('https://host/path', 'user:pass').
+
+    EasyNews auto links carry a password with '@' in it
+    (https://user:Angeli1234@@members.easynews.com/...): URL parsers split the
+    port at the first ':' and fail with "nonnumeric port". The credentials are
+    taken out of the URL (last '@' before the path) and sent as a Basic auth
+    header instead.
+    """
+    text = str(url or '')
+    if '://' not in text:
+        return text, ''
+    scheme, rest = text.split('://', 1)
+    if scheme.lower() not in ('http', 'https'):
+        return text, ''
+    slash = rest.find('/')
+    authority = rest if slash < 0 else rest[:slash]
+    tail = '' if slash < 0 else rest[slash:]
+    if '@' not in authority:
+        return text, ''
+    userinfo, host = authority.rsplit('@', 1)
+    if not host:
+        return text, ''
+    # The link may carry the credentials percent-encoded (Kodi/TMDb Movies
+    # quote the password: 'Angeli1234%40') or already decoded ('Angeli1234@'):
+    # the Basic auth header always needs the real user:password text.
+    if ':' in userinfo:
+        user, password = userinfo.split(':', 1)
+        userinfo = '%s:%s' % (unquote(user), unquote(password))
+    else:
+        userinfo = unquote(userinfo)
+    return '%s://%s%s' % (scheme, host, tail), userinfo
+
+
 def parse_kodi_link(raw_link):
     """Split a Kodi playback URL 'url|Header=value&Header=value' -> (url, headers)."""
     raw = str(raw_link or '')
@@ -118,7 +152,15 @@ def parse_kodi_link(raw_link):
             key = key.strip()
             if key:
                 headers[key] = unquote_plus(value)
-    return url.strip(), headers
+    url, auth = split_url_auth(url.strip())
+    if auth and not any(k.lower() == 'authorization' for k in headers):
+        try:
+            import base64
+            headers['Authorization'] = 'Basic ' + base64.b64encode(
+                auth.encode('utf-8')).decode('ascii')
+        except Exception:
+            pass
+    return url, headers
 
 
 # ── EBML helpers ───────────────────────────────────────────────────
@@ -740,18 +782,42 @@ class RemoteMkv(object):
             out.append(item)
         return out
 
-    def extract_track(self, track_num, progress=None, workers=WORKERS):
-        """Read all cues of one subtitle track and return the SRT text.
+    def extract_track(self, track_num, progress=None, workers=WORKERS,
+                      time_window=None, max_cues=None, even_sampling=False):
+        """Read cues of one subtitle track and return the SRT text.
 
         Cue windows are fetched in batches (one multi-range HTTP request for
         many cues) so the host does not rate-limit the reader. If the server
         does not support multipart ranges, it falls back to one read per cue.
+
+        time_window: optional (start_ms, end_ms) — read only the cues whose
+          timestamp falls inside it (used on P2P streams, where reading the
+          whole track would pull torrent pieces across the entire file).
+        max_cues: optional cap — keeps the first cues of the (filtered) list,
+          mirroring the VFS near-playback window behavior.
         """
         points = [p for p in (self.cue_points.get(track_num) or [])
                   if p.get('cluster') is not None and p.get('rel') is not None]
         points.sort(key=lambda p: p['t'])
+        if time_window:
+            try:
+                lo_ms, hi_ms = float(time_window[0]), float(time_window[1])
+            except Exception:
+                raise MkvRemoteError('bad time window')
+            points = [p for p in points
+                      if lo_ms <= p['t'] * self.tick_to_ms <= hi_ms]
+        if max_cues is not None and max_cues >= 0 and len(points) > max_cues:
+            if even_sampling:
+                # Evenly spaced cues across the whole (filtered) timeline: a
+                # sample of 200 covers a 2h film at 1 cue/36s - enough for a
+                # confident scale+shift fit at a fraction of the reads.
+                step = len(points) / float(max_cues)
+                points = [points[int(i * step)] for i in range(max_cues)]
+            else:
+                points = points[:max_cues]
         if not points:
-            raise MkvRemoteError('the Cues index has no points for this track')
+            raise MkvRemoteError(
+                'no cue points for this track in the requested window')
         track = None
         for item in self.tracks:
             if item['num'] == track_num:

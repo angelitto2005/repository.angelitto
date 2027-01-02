@@ -105,9 +105,14 @@ def _auto_sync_prepare(src_path):
     if sync_module is None or not src_path:
         return src_path
     try:
-        raw_link = xbmc.Player().getPlayingFile() or ''
+        player = xbmc.Player()
+        if not player.isPlaying():
+            # Search finished after the player stopped: nothing to prepare.
+            log(__name__, "[AUTO_SYNC] prepare skipped (playback stopped)")
+            return src_path
+        raw_link = player.getPlayingFile() or ''
     except Exception:
-        raw_link = ''
+        return src_path
     try:
         active_path = sync_module.prepare_target(src_path, raw_link, log)
         log(__name__, "[AUTO_SYNC] prepared %s" % os.path.basename(active_path))
@@ -122,9 +127,13 @@ def _auto_sync_start(active_path):
     if sync_module is None or not active_path:
         return
     try:
-        raw_link = xbmc.Player().getPlayingFile() or ''
+        player = xbmc.Player()
+        if not player.isPlaying():
+            log(__name__, "[AUTO_SYNC] start skipped (playback stopped)")
+            return
+        raw_link = player.getPlayingFile() or ''
     except Exception:
-        raw_link = ''
+        return
     try:
         sync_module.start_worker(active_path, raw_link, log)
     except Exception as e:

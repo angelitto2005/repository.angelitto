@@ -232,6 +232,21 @@ def _snapshot_upnext():
         return None
 
 
+def _submit_upnext_job(min_ts=0.0, watch=True):
+    """Hand the Up Next prebuild (+ visible watcher) to the service loop.
+
+    Kodi waits at the end of a plugin invocation for every thread of its
+    interpreter, so the mark invocation that spawned these threads stayed
+    alive for the whole prebuild plus up to 45 s of watching, blocking the
+    reusable invoker and queueing every following listing behind it.
+    """
+    try:
+        from resources.lib.playback import post_stop_prompt as _psp
+        return bool(_psp.submit_upnext_job(min_ts, watch=watch))
+    except Exception:
+        return False
+
+
 def _rebuild_upnext_after_mark(content_type):
     """Dupa un marcaj de EPISOD, lista Up Next trebuie reconstruita in fundal.
 
@@ -248,11 +263,18 @@ def _rebuild_upnext_after_mark(content_type):
     if _is_movie_change(content_type):
         return
     try:
-        import threading as _th_u
         import time as _t
-        from resources.lib.core.list_render import _prebuild_both_variants
         # min_ts: wait for the provider daemon's fresh row.
         _min_ts = _t.time() - 0.05
+    except Exception:
+        _min_ts = 0.0
+    # Preferred: the service runs the prebuild and the watcher (own interpreter,
+    # the mark invocation returns at once and the invoker stays free).
+    if _submit_upnext_job(_min_ts, watch=True):
+        return
+    try:
+        import threading as _th_u
+        from resources.lib.core.list_render import _prebuild_both_variants
         _th_u.Thread(target=_prebuild_both_variants, args=(_min_ts,), daemon=True).start()
     except Exception:
         pass
@@ -373,13 +395,15 @@ def _invalidate_fast_cache(defer=False, keep_upnext=False, snap=None):
         # Keep Up Next across invalidation (snapshot taken before workers run).
         _snap = _snapshot_upnext()
         if not _snap:
-            # Cache already empty: rebuild in background with fresh data.
-            try:
-                import threading as _th_r
-                from resources.lib.core.list_render import _prebuild_both_variants
-                _th_r.Thread(target=_prebuild_both_variants, daemon=True).start()
-            except Exception:
-                pass
+            # Cache already empty: rebuild in the service (fresh data); the
+            # mark invocation must not keep a prebuild thread alive.
+            if not _submit_upnext_job(0.0, watch=False):
+                try:
+                    import threading as _th_r
+                    from resources.lib.core.list_render import _prebuild_both_variants
+                    _th_r.Thread(target=_prebuild_both_variants, daemon=True).start()
+                except Exception:
+                    pass
     try:
         from resources.lib.core.cache import clear_list_fast_cache
         # stale_ok: old list renders instantly, tick patched at render (30s cap).

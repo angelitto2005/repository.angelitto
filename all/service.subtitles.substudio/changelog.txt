@@ -1,3 +1,11 @@
+[B][COLOR FF00BFFF]v1.0.55[/COLOR][/B]
+- Auto Sync reads the embedded subtitle track on every source: Usenet VFS (byte-capped window, live), P2P/TorrServer (light window near playback, one-shot wide retry across all candidate tracks), HTTP/debrid/EasyNews (contiguous window, max 250 cues, position-aware cache).
+- EasyNews direct links: the embedded track probe works now (URL credentials moved to a Basic auth header).
+- SDH/hearing-impaired embedded tracks rank last for sync; still used when they are the only track.
+- An embedded sync failure falls back to the alternative SRT on every source; no_fit logs show the rejected match's metrics.
+- Auto Sync no longer aborts by mistake at start and never runs after stop; streams close as soon as playback ends.
+- Sync is 5-7x faster on full references.
+
 [B][COLOR FF00BFFF]v1.0.54[/COLOR][/B]
 - Auto Sync: a reference window that does not start at the beginning of the film is now scored correctly (middle and live windows could not reach the threshold before); the middle window no longer overwrites the cached near-playback window and a cached window from another playback position is refreshed; the log shows the best rejected match when no confident match is found.
 

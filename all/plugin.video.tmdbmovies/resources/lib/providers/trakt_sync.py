@@ -2844,7 +2844,17 @@ def update_local_playback_progress(tmdb_id, content_type, season, episode, progr
         
         # Progress changes only lists; keep show metadata cached.
         from resources.lib.core.cache import clear_list_fast_cache
-        clear_list_fast_cache()
+        if progress >= 1000000:
+            # Exact-time resume save (stop in the middle of the video): the
+            # rendered rows stay servable for the stale window (30s) so the
+            # post-stop listing renders instantly. A full wipe forced that
+            # listing to rebuild the whole Up Next list inline (11-16s on a
+            # box) and the container stayed empty the whole time. The rebuild
+            # submitted at stop rewrites the rows in the background and the
+            # watcher re-renders the list with the new progress.
+            clear_list_fast_cache(stale_ok=True)
+        else:
+            clear_list_fast_cache()
         # -------------------------------------
         
     except Exception as e:
@@ -3528,14 +3538,14 @@ def mark_as_watched_internal(tmdb_id, content_type, season=None, episode=None, n
     # 1. PRELUARE METADATE (FIX 'season' ADDED)
     try:
         if content_type == 'movie':
-            details = tmdb_api.get_tmdb_item_details(tid, 'movie') or {}
+            details = tmdb_api.get_mark_details(tid, 'movie')
             title_val = details.get('title', 'Unknown Movie')
             poster_val = f"{IMG_BASE}{details.get('poster_path', '')}" if details.get('poster_path') else ""
             backdrop_val = f"{BACKDROP_BASE}{details.get('backdrop_path', '')}" if details.get('backdrop_path') else ""
             overview_val = details.get('overview', '')
         
         elif content_type in['tv', 'episode', 'show', 'season']:
-            show_details = tmdb_api.get_tmdb_item_details(tid, 'tv') or {}
+            show_details = tmdb_api.get_mark_details(tid, 'tv')
             show_name = show_details.get('name', 'Unknown Show')
             poster_val = f"{IMG_BASE}{show_details.get('poster_path', '')}" if show_details.get('poster_path') else ""
             backdrop_val = f"{BACKDROP_BASE}{show_details.get('backdrop_path', '')}" if show_details.get('backdrop_path') else ""

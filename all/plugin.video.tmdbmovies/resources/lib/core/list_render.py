@@ -854,9 +854,13 @@ def try_render_cached_next_episodes(params=None, view_type='episode_lists'):
         if not cached and prebuild_busy(wait=3.0):
             cached = get_fast_cache(key)
         if not cached:
+            # Diagnostic: a silent miss here means the listing fell through to
+            # the full build path (heavy imports + possible inline rebuild).
+            log("[LIST] Up Next nu era in fast cache - urmeaza randarea completa")
             return False
         remember_upnext_view('tmdb' if str((params or {}).get('use_tmdb') or '') == 'true' else 'provider')
         render_from_fast_cache(cached, view_type=view_type)
+        log(f"[LIST] Up Next randat instant din fast cache: {len(cached)} randuri")
         return True
     except Exception as e:
         log(f"[LIST] cache-hit Up Next esuat: {e}")

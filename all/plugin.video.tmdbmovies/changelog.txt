@@ -1,3 +1,9 @@
+1.1.413
+- Post-stop work (watched mark, Trakt sync, list refresh, Kodi library and widgets) runs in the service instead of the play invocation, so the list after stop renders at once - no more blank window or empty Up Next flash.
+- Watched marks reuse the cached TMDb details and the post-stop refresh budget starts at stop, so the checkmark updates immediately.
+- Up Next prebuild, the visible-list watching and the next-episode prep run in the service and start earlier (80% of playback), so "Play next" no longer falls back to a fresh scrape.
+- The "Testing source..." bar no longer stays up when the loading screen is cancelled with Back.
+
 1.1.412
 - Update TorrServer Info
 

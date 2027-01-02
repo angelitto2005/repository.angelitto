@@ -7603,6 +7603,41 @@ def get_tmdb_item_details(tmdb_id, content_type, lightweight=False, skip_localiz
         xbmc.log(f"[TMDB] Fetch Error: {e}", xbmc.LOGERROR)
         return None
 
+def get_mark_details(tmdb_id, content_type):
+    """Item details for a watched mark: cache first, network only when missing.
+
+    The stop-time mark used to wait for TMDb requests (EN + localized) while the
+    box was still closing the stream, so the post-stop list refresh started
+    10-30s late and missed its budget. The item was just on screen, so its
+    details are already in the RAM pool / SQLite; any cached payload is good
+    enough for the title/poster row (language and lightweight flags are ignored
+    here), and the network fallback is a single light request.
+    """
+    kind = 'movie' if str(content_type or '').lower() in ('movie', 'movies', 'film') else 'tv'
+    str_id = str(tmdb_id)
+    try:
+        from resources.lib.core.cache import ram_pool_get, ram_cache_get_tvshow
+        for getter in (ram_pool_get, ram_cache_get_tvshow):
+            try:
+                data = getter(str_id)
+            except Exception:
+                data = None
+            if data and (data.get('title') or data.get('name')):
+                return data
+    except Exception:
+        pass
+    try:
+        from resources.lib.providers import trakt_sync
+        data = trakt_sync.get_tmdb_item_details_from_db(str_id, kind)
+        if data and (data.get('title') or data.get('name')):
+            return data
+    except Exception:
+        pass
+    try:
+        return get_tmdb_item_details(tmdb_id, kind, lightweight=True, skip_localization=True) or {}
+    except Exception:
+        return {}
+
 def check_tmdb_connection():
     try:
         url = f"{BASE_URL}/configuration?api_key={API_KEY}"
